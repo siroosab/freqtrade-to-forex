@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, ROUND_UP, Decimal, InvalidOperation
 from typing import Any
 
@@ -12,6 +12,7 @@ import pandas as pd
 
 from freqtrade.forex.conditions import normalize_approved_ema_trend_condition
 from freqtrade.forex.config import OandaSettings
+from freqtrade.forex.market_hours import market_schedule
 from freqtrade.forex.models import OandaHomeConversion, OandaInstrument, OandaPrice
 from freqtrade.forex.oanda import OandaAPIError, OandaClient
 from freqtrade.forex.risk import units_for_fixed_risk
@@ -62,6 +63,129 @@ def _risk_with_approved_stop_loss(
     return {**risk, "stopLoss": str(stop_pips), "stopLossMode": "pips"}
 
 
+def _is_pre_close_window(now: datetime) -> bool:
+    schedule = market_schedule(now)
+    if schedule["scheduledOpen"] is not True or schedule["nextTransition"] != "close":
+        return False
+    transition_at = datetime.fromisoformat(str(schedule["nextTransitionAt"]))
+    remaining = transition_at.astimezone(UTC) - now.astimezone(UTC)
+    return timedelta(0) <= remaining <= timedelta(hours=3)
+
+
+async def _cancel_pending_orders(client: OandaClient) -> tuple[list[str], list[str]]:
+    cancelled_order_ids: list[str] = []
+    errors: list[str] = []
+    for order in await client.get_pending_orders():
+        order_id = str(order.get("id", ""))
+        try:
+            await client.cancel_order(order_id)
+        except (OandaAPIError, OSError, InvalidOperation, ValueError) as exc:
+            errors.append(f"Could not cancel pending order {order_id}: {exc}")
+        else:
+            cancelled_order_ids.append(order_id)
+    return cancelled_order_ids, errors
+
+
+async def _profitable_open_trades(client: OandaClient) -> list[dict[str, Any]]:
+    profitable_trades: list[dict[str, Any]] = []
+    for trade in await client.get_open_trades():
+        try:
+            unrealized_pl = Decimal(str(trade.get("unrealizedPL", "0")))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise AutoExecutionError("OANDA returned an invalid open-trade profit value") from exc
+        if not unrealized_pl.is_finite():
+            raise AutoExecutionError("OANDA returned a non-finite open-trade profit value")
+        if unrealized_pl > 0:
+            profitable_trades.append(trade)
+    return profitable_trades
+
+
+async def _tighten_profitable_trade(
+    client: OandaClient,
+    trade: dict[str, Any],
+    metadata_by_instrument: dict[str, OandaInstrument],
+) -> tuple[str | None, str | None]:
+    instrument_name = str(trade.get("instrument", ""))
+    trade_id = str(trade.get("id", ""))
+    try:
+        instrument = metadata_by_instrument.get(instrument_name)
+        if instrument is None:
+            instruments = await client.get_instruments((instrument_name,))
+            if not instruments:
+                raise OandaAPIError(
+                    f"OANDA instrument metadata is unavailable for {instrument_name}"
+                )
+            instrument = instruments[0]
+            metadata_by_instrument[instrument_name] = instrument
+
+        target_distance = instrument.round_trailing_stop_distance(instrument.pip_size * Decimal(2))
+        existing_trailing = trade.get("trailingStopLossOrder")
+        if existing_trailing is not None:
+            if not isinstance(existing_trailing, dict):
+                raise AutoExecutionError(
+                    f"OANDA returned invalid trailing-stop data for trade {trade_id}"
+                )
+            existing_distance = Decimal(str(existing_trailing.get("distance", "")))
+            if not existing_distance.is_finite() or existing_distance <= 0:
+                raise AutoExecutionError(
+                    f"OANDA returned an invalid trailing-stop distance for trade {trade_id}"
+                )
+            if existing_distance <= target_distance:
+                return None, None
+
+        await client.modify_trade_orders(
+            trade_id,
+            trailing_stop_loss_distance=format(target_distance.normalize(), "f"),
+            instrument=instrument_name,
+        )
+    except (OandaAPIError, OSError, InvalidOperation, ValueError) as exc:
+        return None, f"Could not tighten profitable trade {trade_id}: {exc}"
+    return trade_id, None
+
+
+async def prepare_for_market_close(
+    client: OandaClient,
+    *,
+    now: datetime | None = None,
+) -> dict[str, object] | None:
+    """Cancel pending orders and tighten profitable trades during the final three hours."""
+    current = now or datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    current_utc = current.astimezone(UTC)
+    schedule = market_schedule(current_utc)
+    if schedule["scheduledOpen"] is not True or schedule["nextTransition"] != "close":
+        return None
+
+    transition_at = datetime.fromisoformat(str(schedule["nextTransitionAt"]))
+    remaining = transition_at.astimezone(UTC) - current_utc
+    if remaining < timedelta(0) or remaining > timedelta(hours=3):
+        return None
+
+    cancelled_order_ids, errors = await _cancel_pending_orders(client)
+    profitable_trades = await _profitable_open_trades(client)
+    metadata_by_instrument: dict[str, OandaInstrument] = {}
+    tightened_trade_ids: list[str] = []
+    for trade in profitable_trades:
+        trade_id, error = await _tighten_profitable_trade(
+            client,
+            trade,
+            metadata_by_instrument,
+        )
+        if trade_id is not None:
+            tightened_trade_ids.append(trade_id)
+        if error is not None:
+            errors.append(error)
+
+    return {
+        "nextMarketCloseAt": str(schedule["nextTransitionAt"]),
+        "cancelledOrderIds": cancelled_order_ids,
+        "tightenedTradeIds": tightened_trade_ids,
+        "profitableTradeCount": len(profitable_trades),
+        "errors": errors,
+    }
+
+
 class OandaAutoStrategyExecutor:
     """Evaluate approved strategies and submit protected, risk-sized market orders."""
 
@@ -74,6 +198,7 @@ class OandaAutoStrategyExecutor:
         *,
         last_processed: dict[str, str] | None = None,
         checkpoint: Callable[[], None] | None = None,
+        pre_close_protection_enabled: bool = False,
     ) -> None:
         if settings.environment.value not in {"practice", "live"}:
             raise AutoExecutionError(
@@ -91,6 +216,7 @@ class OandaAutoStrategyExecutor:
         self.risk_configs = risk_configs
         self.last_processed = last_processed if last_processed is not None else {}
         self.checkpoint = checkpoint
+        self.pre_close_protection_enabled = pre_close_protection_enabled
         self._conversion_cache: dict[str, OandaHomeConversion] = {}
         self._available_instruments: list[OandaInstrument] | None = None
 
@@ -364,6 +490,15 @@ class OandaAutoStrategyExecutor:
                 "candleTime": candle_time,
                 "status": "blocked",
                 "reason": str(exc),
+            }
+        if self.pre_close_protection_enabled and _is_pre_close_window(datetime.now(UTC)):
+            return {
+                "pair": pair,
+                "timeframe": timeframe,
+                "signal": signal.value,
+                "candleTime": candle_time,
+                "status": "blocked",
+                "reason": "New strategy entries are paused for the final three hours before market close.",
             }
         signed_units = units if side == "long" else -units
         client_order_id = _client_order_id(instrument, candle_time, side)

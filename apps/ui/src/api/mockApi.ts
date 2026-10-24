@@ -465,6 +465,7 @@ export type AutoExecutionPairStatus = {
 
 export type AutoExecutionStatus = {
   enabled: boolean
+  preCloseProtectionEnabled: boolean
   pendingStart?: boolean
   workerRunning: boolean
   environment: string
@@ -483,13 +484,14 @@ export async function getAutoExecutionStatus(): Promise<AutoExecutionStatus> {
 export async function setAutoExecution(
   enabled: boolean,
   deferUntilReady = false,
+  preCloseProtectionEnabled?: boolean,
 ): Promise<AutoExecutionStatus> {
   const response = await fetch(buildApiUrl('/api/v1/strategy/auto-execution'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ enabled, deferUntilReady }),
+    body: JSON.stringify({ enabled, deferUntilReady, preCloseProtectionEnabled }),
   })
   if (!response.ok) {
     let detail = 'Automatic strategy execution update rejected'

@@ -13,6 +13,7 @@ from freqtrade.forex.auto_execution import (
     OandaAutoStrategyExecutor,
     _adaptive_trailing_distance,
     _candle_frame,
+    prepare_for_market_close,
 )
 from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.models import (
@@ -26,6 +27,7 @@ from freqtrade.forex.models import (
 )
 from freqtrade.forex.oanda import OandaAPIError, OandaClient
 from freqtrade.forex.state import OandaAccountState
+from freqtrade.forex.strategy_loop import Signal
 
 
 def _auth_headers(client, role: str = "operator") -> dict[str, str]:
@@ -52,6 +54,9 @@ class FakeOandaClient:
         self.candles = candles
         self.orders: list[tuple[tuple, dict]] = []
         self.open_trades: list[dict] = []
+        self.pending_orders: list[dict] = []
+        self.cancelled_order_ids: list[str] = []
+        self.cancel_order_error: str | None = None
         self.close_result: dict = {"orderFillTransaction": {"id": "close-1"}}
         self.closed_trade_ids: list[str] = []
         self.order_modifications: list[tuple[str, dict]] = []
@@ -68,6 +73,14 @@ class FakeOandaClient:
 
     async def get_open_trades(self) -> list[dict]:
         return self.open_trades
+
+    async def get_pending_orders(self) -> list[dict]:
+        return self.pending_orders
+
+    async def cancel_order(self, order_id: str) -> None:
+        if self.cancel_order_error:
+            raise ValueError(self.cancel_order_error)
+        self.cancelled_order_ids.append(order_id)
 
     async def close_trade(self, trade_id: str) -> dict:
         self.closed_trade_ids.append(trade_id)
@@ -187,6 +200,7 @@ def _executor(
     client: FakeOandaClient,
     *,
     risk_fraction: str = "0.01",
+    pre_close_protection_enabled: bool = False,
 ) -> OandaAutoStrategyExecutor:
     setup = {
         "pair_approved_revisions": {
@@ -221,7 +235,134 @@ def _executor(
         ),
         setup,
         risk,
+        pre_close_protection_enabled=pre_close_protection_enabled,
     )
+
+
+@pytest.mark.asyncio
+async def test_pre_close_protection_cancels_orders_and_tightens_profitable_trades() -> None:
+    client = FakeOandaClient(_candles("long"))
+    client.pending_orders = [{"id": "pending-1"}]
+    client.open_trades = [
+        {"id": "profit-1", "instrument": "EUR_USD", "unrealizedPL": "12.50"},
+        {"id": "loss-1", "instrument": "EUR_USD", "unrealizedPL": "-2.00"},
+    ]
+
+    result = await prepare_for_market_close(
+        client,
+        now=datetime(2026, 10, 16, 18, 0, tzinfo=UTC),
+    )
+
+    assert result is not None
+    assert result["cancelledOrderIds"] == ["pending-1"]
+    assert result["tightenedTradeIds"] == ["profit-1"]
+    assert result["profitableTradeCount"] == 1
+    assert result["errors"] == []
+    assert client.cancelled_order_ids == ["pending-1"]
+    assert client.order_modifications == [
+        (
+            "profit-1",
+            {
+                "trailing_stop_loss_distance": "0.0002",
+                "instrument": "EUR_USD",
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_pre_close_protection_does_not_replace_a_tighter_trailing_stop() -> None:
+    client = FakeOandaClient(_candles("long"))
+    client.open_trades = [
+        {
+            "id": "profit-1",
+            "instrument": "EUR_USD",
+            "unrealizedPL": "12.50",
+            "trailingStopLossOrder": {"distance": "0.0001"},
+        }
+    ]
+
+    result = await prepare_for_market_close(
+        client,
+        now=datetime(2026, 10, 16, 18, 30, tzinfo=UTC),
+    )
+
+    assert result is not None
+    assert result["tightenedTradeIds"] == []
+    assert client.order_modifications == []
+
+
+@pytest.mark.asyncio
+async def test_pre_close_protection_is_inactive_more_than_three_hours_before_close() -> None:
+    client = FakeOandaClient(_candles("long"))
+    client.pending_orders = [{"id": "pending-1"}]
+
+    result = await prepare_for_market_close(
+        client,
+        now=datetime(2026, 10, 16, 17, 59, tzinfo=UTC),
+    )
+
+    assert result is None
+    assert client.cancelled_order_ids == []
+
+
+@pytest.mark.asyncio
+async def test_pre_close_protection_surfaces_cancellation_failures() -> None:
+    client = FakeOandaClient(_candles("long"))
+    client.pending_orders = [{"id": "pending-1"}]
+    client.cancel_order_error = "broker rejected cancellation"
+
+    result = await prepare_for_market_close(
+        client,
+        now=datetime(2026, 10, 16, 18, 30, tzinfo=UTC),
+    )
+
+    assert result is not None
+    assert result["cancelledOrderIds"] == []
+    assert result["errors"] == [
+        "Could not cancel pending order pending-1: broker rejected cancellation"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_auto_executor_blocks_entry_at_the_order_submission_boundary(
+    monkeypatch,
+) -> None:
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            del cls, tz
+            return datetime(2026, 10, 16, 18, 30, tzinfo=UTC)
+
+    client = FakeOandaClient(_candles("long"))
+    executor = _executor(client, pre_close_protection_enabled=True)
+
+    async def protected_order_size(*args, **kwargs):
+        del args, kwargs
+        return Decimal("1.09"), None, 100, {}
+
+    monkeypatch.setattr("freqtrade.forex.auto_execution.datetime", FrozenDateTime)
+    monkeypatch.setattr(executor, "_protected_order_size", protected_order_size)
+    price = (await client.get_prices(("EUR_USD",)))[0]
+    account = await client.get_account_summary()
+
+    result = await executor._execute_signal_entry(
+        "EUR/USD",
+        "5m",
+        "EUR_USD",
+        "2026-10-16T18:25:00+00:00",
+        Signal.LONG,
+        "long",
+        {},
+        account,
+        price,
+        {},
+        trailing_stop_loss=False,
+    )
+
+    assert result["status"] == "blocked"
+    assert "final three hours" in str(result["reason"])
+    assert client.orders == []
 
 
 @pytest.mark.asyncio
@@ -1509,7 +1650,7 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
         gbp_after_save = client.get("/api/v1/account/risk/config?pair=GBP%2FUSD")
         enable = client.post(
             "/api/v1/strategy/auto-execution",
-            json={"enabled": True},
+            json={"enabled": True, "preCloseProtectionEnabled": True},
             headers=_auth_headers(client),
         )
         deferred_enable = client.post(
@@ -1518,6 +1659,7 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
             headers=_auth_headers(client),
         )
         deferred_status = client.get("/api/v1/strategy/auto-execution")
+        assert deferred_status.json()["preCloseProtectionEnabled"] is True
 
         ready_setup = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
         ready_setup["pair_strategies"] = {"EUR_USD": "ForexMasterStrategy"}
@@ -1538,6 +1680,15 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
                 break
             time.sleep(0.01)
         assert auto_started, "automatic execution did not start after readiness became complete"
+
+        update_protection = client.post(
+            "/api/v1/strategy/auto-execution",
+            json={"enabled": True, "preCloseProtectionEnabled": True},
+            headers=_auth_headers(client),
+        )
+        assert update_protection.status_code == 200, update_protection.text
+        assert update_protection.json()["preCloseProtectionEnabled"] is True
+        assert update_protection.json()["enabled"] is True
 
         disable_deferred = client.post(
             "/api/v1/strategy/auto-execution",
@@ -1562,6 +1713,7 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
 
     assert status.status_code == 200
     assert status.json()["enabled"] is False
+    assert status.json()["preCloseProtectionEnabled"] is False
     assert default_risk.status_code == 200
     assert default_risk.json()["side"] == "NONE"
     assert "riskBudget" not in default_risk.json()

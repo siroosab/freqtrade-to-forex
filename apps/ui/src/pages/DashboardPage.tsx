@@ -21,6 +21,21 @@ function formatMarketCountdown(transitionAt: string | null | undefined, now: num
   return `${minutes}m`
 }
 
+function formatLondonTransition(transitionAt: string | null | undefined): string | null {
+  if (!transitionAt) return null
+  const timestamp = Date.parse(transitionAt)
+  if (!Number.isFinite(timestamp)) return null
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/London',
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(timestamp)
+}
+
 function formatExecutionResultStatus(status: string): { label: string; icon: string; tone: string } {
   const normalized = status.toLowerCase()
   const knownStatuses: Record<string, { label: string; icon: string; tone: string }> = {
@@ -32,6 +47,7 @@ function formatExecutionResultStatus(status: string): { label: string; icon: str
     not_filled: { label: 'Order not filled', icon: '⏳', tone: 'warning' },
     close_not_filled: { label: 'Close not filled', icon: '⏳', tone: 'warning' },
     trailing_update_failed: { label: 'Trailing stop update failed', icon: '⚠️', tone: 'error' },
+    pre_close_protection: { label: 'Pre-close protection active', icon: '🛡️', tone: 'warning' },
     already_processed: { label: 'Already processed', icon: '🔁', tone: 'neutral' },
     no_entry: { label: 'No entry signal', icon: '⏸️', tone: 'neutral' },
   }
@@ -129,6 +145,13 @@ export function DashboardPage() {
   const [takeProfitDistance, setTakeProfitDistance] = useState(25)
   const [orderStatus, setOrderStatus] = useState<{ status: string; orderId?: string; transactionId?: string; fillPrice?: string | null; environment?: string; reason?: string | null; cancelReason?: string | null } | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [preCloseProtectionSelected, setPreCloseProtectionSelected] = useState<boolean | null>(null)
+  const [clockNow, setClockNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    const interval = window.setInterval(() => setClockNow(Date.now()), 1000)
+    return () => window.clearInterval(interval)
+  }, [])
 
   const accountQuery = useQuery({ queryKey: ['account'], queryFn: getAccountSummary })
   const marketQuery = useQuery({ queryKey: ['market'], queryFn: getMarketSummary })
@@ -167,11 +190,15 @@ export function DashboardPage() {
   const userRole = useUiStore((state) => state.userRole)
   const setOrdersFeed = useUiStore((state) => state.setOrdersFeed)
   const autoExecutionMutation = useMutation({
-    mutationFn: (enabled: boolean) => setAutoExecution(enabled),
-    onSuccess: async () => {
+    mutationFn: (change: { enabled: boolean; preCloseProtectionEnabled: boolean }) => (
+      setAutoExecution(change.enabled, false, change.preCloseProtectionEnabled)
+    ),
+    onSuccess: async (status) => {
+      setPreCloseProtectionSelected(status.preCloseProtectionEnabled)
       await queryClient.invalidateQueries({ queryKey: ['strategy-auto-execution'] })
     },
     onError: () => {
+      setPreCloseProtectionSelected(null)
       void queryClient.invalidateQueries({ queryKey: ['strategy-auto-execution'] })
     },
   })
@@ -194,7 +221,20 @@ export function DashboardPage() {
     ) {
       return
     }
-    autoExecutionMutation.mutate(enable)
+    autoExecutionMutation.mutate({
+      enabled: enable,
+      preCloseProtectionEnabled: autoExecution?.enabled
+        ? autoExecution.preCloseProtectionEnabled
+        : preCloseProtectionSelected ?? autoExecution?.preCloseProtectionEnabled ?? false,
+    })
+  }
+
+  const changePreCloseProtection = (enabled: boolean) => {
+    setPreCloseProtectionSelected(enabled)
+    autoExecutionMutation.mutate({
+      enabled: autoExecution?.enabled === true,
+      preCloseProtectionEnabled: enabled,
+    })
   }
 
   const account = liveAccount ?? accountQuery.data
@@ -448,9 +488,9 @@ export function DashboardPage() {
 
   const visiblePositions = positionsQuery.data?.[positionView] ?? []
   const isLiveFeedConnected = connectionState === 'online' && Boolean(liveMarket || liveAccount)
-  const marketClock = marketStatusQuery.dataUpdatedAt
-  const marketCountdown = formatMarketCountdown(marketStatus?.nextTransitionAt, marketClock)
-  const marketTransitionMs = marketStatus?.nextTransitionAt ? Date.parse(marketStatus.nextTransitionAt) - marketClock : null
+  const marketCountdown = formatMarketCountdown(marketStatus?.nextTransitionAt, clockNow)
+  const londonTransition = formatLondonTransition(marketStatus?.nextTransitionAt)
+  const marketTransitionMs = marketStatus?.nextTransitionAt ? Date.parse(marketStatus.nextTransitionAt) - clockNow : null
   const isClosingSoon = marketStatus?.state === 'open'
     && marketStatus.nextTransition === 'close'
     && marketTransitionMs !== null
@@ -491,22 +531,22 @@ export function DashboardPage() {
             }`}
             title={marketStatusQuery.isError
               ? marketStatusQuery.error instanceof Error ? marketStatusQuery.error.message : 'Market status unavailable'
-              : `${marketStatus?.schedule ?? 'FX market session'} · ${marketStatus?.timezone ?? 'New York time'} · ${marketStatus?.source ?? ''}`}
+              : `${marketStatus?.schedule ?? 'FX market session'} · London time · ${marketStatus?.source ?? ''}`}
             aria-live="polite"
           >
             {marketStatusQuery.isError
               ? '⚠️ Market status unavailable'
               : marketStatus?.state === 'open'
                 ? isClosingSoon
-                  ? `⚠️ FX closing soon · ${marketCountdown ?? 'under 1m'}`
-                  : `🟢 FX market open · closes in ${marketCountdown ?? '—'}`
+                  ? `⚠️ FX closing soon · ${marketCountdown ?? 'under 1m'} · London ${londonTransition ?? '—'}`
+                  : `🟢 FX market open · closes in ${marketCountdown ?? '—'} · London ${londonTransition ?? '—'}`
                 : marketStatus?.state === 'closed_weekly'
-                  ? `🌙 FX market closed · opens in ${marketCountdown ?? '—'}`
+                  ? `🌙 FX market closed · opens in ${marketCountdown ?? '—'} · London ${londonTransition ?? '—'}`
                   : marketStatus?.state === 'broker_closed'
                     ? '🏖️ Broker closed · holiday or halt possible'
                     : marketStatus?.scheduledOpen
-                      ? `🟡 Broker status unknown · scheduled close in ${marketCountdown ?? '—'}`
-                      : `🌙 FX market closed · opens in ${marketCountdown ?? '—'}`}
+                      ? `🟡 Broker status unknown · scheduled close in ${marketCountdown ?? '—'} · London ${londonTransition ?? '—'}`
+                      : `🌙 FX market closed · opens in ${marketCountdown ?? '—'} · London ${londonTransition ?? '—'}`}
           </div>
         </div>
       </header>
@@ -830,6 +870,22 @@ export function DashboardPage() {
                   broker tradeability, and available depth are checked before entry.
                 </p>
               </div>
+              {(preCloseProtectionSelected
+                ?? autoExecution?.preCloseProtectionEnabled
+                ?? false) && (
+                <div className="pre-close-protection-banner" role="status" aria-live="polite">
+                  <strong>
+                    {autoExecution?.enabled
+                      ? '🛡️ PRE-CLOSE PROTECTION ON'
+                      : '🛡️ PRE-CLOSE PROTECTION SELECTED'}
+                  </strong>
+                  <span>
+                    {autoExecution?.enabled
+                      ? 'No new strategy entries in the final 3 hours; pending orders are cancelled and profitable open trades get a close trailing stop.'
+                      : 'This safeguard will run while automation is enabled: pause entries, cancel pending orders, and tighten profitable trades during the final 3 hours.'}
+                  </span>
+                </div>
+              )}
               {autoExecutionQuery.isError && (
                 <small className="inline-error strategy-error" role="alert">
                   {autoExecutionQuery.error instanceof Error
@@ -1005,6 +1061,21 @@ export function DashboardPage() {
               )}
             </section>
             <div className="strategy-control-actions strategy-panel-actions">
+              <label className={`pre-close-protection-toggle ${
+                (preCloseProtectionSelected
+                  ?? autoExecution?.preCloseProtectionEnabled
+                  ?? false) ? 'is-enabled' : ''
+              }`}>
+                <input
+                  type="checkbox"
+                  checked={preCloseProtectionSelected
+                    ?? autoExecution?.preCloseProtectionEnabled
+                    ?? false}
+                  disabled={userRole === 'viewer' || autoExecutionMutation.isPending}
+                  onChange={(event) => changePreCloseProtection(event.currentTarget.checked)}
+                />
+                <span>🛡️ Protect final 3 hours</span>
+              </label>
               <button
                 type="button"
                 className={autoExecution?.enabled ? 'danger-action' : 'primary-action'}

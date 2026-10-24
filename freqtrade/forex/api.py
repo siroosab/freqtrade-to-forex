@@ -30,7 +30,7 @@ from fastapi import FastAPI, Header, HTTPException, Query, WebSocket, WebSocketD
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
-from freqtrade.forex.auto_execution import OandaAutoStrategyExecutor
+from freqtrade.forex.auto_execution import OandaAutoStrategyExecutor, prepare_for_market_close
 from freqtrade.forex.backtest import ForexBacktester
 from freqtrade.forex.conditions import (
     EMA_TREND_TIMEPERIODS,
@@ -1049,6 +1049,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         payload.setdefault("enabled", False)
         payload.setdefault("lastProcessed", {})
         payload.setdefault("results", [])
+        payload.setdefault("preCloseProtectionEnabled", False)
         return payload
 
     def write_strategy_execution_state(state: dict[str, object]) -> None:
@@ -1091,16 +1092,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             for instrument in settings.instruments
             if not pair_issues.get(instrument.replace("_", "/").upper())
         )
-        if not instruments:
-            return []
         settings = replace(settings, instruments=instruments)
+        state = read_strategy_execution_state()
+        if not instruments and state.get("preCloseProtectionEnabled") is not True:
+            return []
         risk_configs = {
             instrument.replace("_", "/").upper(): dict(
                 effective_risk_config_for_pair(instrument.replace("_", "/"))
             )
             for instrument in instruments
         }
-        state = read_strategy_execution_state()
         last_processed = state.get("lastProcessed", {})
         if not isinstance(last_processed, dict):
             last_processed = {}
@@ -1114,6 +1115,30 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             settings.account_id,
             environment=settings.environment,
         ) as client:
+            if state.get("preCloseProtectionEnabled") is True:
+                pre_close_result = await prepare_for_market_close(client)
+                if pre_close_result is not None:
+                    errors = pre_close_result["errors"]
+                    result: dict[str, object] = {
+                        **pre_close_result,
+                        "pair": "ALL",
+                        "timeframe": "—",
+                        "status": "blocked" if errors else "pre_close_protection",
+                        "reason": (
+                            "Pre-close protection failed; new strategy entries were blocked. "
+                            + "; ".join(str(error) for error in errors)
+                            if errors
+                            else (
+                                "New entries paused until "
+                                f"{pre_close_result['nextMarketCloseAt']}; cancelled "
+                                f"{len(pre_close_result['cancelledOrderIds'])} pending orders and "
+                                f"tightened {len(pre_close_result['tightenedTradeIds'])} profitable trades."
+                            )
+                        ),
+                    }
+                    return [result]
+            if not instruments:
+                return []
             executor = OandaAutoStrategyExecutor(
                 client,
                 settings,
@@ -1121,6 +1146,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 risk_configs,
                 last_processed=last_processed,
                 checkpoint=checkpoint,
+                pre_close_protection_enabled=state.get("preCloseProtectionEnabled") is True,
             )
             return await executor.run_cycle()
 
@@ -1303,6 +1329,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 state["lastCycleAt"] = datetime.now(timezone.utc).isoformat()
                 write_strategy_execution_state(state)
                 for result in results:
+                    if "nextMarketCloseAt" in result:
+                        record_audit_event(
+                            "strategy.pre_close_protection",
+                            details=result,
+                            username="system",
+                            role="system",
+                            allowed=not bool(result.get("errors")),
+                        )
                     if result.get("status") not in {
                         "filled",
                         "not_filled",
@@ -2175,7 +2209,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "nextTransitionAt": None if broker_closed else schedule["nextTransitionAt"],
             "timezone": schedule["timezone"],
             "schedule": schedule["schedule"],
-            "source": "OANDA pricing and New York FX weekly session",
+            "source": "OANDA pricing and New York FX weekly session, shown in Europe/London",
         }
 
     @app.get("/api/v1/markets/quote")
@@ -4867,6 +4901,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             last_error = str(exc)
         return {
             "enabled": state.get("enabled") is True,
+            "preCloseProtectionEnabled": state.get("preCloseProtectionEnabled") is True,
             "pendingStart": state.get("pendingStart") is True,
             "workerRunning": worker_running,
             "environment": environment,
@@ -4895,6 +4930,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         if not isinstance(defer_until_ready, bool):
             raise HTTPException(status_code=400, detail="deferUntilReady must be a boolean")
         state = read_strategy_execution_state()
+        pre_close_protection_enabled = payload.get(
+            "preCloseProtectionEnabled",
+            state.get("preCloseProtectionEnabled", False),
+        )
+        if not isinstance(pre_close_protection_enabled, bool):
+            raise HTTPException(
+                status_code=400,
+                detail="preCloseProtectionEnabled must be a boolean",
+            )
+        state["preCloseProtectionEnabled"] = pre_close_protection_enabled
         settings: OandaSettings | None = None
         if enabled:
             try:
@@ -4916,7 +4961,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     status_code=403,
                     detail="Enabling automatic execution for a Live account requires admin role",
                 )
-            preflight_issues = automatic_execution_preflight_issues(settings)
+            preflight_issues = (
+                []
+                if state.get("enabled") is True and state.get("pendingStart") is not True
+                else automatic_execution_preflight_issues(settings)
+            )
             if preflight_issues:
                 preflight_error = (
                     "Automatic execution was not started. Fix these settings: "
@@ -4965,6 +5014,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "strategy.auto_execution",
             details={
                 "enabled": state["enabled"],
+                "preCloseProtectionEnabled": state["preCloseProtectionEnabled"],
                 "pendingStart": state.get("pendingStart") is True,
                 "environment": settings.environment.value if enabled and settings else None,
             },
@@ -4974,6 +5024,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         )
         return {
             "enabled": state["enabled"] is True,
+            "preCloseProtectionEnabled": state["preCloseProtectionEnabled"] is True,
             "pendingStart": state.get("pendingStart") is True,
             "workerRunning": (
                 app.state.strategy_execution_task is not None
