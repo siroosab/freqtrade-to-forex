@@ -91,6 +91,13 @@ class ForexEmaCrossStrategy(IStrategy):
         )
         for index in range(2, 22):
             dataframe[f"exit_ema_x_{index}"] = exit_indicators[f"ema_x_{index}"]
+        dataframe["zero_count_low"] = (
+                 dataframe["count_low"].shift(1).eq(3).rolling(window=15, min_periods=1).sum()
+                )
+        dataframe["zero_count_high"] = (
+                dataframe["count_hi"].shift(1).eq(3).rolling(window=15, min_periods=1).sum()
+                )
+        
         return dataframe
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
@@ -102,6 +109,7 @@ class ForexEmaCrossStrategy(IStrategy):
         dataframe["enter_long"] = (
         (dataframe["count_low"] > dataframe["count_low"].shift(1))
         & (dataframe["count_low"].shift(1)==self.rolling_mean.value)
+        
         )
 
         dataframe["enter_short"] = (
