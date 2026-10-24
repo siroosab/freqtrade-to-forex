@@ -1087,7 +1087,7 @@ export function HyperoptPage() {
                     <small>
                       {emaTrendTimeperiodMode === 'automatic'
                         ? 'Hyperopt tests periods 3, 5, 7, 9, 11, 13, 17, and 19 in randomized order; eight or more attempts test every value and select the best-performing EMA period.'
-                        : 'Long entries require main-timeframe low above EMA(high, period); shorts require main-timeframe high below EMA(low, period).'}
+                        : 'Long entries require main-timeframe close above EMA(high, period); shorts require main-timeframe close below EMA(low, period).'}
                     </small>
                   </label>
                 </div>
@@ -1284,8 +1284,8 @@ export function HyperoptPage() {
                           <span>Best EMA trend condition</span>
                           <strong>
                             {result.emaTrendCondition.timeframe.toUpperCase()} · period {result.emaTrendCondition.timeperiod}
-                            {` · Long: low > EMA(high, ${result.emaTrendCondition.timeperiod})`}
-                            {` · Short: high < EMA(low, ${result.emaTrendCondition.timeperiod})`}
+                            {` · Long: close > EMA(high, ${result.emaTrendCondition.timeperiod})`}
+                            {` · Short: close < EMA(low, ${result.emaTrendCondition.timeperiod})`}
                           </strong>
                         </div>
                       )}

@@ -84,12 +84,10 @@ def apply_ema_trend_condition(
     """Gate entries using completed higher-timeframe EMA bands."""
     from freqtrade.strategy.strategy_helper import merge_informative_pair
 
-    required_base = {"date", "high", "low"}
+    required_base = {"date", "close"}
     missing_base = required_base - set(dataframe.columns)
     if missing_base:
-        raise ValueError(
-            "EMA trend candles must include date, high, and low columns"
-        )
+        raise ValueError("EMA trend candles must include date and close columns")
     required_informative = {"date", "high", "low"}
     missing_informative = required_informative - set(informative_candles.columns)
     if missing_informative:
@@ -118,10 +116,10 @@ def apply_ema_trend_condition(
     higher_timeframe_ema_low = result[f"ema_low_{suffix}"]
     if "enter_long" in result:
         result["enter_long"] = result["enter_long"].fillna(False).astype(bool) & (
-            result["low"] > higher_timeframe_ema_high
+            result["close"] > higher_timeframe_ema_high
         )
     if "enter_short" in result:
         result["enter_short"] = result["enter_short"].fillna(False).astype(bool) & (
-            result["high"] < higher_timeframe_ema_low
+            result["close"] < higher_timeframe_ema_low
         )
     return result

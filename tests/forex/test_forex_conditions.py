@@ -107,14 +107,14 @@ def test_ema_condition_allows_shorts_during_a_higher_timeframe_downtrend() -> No
     assert result.loc[4 * 40, "enter_short"]
 
 
-def test_ema_condition_long_requires_base_low_above_higher_timeframe_ema_of_high() -> None:
+def test_ema_condition_long_requires_base_close_above_higher_timeframe_ema_of_high() -> None:
     start = datetime(2026, 1, 1, tzinfo=UTC)
     base = pd.DataFrame(
         {
             "date": [start + timedelta(minutes=15 * index) for index in range(4 * 80)],
             "close": [100.0] * (4 * 80),
             "high": [101.0] * (4 * 80),
-            "low": [100.0] * (4 * 80),
+            "low": [50.0] * (4 * 80),
             "enter_long": True,
             "enter_short": True,
         }
@@ -128,18 +128,19 @@ def test_ema_condition_long_requires_base_low_above_higher_timeframe_ema_of_high
         timeperiod=4,
     )
 
-    assert result.loc[4 * 40, "low"] > result.loc[4 * 40, "ema_high_1h"]
+    assert result.loc[4 * 40, "low"] < result.loc[4 * 40, "ema_high_1h"]
+    assert result.loc[4 * 40, "close"] > result.loc[4 * 40, "ema_high_1h"]
     assert result.loc[4 * 40, "enter_long"]
     assert not result.loc[4 * 40, "enter_short"]
 
 
-def test_ema_condition_short_requires_base_high_below_higher_timeframe_ema_of_low() -> None:
+def test_ema_condition_short_requires_base_close_below_higher_timeframe_ema_of_low() -> None:
     start = datetime(2026, 1, 1, tzinfo=UTC)
     base = pd.DataFrame(
         {
             "date": [start + timedelta(minutes=15 * index) for index in range(4 * 80)],
             "close": [1.0] * (4 * 80),
-            "high": [1.0] * (4 * 80),
+            "high": [50.0] * (4 * 80),
             "low": [0.9] * (4 * 80),
             "enter_long": True,
             "enter_short": True,
@@ -154,7 +155,8 @@ def test_ema_condition_short_requires_base_high_below_higher_timeframe_ema_of_lo
         timeperiod=4,
     )
 
-    assert result.loc[4 * 40, "high"] < result.loc[4 * 40, "ema_low_1h"]
+    assert result.loc[4 * 40, "high"] > result.loc[4 * 40, "ema_low_1h"]
+    assert result.loc[4 * 40, "close"] < result.loc[4 * 40, "ema_low_1h"]
     assert not result.loc[4 * 40, "enter_long"]
     assert result.loc[4 * 40, "enter_short"]
 
@@ -164,6 +166,7 @@ def test_ema_condition_does_not_use_an_incomplete_or_future_higher_timeframe_can
     base = pd.DataFrame(
         {
             "date": [start + timedelta(minutes=15 * index) for index in range(8)],
+            "close": [200.0] * 8,
             "high": [200.0] * 8,
             "low": [100.0] * 8,
             "enter_long": True,
