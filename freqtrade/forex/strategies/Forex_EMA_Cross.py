@@ -101,12 +101,12 @@ class ForexEmaCrossStrategy(IStrategy):
         #dataframe["enter_short"] = qtpylib.crossed_below(fast_ema, slow_ema).fillna(False)
         dataframe["enter_long"] = (
         (dataframe["count_low"] > dataframe["count_low"].shift(1))
-        & (dataframe["count_low"].shift(1)>=self.rolling_mean.value)
+        & (dataframe["count_low"].shift(1)==self.rolling_mean.value)
         )
 
         dataframe["enter_short"] = (
         (dataframe["count_hi"] > dataframe["count_hi"].shift(1))
-        & (dataframe["count_hi"].shift(1)>=self.rolling_mean.value)
+        & (dataframe["count_hi"].shift(1)==self.rolling_mean.value)
         ) #& (slow_ema < fast_ema)
 
         return dataframe
