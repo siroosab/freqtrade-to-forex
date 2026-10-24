@@ -44,7 +44,7 @@ class ForexEmaCrossStrategy(IStrategy):
         space="buy",
     )
     rolling_mean = CategoricalParameter(
-        list(range(0, 12)),
+        list(range(0, 7)),
         default=0,
         space="buy",
     )
