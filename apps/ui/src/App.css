@@ -6248,6 +6248,37 @@
   font-size: 0.78rem;
 }
 
+.hyperopt-result-ema-summary {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 9px;
+  padding: 5px 9px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.5);
+  color: #94a3b8;
+  font-size: 0.68rem;
+}
+
+.hyperopt-result-ema-summary strong {
+  color: #cbd5e1;
+  font-size: inherit;
+  font-weight: 700;
+}
+
+.hyperopt-result-ema-summary.enabled {
+  border-color: rgba(52, 211, 153, 0.24);
+  background: rgba(6, 78, 59, 0.16);
+  color: #6ee7b7;
+}
+
+.hyperopt-result-ema-summary.disabled,
+.hyperopt-result-ema-summary.unavailable {
+  border-color: rgba(148, 163, 184, 0.2);
+}
+
 .hyperopt-result-details {
   margin-top: 12px;
   border-top: 1px solid rgba(100, 116, 139, 0.2);
@@ -6547,6 +6578,16 @@
 
 .hyperopt-exit-options-fields .hyperopt-exit-option--objective > span {
   color: #d8b4fe;
+}
+
+.hyperopt-exit-options-fields .hyperopt-exit-option--objective {
+  gap: 7px;
+  padding: 11px;
+}
+
+.hyperopt-exit-options-fields .hyperopt-exit-option--objective small {
+  margin-top: 0;
+  font-size: 0.68rem;
 }
 
 .hyperopt-exit-options-fields .trailing-stop-checkbox {

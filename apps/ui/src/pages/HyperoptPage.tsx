@@ -93,6 +93,11 @@ function formatPercent(value: string | number | undefined, showPositiveSign = fa
   return `${showPositiveSign && numericValue > 0 ? '+' : ''}${numericValue.toFixed(2)}%`
 }
 
+function formatHyperoptObjective(value: string): string {
+  const label = value.replace(/HyperOptLoss$/, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').trim()
+  return label || value
+}
+
 function metricTone(value: string | number | undefined, kind: 'return' | 'win-rate', trades?: number): string {
   const numericValue = Number(value)
   if (
@@ -1022,11 +1027,11 @@ export function HyperoptPage() {
                 <label className="field-block hyperopt-exit-option hyperopt-exit-option--objective">
                   <span>🏆 Objective</span>
                   <select value={lossFunction} onChange={(event) => setLossFunction(event.target.value)}>
-                    {(lossFunctionsQuery.data?.options ?? [lossFunction]).map((item) => <option key={item}>{item}</option>)}
+                    {(lossFunctionsQuery.data?.options ?? [lossFunction]).map((item) => (
+                      <option key={item} value={item}>🏆 {formatHyperoptObjective(item)}</option>
+                    ))}
                   </select>
-                  <small>
-                    Validation score = 0.6 × win-rate% + 8 × return% − 1.5 × drawdown% − 0.5 per missing trade below 10.
-                  </small>
+                  <small>🎯 Choose how validation results are scored.</small>
                 </label>
               </div>
             </section>
@@ -1256,10 +1261,18 @@ export function HyperoptPage() {
                     </div>
                   </div>
                   <div className="hyperopt-result-metrics">
-                    <span>Validation P/L <strong>{result.validation.netPl}</strong></span>
-                    <span>Return <strong className={metricTone(result.validation.profitPercent, 'return')}>{formatPercent(result.validation.profitPercent, true)}</strong></span>
-                    <span>Win rate <strong className={metricTone(result.validation.winRate, 'win-rate', result.validation.trades)}>{formatPercent(result.validation.winRate)}</strong></span>
-                    <span>Drawdown <strong>{result.validation.drawdown}</strong></span>
+                    <span>💵 Validation P/L <strong>{result.validation.netPl}</strong></span>
+                    <span>📈 Return <strong className={metricTone(result.validation.profitPercent, 'return')}>{formatPercent(result.validation.profitPercent, true)}</strong></span>
+                    <span>🎯 Win rate <strong className={metricTone(result.validation.winRate, 'win-rate', result.validation.trades)}>{formatPercent(result.validation.winRate)}</strong></span>
+                    <span>📉 Drawdown <strong>{result.validation.drawdown}</strong></span>
+                  </div>
+                  <div className={`hyperopt-result-ema-summary${result.emaTrendCondition ? result.emaTrendCondition.enabled ? ' enabled' : ' disabled' : ' unavailable'}`}>
+                    <span>📈 EMA filter</span>
+                    <strong>
+                      {result.emaTrendCondition
+                        ? `${result.emaTrendCondition.enabled ? 'On' : 'Off'} · ${result.emaTrendCondition.timeframe.toUpperCase()} · EMA ${result.emaTrendCondition.timeperiod}`
+                        : 'Not recorded'}
+                    </strong>
                   </div>
                   <details className="hyperopt-result-details">
                     <summary>🔍 Expand metrics and optimized parameters</summary>
