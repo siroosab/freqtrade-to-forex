@@ -1,9 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { ForexChart } from '../components/ForexChart'
-import { ChartDataControls } from '../components/ChartDataControls'
-import { chartCandleCount, chartTimeframeFromStrategy } from '../components/chartOptions'
-import { closeManualPosition, createManualClientOrderId, getAccountSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getMarketSummary, getOrdersChart, getRiskSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
+import { closeManualPosition, createManualClientOrderId, getAccountSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getMarketSummary, getRiskSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
 import { convertTrailingStopPipsToDistance, validateTrailingStopInput } from '../utils/trailingStopLoss'
 import { useForexSocket } from '../hooks/useForexSocket'
 import { useUiStore } from '../store/useUiStore'
@@ -173,17 +170,6 @@ export function DashboardPage() {
   })
   const riskQuery = useQuery({ queryKey: ['risk'], queryFn: getRiskSummary })
   const setupQuery = useQuery({ queryKey: ['setup-status'], queryFn: getSetupStatus })
-  const [chartTimeframeOverride, setChartTimeframeOverride] = useState<string | null>(null)
-  const chartPairKey = instrument.replace(/\//g, '_').toUpperCase()
-  const chartTimeframe = chartTimeframeOverride
-    ?? chartTimeframeFromStrategy(setupQuery.data?.pairTimeframes[chartPairKey], 'H1')
-  const [chartCountMultiplier, setChartCountMultiplier] = useState(1)
-  const chartQuery = useQuery({
-    queryKey: ['dashboard-chart', instrument, chartTimeframe, chartCountMultiplier],
-    queryFn: () => getOrdersChart(instrument, chartTimeframe, chartCandleCount(chartCountMultiplier)),
-    refetchInterval: 60000,
-    enabled: !setupQuery.isLoading,
-  })
   const liveAccount = useUiStore((state) => state.accountFeed)
   const liveMarket = useUiStore((state) => state.marketFeed)
   const connectionState = useUiStore((state) => state.connectionState)
@@ -559,58 +545,6 @@ export function DashboardPage() {
           </div>
           <section className="content-grid">
         <div className="main-column">
-          <div className="panel chart-panel">
-            <div className="panel-header compact">
-              <div>
-                <p className="eyebrow">Live chart</p>
-                <h3>📊 {instrument} price action</h3>
-              </div>
-              <ChartDataControls timeframe={chartTimeframe} countMultiplier={chartCountMultiplier} onTimeframeChange={setChartTimeframeOverride} onCountMultiplierChange={setChartCountMultiplier} />
-            </div>
-
-            {chartQuery.isLoading && <p className="chart-empty-state">Loading real chart data…</p>}
-            {chartQuery.isError && <p className="chart-empty-state">Real chart data unavailable; retrying from backend.</p>}
-            {chartQuery.data && (
-              <div className="real-chart-panel">
-                <ForexChart data={chartQuery.data} />
-              </div>
-            )}
-          </div>
-
-          <div className="panel">
-            <div className="panel-header">
-              <div>
-                <p className="eyebrow">Live feed</p>
-                <h3>🌍 Market watchlist</h3>
-              </div>
-              <span className="muted-cell">{market?.instruments.length ?? 0} instruments</span>
-            </div>
-
-            <div className="watchlist">
-              {marketQuery.isError && <p className="inline-error">Market data unavailable. Check the API connection.</p>}
-              {market?.instruments.map((item) => (
-                <div key={item.pair} className="watch-row">
-                  <div className="pair-block">
-                    <span className="pair-name">{item.pair}</span>
-                    <span className={`pair-change ${item.change.trim().startsWith('-') ? 'negative' : 'positive'}`}>{item.change}</span>
-                  </div>
-                  <div className="price-block">
-                    <span>Bid</span>
-                    <strong>{item.bid}</strong>
-                  </div>
-                  <div className="price-block">
-                    <span>Ask</span>
-                    <strong>{item.ask}</strong>
-                  </div>
-                  <div className="price-block">
-                    <span>Spread</span>
-                    <strong>{item.spread}</strong>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
           <div className="panel">
             <div className="panel-header">
               <div>
@@ -727,6 +661,40 @@ export function DashboardPage() {
                   {!pendingOrdersQuery.isLoading && !pendingOrdersQuery.isError && (pendingOrdersQuery.data?.length ?? 0) === 0 && <tr><td className="empty-cell" colSpan={6}>No broker pending orders.</td></tr>}
                 </tbody>
               </table>
+            </div>
+          </div>
+
+          <div className="panel">
+            <div className="panel-header">
+              <div>
+                <p className="eyebrow">Live feed</p>
+                <h3>🌍 Market watchlist</h3>
+              </div>
+              <span className="muted-cell">{market?.instruments.length ?? 0} instruments</span>
+            </div>
+
+            <div className="watchlist">
+              {marketQuery.isError && <p className="inline-error">Market data unavailable. Check the API connection.</p>}
+              {market?.instruments.map((item) => (
+                <div key={item.pair} className="watch-row">
+                  <div className="pair-block">
+                    <span className="pair-name">{item.pair}</span>
+                    <span className={`pair-change ${item.change.trim().startsWith('-') ? 'negative' : 'positive'}`}>{item.change}</span>
+                  </div>
+                  <div className="price-block">
+                    <span>Bid</span>
+                    <strong>{item.bid}</strong>
+                  </div>
+                  <div className="price-block">
+                    <span>Ask</span>
+                    <strong>{item.ask}</strong>
+                  </div>
+                  <div className="price-block">
+                    <span>Spread</span>
+                    <strong>{item.spread}</strong>
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
 
