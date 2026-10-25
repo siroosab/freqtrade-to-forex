@@ -5205,6 +5205,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         stop_loss_value: Decimal,
         optimize_stop_distance: bool,
         optimize_roi: bool,
+        analyze_per_epoch: bool,
         use_exit_signal: bool,
         optimize_ema_trend_timeperiod: bool,
         trailing_stop_loss: bool,
@@ -5243,6 +5244,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 stop_loss_value=stop_loss_value,
                 optimize_stop_distance=optimize_stop_distance,
                 optimize_roi=optimize_roi,
+                analyze_per_epoch=analyze_per_epoch,
                 use_exit_signal=use_exit_signal,
                 optimize_ema_trend_timeperiod=optimize_ema_trend_timeperiod,
                 trailing_stop_loss=trailing_stop_loss,
@@ -5542,6 +5544,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "attempts": approved_settings.get(
                             "attempts", approved_hyperopt.get("attempts")
                         ),
+                        "analyzePerEpoch": approved_settings.get(
+                            "analyzePerEpoch", False
+                        ) is True,
                         "optimizeRoi": approved_settings.get(
                             "optimizeRoi", approved_hyperopt.get("optimizeRoi", True)
                         ),
@@ -5795,6 +5800,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "optimizeRoi": run_settings.get(
                     "optimizeRoi", approved_hyperopt.get("optimizeRoi", True)
                 ),
+                "analyzePerEpoch": run_settings.get("analyzePerEpoch") is True,
                 "emaTrendCondition": normalize_approved_ema_trend_condition(
                     approved_hyperopt.get(
                         "emaTrendCondition",
@@ -6342,11 +6348,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 status_code=400, detail="trailingStopLoss must be a boolean"
             )
         optimize_roi = payload.get("optimizeRoi", True)
+        analyze_per_epoch = payload.get("analyzePerEpoch", False)
         use_exit_signal = payload.get("useExitSignal", True)
-        if not isinstance(optimize_roi, bool) or not isinstance(use_exit_signal, bool):
+        if (
+            not isinstance(optimize_roi, bool)
+            or not isinstance(analyze_per_epoch, bool)
+            or not isinstance(use_exit_signal, bool)
+        ):
             raise HTTPException(
                 status_code=400,
-                detail="optimizeRoi and useExitSignal must be booleans",
+                detail="optimizeRoi, analyzePerEpoch, and useExitSignal must be booleans",
             )
         try:
             ema_trend_condition = normalize_ema_trend_condition(
@@ -6588,6 +6599,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "stopLossValue": str(stop_loss_value),
             "trailingStopLoss": trailing_stop_loss,
             "optimizeRoi": optimize_roi,
+            "analyzePerEpoch": analyze_per_epoch,
             "useExitSignal": use_exit_signal,
             "emaTrendTimeperiodMode": (
                 "automatic" if optimize_ema_trend_timeperiod else "fixed"
@@ -6618,6 +6630,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "workers": workers,
             "stopDistanceMode": stop_distance_mode,
             "optimizeRoi": optimize_roi,
+            "analyzePerEpoch": analyze_per_epoch,
             "useExitSignal": use_exit_signal,
             "emaTrendCondition": dict(ema_trend_condition),
             "runSettings": run_settings,
@@ -6646,6 +6659,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 stop_loss_value=stop_loss_value,
                 optimize_stop_distance=stop_distance_mode == "automatic",
                 optimize_roi=optimize_roi,
+                analyze_per_epoch=analyze_per_epoch,
                 use_exit_signal=use_exit_signal,
                 optimize_ema_trend_timeperiod=optimize_ema_trend_timeperiod,
                 trailing_stop_loss=trailing_stop_loss,

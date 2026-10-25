@@ -66,6 +66,7 @@ class _HyperoptWorkerContext:
     risk_fraction: Decimal
     optimize_stop_distance: bool
     optimize_roi: bool
+    analyze_per_epoch: bool
     use_exit_signal: bool
     stop_loss_mode: str
     stop_loss_value: Decimal
@@ -143,6 +144,7 @@ def _evaluate_hyperopt_candidate(
         ),
         trailing_stop_loss=context.trailing_stop_loss,
         optimize_roi=context.optimize_roi,
+        analyze_per_epoch=context.analyze_per_epoch,
         use_exit_signal=context.use_exit_signal,
         spread=context.spread,
         slippage=context.slippage,
@@ -316,6 +318,28 @@ def _roi_regime(volatility_per_5m: float) -> str:
     if relative_volatility > 1.5:
         return "high"
     return "medium"
+
+
+def _validate_hyperopt_boolean_options(
+    *,
+    optimize_roi: bool,
+    analyze_per_epoch: bool,
+    use_exit_signal: bool,
+    optimize_ema_trend_timeperiod: bool,
+) -> None:
+    if not all(
+        isinstance(value, bool)
+        for value in (
+            optimize_roi,
+            analyze_per_epoch,
+            use_exit_signal,
+            optimize_ema_trend_timeperiod,
+        )
+    ):
+        raise ValueError(
+            "optimize_roi, analyze_per_epoch, use_exit_signal, and "
+            "optimize_ema_trend_timeperiod must be booleans"
+        )
 
 
 def _roi_profit_bounds(duration_minutes: int, volatility_per_5m: float) -> tuple[float, float]:
@@ -614,6 +638,7 @@ def _create_candidate_evaluator(
     stop_loss_value: Decimal,
     trailing_stop_loss: bool,
     optimize_roi: bool,
+    analyze_per_epoch: bool,
     use_exit_signal: bool,
     spread: Decimal,
     slippage: Decimal,
@@ -641,6 +666,8 @@ def _create_candidate_evaluator(
             setattr(candidate_strategy, name, parameter)
         if candidate_minimal_roi is not None:
             candidate_strategy.minimal_roi = candidate_minimal_roi
+        if analyze_per_epoch:
+            candidate_strategy.precompute_backtest_indicators = True
         if data.empty:
             return BacktestResult(starting_balance, starting_balance, ())
         adapter = FreqtradeStrategyAdapter(
@@ -693,6 +720,7 @@ def run_strategy_hyperopt(
     stop_loss_value: Decimal = Decimal("0.5"),
     optimize_stop_distance: bool = False,
     optimize_roi: bool = True,
+    analyze_per_epoch: bool = False,
     use_exit_signal: bool = True,
     optimize_ema_trend_timeperiod: bool = False,
     trailing_stop_loss: bool = False,
@@ -723,14 +751,12 @@ def run_strategy_hyperopt(
         raise ValueError(
             f"workers must be an integer between 1 and the {available_workers} available CPUs"
         )
-    if (
-        not isinstance(optimize_roi, bool)
-        or not isinstance(use_exit_signal, bool)
-        or not isinstance(optimize_ema_trend_timeperiod, bool)
-    ):
-        raise ValueError(
-            "optimize_roi, use_exit_signal, and optimize_ema_trend_timeperiod must be booleans"
-        )
+    _validate_hyperopt_boolean_options(
+        optimize_roi=optimize_roi,
+        analyze_per_epoch=analyze_per_epoch,
+        use_exit_signal=use_exit_signal,
+        optimize_ema_trend_timeperiod=optimize_ema_trend_timeperiod,
+    )
     condition_settings = (
         normalize_ema_trend_condition(ema_trend_condition)
         if ema_trend_condition is not None
@@ -788,6 +814,7 @@ def run_strategy_hyperopt(
         risk_fraction=risk_fraction,
         optimize_stop_distance=optimize_stop_distance,
         optimize_roi=optimize_roi,
+        analyze_per_epoch=analyze_per_epoch,
         use_exit_signal=use_exit_signal,
         stop_loss_mode=stop_loss_mode,
         stop_loss_value=stop_loss_value,

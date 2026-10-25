@@ -146,6 +146,7 @@ export function HyperoptPage() {
   const [stopDistanceMode, setStopDistanceMode] = useState<'static' | 'automatic'>('automatic')
   const [trailingStopLoss, setTrailingStopLoss] = useState(true)
   const [optimizeRoi, setOptimizeRoi] = useState(false)
+  const [analyzePerEpoch, setAnalyzePerEpoch] = useState(false)
   const [useExitSignal, setUseExitSignal] = useState(true)
   const [emaTrendEnabled, setEmaTrendEnabled] = useState(true)
   const [emaTrendTimeframe, setEmaTrendTimeframe] = useState<(typeof EMA_TREND_TIMEFRAMES)[number]>('1h')
@@ -257,6 +258,7 @@ export function HyperoptPage() {
       || revision.strategyClass !== strategyClass
     ) return
     const runSettings = revision.hyperopt?.runSettings
+    setAnalyzePerEpoch(runSettings?.analyzePerEpoch === true)
     const condition = revision.hyperopt?.emaTrendCondition
       ?? runSettings?.emaTrendCondition
     if (!condition) return
@@ -493,6 +495,7 @@ export function HyperoptPage() {
       stopDistanceMode,
       trailingStopLoss,
       optimizeRoi,
+      analyzePerEpoch,
       useExitSignal,
       optimizeEmaTrendTimeperiod: emaTrendEnabled && emaTrendTimeperiodMode === 'automatic',
       emaTrendCondition,
@@ -1129,6 +1132,18 @@ export function HyperoptPage() {
                   </select>
                   <small>
                     {availableWorkers} available. One CPU is reserved for live trading and the UI when possible; a single-CPU server can use one worker.
+                  </small>
+                </label>
+                <label className="hyperopt-analyze-toggle">
+                  <span>⚡ Analyze indicators per epoch</span>
+                  <input
+                    type="checkbox"
+                    checked={analyzePerEpoch}
+                    onChange={(event) => setAnalyzePerEpoch(event.target.checked)}
+                  />
+                  <small>
+                    Enable <code>--analyze-per-epoch</code> to run <code>populate_indicators</code> once per epoch.
+                    Disabled by default.
                   </small>
                 </label>
               </div>

@@ -910,8 +910,8 @@ def test_websocket_market_channel_connects():
     ],
 )
 @pytest.mark.parametrize(
-    ("history_mode", "history_value", "requested_candles"),
-    [("days", 20, 1920), ("candles", 1000, 1000)],
+    ("history_mode", "history_value", "requested_candles", "analyze_per_epoch"),
+    [("days", 20, 1920, True), ("candles", 1000, 1000, False)],
 )
 @pytest.mark.parametrize("trailing_stop_loss_enabled", [True, False])
 @pytest.mark.parametrize("approval_mode", ["automatic", "manual"])
@@ -928,6 +928,7 @@ def test_hyperopt_approval_flows_into_chart_strategy(
     requested_candles,
     trailing_stop_loss_enabled,
     approval_mode,
+    analyze_per_epoch,
 ):
     from datetime import timezone
     from types import SimpleNamespace
@@ -1162,6 +1163,7 @@ def test_hyperopt_approval_flows_into_chart_strategy(
                 "stopLossMode": "percent",
                 "stopLossValue": "1.25",
                 "trailingStopLoss": trailing_stop_loss_enabled,
+                "analyzePerEpoch": analyze_per_epoch,
                 **(
                     {}
                     if optimize_roi and use_exit_signal
@@ -1173,6 +1175,7 @@ def test_hyperopt_approval_flows_into_chart_strategy(
             },
         )
         assert started.status_code == 200, started.text
+        assert hyperopt_options["analyze_per_epoch"] is analyze_per_epoch
 
         status_url = (
             "/api/v1/hyperopt/status?pair=EUR%2FUSD"
@@ -1305,6 +1308,8 @@ def test_hyperopt_approval_flows_into_chart_strategy(
             assert completed_queue["hyperoptStartedAt"]
             automatic_status = scoped_client.get(status_url).json()
             assert automatic_status["report"]["attemptsRequested"] == 1
+            assert automatic_status["report"]["runSettings"]["analyzePerEpoch"] is analyze_per_epoch
+            assert hyperopt_options["analyze_per_epoch"] is analyze_per_epoch
             assert automatic_status["report"]["optimizeRoi"] is optimize_roi
             assert automatic_status["report"]["useExitSignal"] is use_exit_signal
             automatic_review = scoped_client.get(
@@ -1405,6 +1410,7 @@ def test_hyperopt_approval_flows_into_chart_strategy(
     )
     approved_settings = approved.json()["approvedRevision"]["hyperopt"]["runSettings"]
     assert approved_settings["attempts"] == 1
+    assert approved_settings["analyzePerEpoch"] is analyze_per_epoch
     assert approved_settings["stopDistanceMode"] == stop_distance_mode
     assert approved_settings["optimizeRoi"] is optimize_roi
     assert approved_settings["useExitSignal"] is use_exit_signal
@@ -1424,6 +1430,7 @@ def test_hyperopt_approval_flows_into_chart_strategy(
         }
     ]
     assert saved_schedule["availablePairs"][0]["settings"]["attempts"] == 1
+    assert saved_schedule["availablePairs"][0]["settings"]["analyzePerEpoch"] is analyze_per_epoch
     assert saved_schedule["availablePairs"][0]["settings"]["stopDistanceMode"] == stop_distance_mode
     assert saved_schedule["availablePairs"][0]["settings"]["optimizeRoi"] is optimize_roi
     assert saved_schedule["availablePairs"][0]["settings"]["useExitSignal"] is use_exit_signal
@@ -1532,6 +1539,11 @@ def test_hyperopt_rejects_invalid_cost_settings(tmp_path):
             headers=headers,
             json={"optimizeRoi": "false"},
         )
+        invalid_analyze_per_epoch = scoped_client.post(
+            "/api/v1/hyperopt/start",
+            headers=headers,
+            json={"analyzePerEpoch": "true"},
+        )
         invalid_ema_toggle = scoped_client.post(
             "/api/v1/hyperopt/start",
             headers=headers,
@@ -1564,7 +1576,13 @@ def test_hyperopt_rejects_invalid_cost_settings(tmp_path):
     assert invalid_trailing_stop.status_code == 400
     assert "trailingStopLoss must be a boolean" in invalid_trailing_stop.json()["detail"]
     assert invalid_roi_toggle.status_code == 400
-    assert "optimizeRoi and useExitSignal must be booleans" in invalid_roi_toggle.json()["detail"]
+    assert "optimizeRoi, analyzePerEpoch, and useExitSignal must be booleans" in (
+        invalid_roi_toggle.json()["detail"]
+    )
+    assert invalid_analyze_per_epoch.status_code == 400
+    assert "optimizeRoi, analyzePerEpoch, and useExitSignal must be booleans" in (
+        invalid_analyze_per_epoch.json()["detail"]
+    )
     assert invalid_ema_toggle.status_code == 400
     assert "optimizeEmaTrendTimeperiod must be a boolean" in invalid_ema_toggle.json()["detail"]
     assert disabled_ema_optimization.status_code == 400

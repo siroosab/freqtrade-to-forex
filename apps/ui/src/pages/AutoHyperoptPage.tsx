@@ -503,6 +503,9 @@ export function AutoHyperoptPage() {
                         <small>
                           {item.settings?.stopDistanceMode ?? 'static'} stop · ROI {item.settings?.optimizeRoi === false ? 'off' : 'on'} · exit signals {item.settings?.useExitSignal === false ? 'off' : 'on'}
                         </small>
+                        <small>
+                          Analyze per epoch {item.settings?.analyzePerEpoch === true ? 'on' : 'off'}
+                        </small>
                       </span>
                       <span className="auto-hyperopt-last-result">
                         <small className="auto-hyperopt-pair-meta-label">📈 Last result</small>

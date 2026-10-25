@@ -6714,6 +6714,45 @@
   line-height: 1.45;
 }
 
+.hyperopt-analyze-toggle {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(45, 212, 191, 0.24);
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(13, 148, 136, 0.14), rgba(2, 6, 23, 0.34));
+}
+
+.hyperopt-analyze-toggle > span {
+  color: #99f6e4;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.hyperopt-analyze-toggle input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: #2dd4bf;
+  cursor: pointer;
+}
+
+.hyperopt-analyze-toggle small {
+  grid-column: 1 / -1;
+  color: #94a3b8;
+  font-size: 0.68rem;
+  line-height: 1.45;
+}
+
+.hyperopt-analyze-toggle code {
+  color: #5eead4;
+  font-size: 0.95em;
+}
+
 .hyperopt-run-progress {
   display: grid;
   gap: 8px;
