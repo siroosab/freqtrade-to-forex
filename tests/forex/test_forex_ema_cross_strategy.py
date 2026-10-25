@@ -3,8 +3,13 @@ import pandas as pd
 from freqtrade.forex.strategy_execution import load_strategy
 
 
-def test_ema_cross_indicator_population_handles_count_series() -> None:
-    strategy = load_strategy("ForexEmaCrossStrategy", "15m", "EUR/USD")
+def test_ema_cross_indicator_population_uses_optimizable_count_reset_threshold() -> None:
+    strategy = load_strategy(
+        "ForexEmaCrossStrategy",
+        "15m",
+        "EUR/USD",
+        parameter_values={"count_reset_threshold": 2},
+    )
     close = [float(index) for index in range(50)] + [
         float(index) for index in range(50, -1, -1)
     ]
@@ -12,8 +17,11 @@ def test_ema_cross_indicator_population_handles_count_series() -> None:
 
     result = strategy.populate_indicators(dataframe, {"pair": "EUR/USD"})
 
+    assert strategy.count_reset_threshold.value == 2
     assert not result["count_low"].isin([1, 2]).any()
     assert not result["count_hi"].isin([1, 2]).any()
+    assert result["count_low"].eq(3).any()
+    assert result["count_hi"].gt(2).any()
 
 
 def test_ema_cross_uses_selected_ema_indices_for_entry_and_exit() -> None:

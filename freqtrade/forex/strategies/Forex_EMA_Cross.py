@@ -6,7 +6,7 @@ from pandas import DataFrame
 from technical import qtpylib
 
 from freqtrade.forex.features import add_chained_ema_indicators
-from freqtrade.strategy import CategoricalParameter, IStrategy
+from freqtrade.strategy import CategoricalParameter, IStrategy, IntParameter
 
 
 class ForexEmaCrossStrategy(IStrategy):
@@ -43,6 +43,7 @@ class ForexEmaCrossStrategy(IStrategy):
         default=5,
         space="buy",
     )
+    count_reset_threshold = IntParameter(1, 29, default=4, space="buy")
    # rolling_mean = CategoricalParameter(
    #     list(range(0, 7)),
    #     default=0,
@@ -72,6 +73,7 @@ class ForexEmaCrossStrategy(IStrategy):
             #"entry_fast_ema_index",
             #"entry_slow_ema_index",
             "entry_ema_timeperiod",
+            "count_reset_threshold",
             "exit_fast_ema_index",
             "exit_slow_ema_index",
             "exit_ema_timeperiod",
@@ -92,8 +94,14 @@ class ForexEmaCrossStrategy(IStrategy):
         for index in range(2, 22):
             dataframe[f"exit_ema_x_{index}"] = exit_indicators[f"ema_x_{index}"]
 
-        dataframe.loc[dataframe["count_low"].isin([1, 2, 3, 4]), "count_low"] = 0
-        dataframe.loc[dataframe["count_hi"].isin([1, 2, 3, 4]), "count_hi"] = 0
+        count_reset_mask_low = dataframe["count_low"].between(
+            1, self.count_reset_threshold.value
+        )
+        count_reset_mask_hi = dataframe["count_hi"].between(
+            1, self.count_reset_threshold.value
+        )
+        dataframe.loc[count_reset_mask_low, "count_low"] = 0
+        dataframe.loc[count_reset_mask_hi, "count_hi"] = 0
         return dataframe
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
