@@ -1119,10 +1119,19 @@ export function HyperoptPage() {
                 </small>
               </div>
               <div className="hyperopt-run-settings">
-                <label className="field-block">
+                <div className="field-block">
                   <span>🔁 Attempts</span>
                   <input type="number" min="1" max="900" value={attempts} onChange={(event) => setAttempts(Number(event.target.value))} />
-                </label>
+                  <label className="hyperopt-analyze-toggle">
+                    <span>⚡ Analyze indicators per epoch</span>
+                    <input
+                      type="checkbox"
+                      checked={analyzePerEpoch}
+                      onChange={(event) => setAnalyzePerEpoch(event.target.checked)}
+                    />
+                    <small>Enable</small>
+                  </label>
+                </div>
                 <label className="field-block">
                   <span>🖥️ CPU worker processes</span>
                   <select value={selectedWorkers} onChange={(event) => setWorkers(Number(event.target.value))}>
@@ -1132,18 +1141,6 @@ export function HyperoptPage() {
                   </select>
                   <small>
                     {availableWorkers} available. One CPU is reserved for live trading and the UI when possible; a single-CPU server can use one worker.
-                  </small>
-                </label>
-                <label className="hyperopt-analyze-toggle">
-                  <span>⚡ Analyze indicators per epoch</span>
-                  <input
-                    type="checkbox"
-                    checked={analyzePerEpoch}
-                    onChange={(event) => setAnalyzePerEpoch(event.target.checked)}
-                  />
-                  <small>
-                    Enable <code>--analyze-per-epoch</code> to run <code>populate_indicators</code> once per epoch.
-                    Disabled by default.
                   </small>
                 </label>
               </div>

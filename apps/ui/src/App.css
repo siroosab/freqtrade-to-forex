@@ -6743,14 +6743,9 @@
 
 .hyperopt-analyze-toggle small {
   grid-column: 1 / -1;
-  color: #94a3b8;
+  color: #99f6e4;
   font-size: 0.68rem;
   line-height: 1.45;
-}
-
-.hyperopt-analyze-toggle code {
-  color: #5eead4;
-  font-size: 0.95em;
 }
 
 .hyperopt-run-progress {
