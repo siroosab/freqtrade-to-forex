@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   clearCandleCache,
   deleteHyperoptReport,
@@ -98,6 +98,15 @@ function formatHyperoptObjective(value: string): string {
   return label || value
 }
 
+type AutoObjectiveRun = {
+  status: 'running' | 'completed' | 'stopped' | 'failed'
+  currentObjective: string
+  currentIndex: number
+  total: number
+  cancelRequested?: boolean
+  error?: string
+}
+
 function metricTone(value: string | number | undefined, kind: 'return' | 'win-rate', trades?: number): string {
   const numericValue = Number(value)
   if (
@@ -138,6 +147,10 @@ export function HyperoptPage() {
   const [attempts, setAttempts] = useState(100)
   const [workers, setWorkers] = useState<number | null>(null)
   const [lossFunction, setLossFunction] = useState('ForexWinRateProfitHyperOptLoss')
+  const [autoObjectiveRun, setAutoObjectiveRun] = useState<AutoObjectiveRun | null>(null)
+  const autoObjectiveCancelledRef = useRef(false)
+  const autoObjectiveJobRunningRef = useRef(false)
+  const autoObjectiveScopeRef = useRef<{ pair: string; strategyClass: string; timeframe: string } | null>(null)
   const [spreadOverride, setSpreadOverride] = useState<{ pair: string; value: string } | null>(null)
   const [slippage, setSlippage] = useState('0')
   const [financingRatePerDay, setFinancingRatePerDay] = useState('0')
@@ -294,8 +307,18 @@ export function HyperoptPage() {
     },
   })
   const stopMutation = useMutation({
-    mutationFn: () => stopHyperopt(pair, strategyClass, timeframe),
-    onSuccess: () => void statusQuery.refetch(),
+    mutationFn: (scope?: { pair: string; strategyClass: string; timeframe: string }) => (
+      stopHyperopt(scope?.pair ?? pair, scope?.strategyClass ?? strategyClass, scope?.timeframe ?? timeframe)
+    ),
+    onSuccess: (_result, scope) => {
+      if (scope) {
+        void queryClient.invalidateQueries({
+          queryKey: ['hyperopt-status', scope.pair, scope.timeframe, scope.strategyClass],
+        })
+      } else {
+        void statusQuery.refetch()
+      }
+    },
   })
   const backtestMutation = useMutation({
     mutationFn: runBacktest,
@@ -393,6 +416,7 @@ export function HyperoptPage() {
     && backtestQuery.data?.status !== 'failed',
   )
   const researchBusy = running
+    || autoObjectiveRun?.status === 'running'
     || backtestRunning
     || hyperoptMutation.isPending
     || backtestMutation.isPending
@@ -474,34 +498,142 @@ export function HyperoptPage() {
     })
   }
 
+  const createOptimizationPayload = (objective: string) => ({
+    pair,
+    timeframe,
+    strategyClass,
+    steps: 0,
+    historyMode: 'date_range' as const,
+    historyValue: 0,
+    ...dateRange,
+    attempts,
+    workers: selectedWorkers,
+    hyperoptLoss: objective,
+    spread: effectiveSpread,
+    slippage,
+    financingRatePerDayPercent: financingRatePerDay,
+    commissionRatePercent,
+    positionSizeMode,
+    positionSize: selectedPositionSize,
+    stopDistanceMode,
+    trailingStopLoss,
+    optimizeRoi,
+    analyzePerEpoch,
+    useExitSignal,
+    optimizeEmaTrendTimeperiod: emaTrendEnabled && emaTrendTimeperiodMode === 'automatic',
+    emaTrendCondition,
+    stopLossMode: stopDistanceMode === 'automatic' ? 'pips' : stopLossMode,
+    stopLossValue: stopDistanceMode === 'automatic' ? stopLossPips : stopLossValue,
+  })
+
   const runOptimization = () => {
-    hyperoptMutation.mutate({
-      pair,
-      timeframe,
-      strategyClass,
-      steps: 0,
-      historyMode: 'date_range',
-      historyValue: 0,
-      ...dateRange,
-      attempts,
-      workers: selectedWorkers,
-      hyperoptLoss: lossFunction,
-      spread: effectiveSpread,
-      slippage,
-      financingRatePerDayPercent: financingRatePerDay,
-      commissionRatePercent,
-      positionSizeMode,
-      positionSize: selectedPositionSize,
-      stopDistanceMode,
-      trailingStopLoss,
-      optimizeRoi,
-      analyzePerEpoch,
-      useExitSignal,
-      optimizeEmaTrendTimeperiod: emaTrendEnabled && emaTrendTimeperiodMode === 'automatic',
-      emaTrendCondition,
-      stopLossMode: stopDistanceMode === 'automatic' ? 'pips' : stopLossMode,
-      stopLossValue: stopDistanceMode === 'automatic' ? stopLossPips : stopLossValue,
+    hyperoptMutation.mutate(createOptimizationPayload(lossFunction))
+  }
+
+  const runAutomaticObjectives = async () => {
+    const objectives = lossFunctionsQuery.data?.options ?? []
+    if (objectives.length === 0) return
+
+    const initialPayload = createOptimizationPayload(objectives[0])
+    autoObjectiveCancelledRef.current = false
+    autoObjectiveJobRunningRef.current = false
+    autoObjectiveScopeRef.current = {
+      pair: initialPayload.pair,
+      strategyClass: initialPayload.strategyClass,
+      timeframe: initialPayload.timeframe,
+    }
+    setAutoObjectiveRun({
+      status: 'running',
+      currentObjective: objectives[0],
+      currentIndex: 1,
+      total: objectives.length,
     })
+
+    for (let index = 0; index < objectives.length; index += 1) {
+      if (autoObjectiveCancelledRef.current) {
+        setAutoObjectiveRun((current) => current ? { ...current, status: 'stopped' } : current)
+        return
+      }
+
+      const objective = objectives[index]
+      setAutoObjectiveRun({
+        status: 'running',
+        currentObjective: objective,
+        currentIndex: index + 1,
+        total: objectives.length,
+      })
+
+      try {
+        await startHyperopt({
+          ...initialPayload,
+          hyperoptLoss: objective,
+          resetPrevious: index === 0,
+        })
+        autoObjectiveJobRunningRef.current = true
+
+        if (autoObjectiveCancelledRef.current) {
+          await stopHyperopt(initialPayload.pair, initialPayload.strategyClass, initialPayload.timeframe)
+        }
+
+        let jobStatus = await getHyperoptStatus(
+          initialPayload.pair,
+          initialPayload.strategyClass,
+          initialPayload.timeframe,
+        )
+        while (jobStatus.status === 'running') {
+          await new Promise((resolve) => window.setTimeout(resolve, 1000))
+          jobStatus = await getHyperoptStatus(
+            initialPayload.pair,
+            initialPayload.strategyClass,
+            initialPayload.timeframe,
+          )
+        }
+        autoObjectiveJobRunningRef.current = false
+
+        if (autoObjectiveCancelledRef.current || jobStatus.status === 'stopped') {
+          setAutoObjectiveRun((current) => current ? { ...current, status: 'stopped' } : current)
+          void queryClient.invalidateQueries({
+            queryKey: ['hyperopt-status', initialPayload.pair, initialPayload.timeframe, initialPayload.strategyClass],
+          })
+          return
+        }
+        if (jobStatus.status !== 'completed') {
+          throw new Error(jobStatus.error || `Hyperopt ended with status "${jobStatus.status}"`)
+        }
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: ['hyperopt-status', initialPayload.pair, initialPayload.timeframe, initialPayload.strategyClass],
+          }),
+          queryClient.invalidateQueries({
+            queryKey: ['hyperopt-report', initialPayload.pair, initialPayload.timeframe, initialPayload.strategyClass],
+          }),
+          queryClient.invalidateQueries({
+            queryKey: ['hyperopt-reports', initialPayload.pair, initialPayload.timeframe, initialPayload.strategyClass],
+          }),
+        ])
+      } catch (error) {
+        autoObjectiveJobRunningRef.current = false
+        const message = error instanceof Error ? error.message : String(error)
+        setAutoObjectiveRun((current) => current
+          ? { ...current, status: 'failed', error: message }
+          : current)
+        return
+      }
+    }
+
+    setAutoObjectiveRun((current) => current ? { ...current, status: 'completed' } : current)
+  }
+
+  const stopOptimization = () => {
+    if (autoObjectiveRun?.status === 'running') {
+      autoObjectiveCancelledRef.current = true
+      setAutoObjectiveRun((current) => current ? { ...current, cancelRequested: true } : current)
+      if (autoObjectiveJobRunningRef.current) {
+        stopMutation.mutate(autoObjectiveScopeRef.current ?? undefined)
+      }
+      return
+    }
+    stopMutation.mutate()
   }
 
   const saveReview = (dataRevision?: string) => {
@@ -1111,7 +1243,7 @@ export function HyperoptPage() {
           <div className="hyperopt-action-bar">
             <div className="hyperopt-action-heading">
               <div className="hyperopt-action-copy">
-                <strong>{running ? '🔄 Optimization in progress' : '🚀 Ready to optimize?'}</strong>
+                <strong>{running || autoObjectiveRun?.status === 'running' ? '🔄 Optimization in progress' : '🚀 Ready to optimize?'}</strong>
                 <small>
                   {running
                     ? 'Stop the current run if you need to change course.'
@@ -1159,6 +1291,21 @@ export function HyperoptPage() {
                 />
               </div>
             )}
+            {autoObjectiveRun && (
+              <p
+                className={`hyperopt-auto-objective-status ${autoObjectiveRun.status}`}
+                aria-live="polite"
+                role={autoObjectiveRun.status === 'failed' ? 'alert' : undefined}
+              >
+                {autoObjectiveRun.status === 'running'
+                  ? `🏆 Auto Objective ${autoObjectiveRun.currentIndex}/${autoObjectiveRun.total}: ${formatHyperoptObjective(autoObjectiveRun.currentObjective)} · settings captured for this sequence`
+                  : autoObjectiveRun.status === 'completed'
+                    ? `✅ Auto Objective completed all ${autoObjectiveRun.total} objectives.`
+                    : autoObjectiveRun.status === 'stopped'
+                      ? `🛑 Auto Objective stopped at objective ${autoObjectiveRun.currentIndex}/${autoObjectiveRun.total}: ${formatHyperoptObjective(autoObjectiveRun.currentObjective)}.`
+                      : `⚠️ Auto Objective stopped at ${formatHyperoptObjective(autoObjectiveRun.currentObjective)}: ${autoObjectiveRun.error}`}
+              </p>
+            )}
             <div className="hyperopt-action-buttons">
               <button
                 className="primary-action hyperopt-start-action"
@@ -1166,15 +1313,27 @@ export function HyperoptPage() {
                 onClick={runOptimization}
                 disabled={!scopeEnabled || !dateRangeValid || !costSettingsValid || !positionSizeValid || !hyperoptStopLossValid || !emaTrendTimeframeValid || quoteQuery.isPending || quoteQuery.isError || setupQuery.isPending || setupQuery.isError || researchBusy || !strategies.length}
               >
-                {running || hyperoptMutation.isPending ? '⏳ Optimizing…' : '🚀 Start Hyperopt'}
+                {running || hyperoptMutation.isPending || autoObjectiveRun?.status === 'running' ? '⏳ Optimizing…' : '🚀 Start Hyperopt'}
+              </button>
+              <button
+                className="secondary-action hyperopt-auto-objective-action"
+                type="button"
+                onClick={() => { void runAutomaticObjectives() }}
+                disabled={!scopeEnabled || !dateRangeValid || !costSettingsValid || !positionSizeValid || !hyperoptStopLossValid || !emaTrendTimeframeValid || quoteQuery.isPending || quoteQuery.isError || setupQuery.isPending || setupQuery.isError || researchBusy || lossFunctionsQuery.isPending || lossFunctionsQuery.isError || !lossFunctionsQuery.data?.options.length}
+              >
+                {autoObjectiveRun?.status === 'running'
+                  ? `⏳ Objective ${autoObjectiveRun.currentIndex}/${autoObjectiveRun.total}`
+                  : '🏆 Auto Objective'}
               </button>
               <button
                 className="secondary-action hyperopt-stop-action"
                 type="button"
-                onClick={() => stopMutation.mutate()}
-                disabled={!running || stopMutation.isPending}
+                onClick={stopOptimization}
+                disabled={(!running && autoObjectiveRun?.status !== 'running') || stopMutation.isPending || autoObjectiveRun?.cancelRequested === true}
               >
-                {stopMutation.isPending ? '⏳ Stopping…' : '🛑 Stop Hyperopt'}
+                {stopMutation.isPending || autoObjectiveRun?.cancelRequested
+                  ? '⏳ Stopping…'
+                  : '🛑 Stop Hyperopt'}
               </button>
             </div>
           </div>

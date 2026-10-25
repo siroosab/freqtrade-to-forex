@@ -7276,6 +7276,24 @@
   font-variant-numeric: tabular-nums;
 }
 
+.hyperopt-auto-objective-status {
+  margin: 0;
+  color: #cbd5e1;
+  font-size: 0.78rem;
+}
+
+.hyperopt-auto-objective-status.completed {
+  color: #6ee7b7;
+}
+
+.hyperopt-auto-objective-status.stopped {
+  color: #fcd34d;
+}
+
+.hyperopt-auto-objective-status.failed {
+  color: #fca5a5;
+}
+
 .hyperopt-progress-bar {
   display: block;
   width: 100%;
@@ -7321,6 +7339,12 @@
 .hyperopt-start-action {
   background: linear-gradient(135deg, #34d399, #22d3ee);
   box-shadow: 0 10px 24px rgba(34, 211, 238, 0.2);
+}
+
+.hyperopt-auto-objective-action {
+  border: 1px solid rgba(251, 191, 36, 0.36);
+  background: linear-gradient(145deg, rgba(120, 53, 15, 0.42), rgba(69, 26, 3, 0.32));
+  color: #fde68a;
 }
 
 .hyperopt-stop-action {
