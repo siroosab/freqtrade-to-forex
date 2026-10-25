@@ -1832,6 +1832,18 @@
   margin: 10px 0 14px;
 }
 
+.portfolio-allocation-layout {
+  display: grid;
+  grid-template-columns: minmax(190px, 0.8fr) minmax(0, 1.2fr);
+  align-items: center;
+  gap: 22px;
+  padding: 14px 0 18px;
+}
+
+.portfolio-allocation-panel .margin-donut-shell {
+  margin: 0;
+}
+
 .margin-donut {
   position: relative;
   display: grid;
@@ -1889,6 +1901,106 @@
   border: 1px solid rgba(148, 163, 184, 0.08);
   border-radius: 12px;
   background: rgba(2, 6, 23, 0.26);
+}
+
+.portfolio-exposure-list {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.portfolio-list-heading,
+.portfolio-allocation-row-heading,
+.portfolio-pair-label,
+.portfolio-allocation-row-details {
+  display: flex;
+  align-items: center;
+}
+
+.portfolio-list-heading {
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 3px;
+}
+
+.portfolio-list-heading strong {
+  color: #e2e8f0;
+  font-size: 0.83rem;
+}
+
+.portfolio-list-heading span,
+.portfolio-allocation-row-details {
+  color: #94a3b8;
+  font-size: 0.68rem;
+}
+
+.portfolio-allocation-row {
+  display: grid;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 12px;
+  background: linear-gradient(120deg, rgba(15, 23, 42, 0.75), rgba(15, 23, 42, 0.35));
+}
+
+.portfolio-allocation-row-heading {
+  justify-content: space-between;
+  gap: 10px;
+  color: #e2e8f0;
+  font-size: 0.78rem;
+}
+
+.portfolio-pair-label {
+  min-width: 0;
+  gap: 8px;
+}
+
+.portfolio-pair-label strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.portfolio-share-track {
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.portfolio-share-track span {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: inherit;
+  box-shadow: 0 0 12px currentColor;
+}
+
+.portfolio-allocation-row-details {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 5px 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.portfolio-account-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding-top: 16px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.portfolio-account-grid .snapshot-tile {
+  min-height: 82px;
+}
+
+.portfolio-account-grid .snapshot-tile:last-child {
+  grid-column: span 2;
+}
+
+.portfolio-data-note {
+  margin: 12px 0 0;
+  color: #94a3b8;
+  font-size: 0.7rem;
+  line-height: 1.5;
 }
 
 .margin-meta,
@@ -4038,6 +4150,15 @@
 
   .dashboard-parent .actions-row > button {
     flex: 1 1 140px;
+  }
+
+  .portfolio-allocation-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .portfolio-account-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

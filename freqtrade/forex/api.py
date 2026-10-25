@@ -1961,7 +1961,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "data": data,
         }
 
-    async def resolve_health_payload() -> dict:
+    async def resolve_live_health_payload() -> dict:
         try:
             settings = OandaSettings.from_environment()
             async with OandaClient(
@@ -1970,25 +1970,39 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 environment=settings.environment,
             ) as client:
                 report = await OandaHealthCheck(client).run(settings.instruments)
-            return {
-                "healthy": report.healthy,
-                "account_id": report.account.account_id,
-                "currency": report.account.currency,
-                "balance": str(report.account.balance),
-                "nav": str(report.account.nav),
-                "margin_available": str(report.account.margin_available),
-                "instruments": [instrument.name for instrument in report.instruments],
-                "prices": [
-                    {
-                        "instrument": price.instrument,
-                        "bid": str(price.bid),
-                        "ask": str(price.ask),
-                        "spread": str(price.spread),
-                    }
-                    for price in report.prices
-                ],
-            }
-        except Exception:
+        except (OandaAPIError, ValueError, InvalidOperation) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Live OANDA account and market data unavailable: {exc}",
+            ) from exc
+        return {
+            "healthy": report.healthy,
+            "account_id": report.account.account_id,
+            "currency": report.account.currency,
+            "balance": str(report.account.balance),
+            "nav": str(report.account.nav),
+            "margin_available": str(report.account.margin_available),
+            "margin_used": (
+                str(report.account.margin_used)
+                if report.account.margin_used is not None
+                else None
+            ),
+            "instruments": [instrument.name for instrument in report.instruments],
+            "prices": [
+                {
+                    "instrument": price.instrument,
+                    "bid": str(price.bid),
+                    "ask": str(price.ask),
+                    "spread": str(price.spread),
+                }
+                for price in report.prices
+            ],
+        }
+
+    async def resolve_health_payload() -> dict:
+        try:
+            return await resolve_live_health_payload()
+        except HTTPException:
             return fallback_health()
 
     @app.get("/api/v1/paper/report")
@@ -2088,76 +2102,108 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
     @app.get("/api/v1/account/summary")
     async def account_summary() -> dict:
-        health_payload = await resolve_health_payload()
-        nav = float(health_payload["nav"])
-        balance = float(health_payload["balance"])
-        margin_available = float(health_payload["margin_available"])
-        exposure = max(0.0, nav - margin_available)
-        used_margin = (exposure / nav * 100) if nav else 0.0
+        try:
+            settings = OandaSettings.from_environment()
+            async with OandaClient(
+                settings.token,
+                settings.account_id,
+                environment=settings.environment,
+            ) as client:
+                account = await client.get_account_summary()
+        except (OandaAPIError, ValueError, InvalidOperation) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Live OANDA account data unavailable: {exc}",
+            ) from exc
+        nav = account.nav
+        balance = account.balance
+        margin_available = account.margin_available
+        margin_used = account.margin_used
+        if margin_used is None:
+            margin_used = max(Decimal("0"), nav - margin_available)
+        margin_used_percent = (margin_used / nav * 100) if nav else Decimal("0")
+        currency = account.currency
         return {
-            "equity": f"${nav:,.2f}",
-            "exposure": f"${exposure:,.2f}",
-            "netPnl": f"${(nav - balance):,.2f}",
-            "marginUsed": f"{used_margin:.1f}%",
-            "dailyRisk": "0.72%",
-            "drawdown": "4.10%",
+            "equity": f"{nav:,.2f} {currency}",
+            "balance": f"{balance:,.2f} {currency}",
+            "netPnl": f"{(nav - balance):+,.2f} {currency}",
+            "marginAvailable": f"{margin_available:,.2f} {currency}",
+            "marginUsed": f"{margin_used:,.2f} {currency}",
+            "marginUsedPercent": f"{margin_used_percent:.1f}%",
+            "marginLevel": (
+                f"{(nav / margin_used * 100):.1f}%"
+                if margin_used > 0
+                else None
+            ),
+            "accountCurrency": currency,
+        }
+
+    @app.get("/api/v1/account/portfolio-summary")
+    async def account_portfolio_summary() -> dict:
+        try:
+            settings = OandaSettings.from_environment()
+            async with OandaClient(
+                settings.token,
+                settings.account_id,
+                environment=settings.environment,
+            ) as client:
+                account, positions = await asyncio.gather(
+                    client.get_account_summary(),
+                    client.get_open_positions(),
+                )
+        except (OandaAPIError, ValueError, InvalidOperation) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Live OANDA portfolio data unavailable: {exc}",
+            ) from exc
+        margin_used = account.margin_used
+        if margin_used is None:
+            margin_used = max(
+                Decimal("0"),
+                account.nav - account.margin_available,
+            )
+        return {
+            "accountCurrency": account.currency,
+            "marginUsed": str(margin_used),
+            "marginLevel": (
+                f"{(account.nav / margin_used * 100):.1f}%"
+                if margin_used > 0
+                else None
+            ),
+            "exposureByPair": [
+                {
+                    "pair": position.instrument.replace("_", "/"),
+                    "value": str(position.margin_used),
+                    "unrealizedPL": str(position.unrealized_pl),
+                    "units": str(position.net_units),
+                }
+                for position in positions
+                if position.margin_used is not None and position.margin_used > 0
+            ],
         }
 
     @app.get("/api/v1/markets/summary")
     async def markets_summary() -> dict:
-        health_payload = await resolve_health_payload()
+        health_payload = await resolve_live_health_payload()
         prices = health_payload.get("prices", [])
         instruments = [
             {
-                "pair": item["instrument"],
+                "pair": item["instrument"].replace("_", "/"),
                 "bid": float(item["bid"]),
                 "ask": float(item["ask"]),
                 "spread": float(item["spread"]),
-                "change": "+0.00%",
             }
             for item in prices
         ]
         if not instruments:
-            return fallback_market_summary()
+            raise HTTPException(
+                status_code=503,
+                detail="Live OANDA prices are unavailable for the configured instruments.",
+            )
         return {
             "instruments": instruments,
-            "strategySignals": [
-                {
-                    "name": "FX Trend Pulse",
-                    "mode": "Practice",
-                    "status": "Running",
-                    "signal": "Buy bias",
-                    "quality": "84%",
-                },
-                {
-                    "name": "Breakout Guard",
-                    "mode": "Dry-run",
-                    "status": "Watching",
-                    "signal": "Neutral",
-                    "quality": "76%",
-                },
-                {
-                    "name": "Carry Edge",
-                    "mode": "Backtest",
-                    "status": "Validated",
-                    "signal": "Short bias",
-                    "quality": "91%",
-                },
-            ],
-            "alerts": [
-                {
-                    "title": "Risk check passed",
-                    "detail": "Daily loss remains within policy threshold.",
-                },
-                {
-                    "title": "Session rollover",
-                    "detail": "London close overlap is active for EUR/USD.",
-                },
-                {
-                    "title": "Order validation",
-                    "detail": "Client order ID confirmed and idempotency check passed.",
-                },
-            ],
+            "strategySignals": [],
+            "alerts": [],
         }
 
     @app.get("/api/v1/markets/status")

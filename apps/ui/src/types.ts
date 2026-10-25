@@ -12,7 +12,7 @@ export type WatchItem = {
   bid: number
   ask: number
   spread: number
-  change: string
+  change?: string
 }
 
 export type Position = {
@@ -40,11 +40,16 @@ export type AlertItem = {
 
 export type AccountSummary = {
   equity: string
-  exposure: string
   netPnl: string
   marginUsed: string
-  dailyRisk: string
-  drawdown: string
+  balance?: string
+  marginAvailable?: string
+  marginUsedPercent?: string
+  marginLevel?: string | null
+  accountCurrency?: string
+  exposure?: string
+  dailyRisk?: string | null
+  drawdown?: string | null
 }
 
 export type MarketSummary = {
@@ -74,6 +79,18 @@ export type RiskSummary = {
   marginLevel: string
   killSwitch: boolean
   exposureByPair: Array<{ pair: string; value: string }>
+}
+
+export type PortfolioSummary = {
+  accountCurrency: string
+  marginUsed: string
+  marginLevel: string | null
+  exposureByPair: Array<{
+    pair: string
+    value: string
+    unrealizedPL: string
+    units: string
+  }>
 }
 
 export type AppSettings = {

@@ -4,6 +4,7 @@ import type {
   AppSettings,
   MarketSummary,
   Order,
+  PortfolioSummary,
   RiskSummary,
   StrategySignal,
   WatchItem,
@@ -822,7 +823,9 @@ async function safeFetchWithFallback<T>(path: string, fallbackKey: keyof typeof 
 }
 
 export async function getAccountSummary(): Promise<AccountSummary> {
-  return safeFetchWithFallback<AccountSummary>('/api/v1/account/summary', 'account')
+  const response = await fetch(buildApiUrl('/api/v1/account/summary'))
+  if (!response.ok) throw new Error('Live account summary unavailable')
+  return response.json() as Promise<AccountSummary>
 }
 
 export async function getServerMetrics(): Promise<ServerMetrics> {
@@ -838,7 +841,9 @@ export async function getServerExecutionStatus(): Promise<ServerExecutionStatus>
 }
 
 export async function getMarketSummary(): Promise<MarketSummary> {
-  return safeFetchWithFallback<MarketSummary>('/api/v1/markets/summary', 'market')
+  const response = await fetch(buildApiUrl('/api/v1/markets/summary'))
+  if (!response.ok) throw new Error('Live market data unavailable')
+  return response.json() as Promise<MarketSummary>
 }
 
 export async function getMarketStatus(): Promise<MarketStatus> {
@@ -998,6 +1003,12 @@ export async function getOrdersChart(pair = 'EUR/USD', timeframe = 'M15', count 
 
 export async function getRiskSummary(): Promise<RiskSummary> {
   return safeFetchWithFallback<RiskSummary>('/api/v1/account/risk', 'risk')
+}
+
+export async function getPortfolioSummary(): Promise<PortfolioSummary> {
+  const response = await fetch(buildApiUrl('/api/v1/account/portfolio-summary'))
+  if (!response.ok) throw new Error('Live portfolio allocation unavailable')
+  return response.json() as Promise<PortfolioSummary>
 }
 
 export async function getRiskConfig(pair = 'EUR/USD'): Promise<RiskConfig> {

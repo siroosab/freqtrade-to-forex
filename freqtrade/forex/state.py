@@ -45,6 +45,7 @@ class OandaPosition:
     short_units: Decimal
     average_price: Decimal | None
     unrealized_pl: Decimal
+    margin_used: Decimal | None = None
     mode: str = "netting"
 
     @property
@@ -70,5 +71,8 @@ class OandaPosition:
             short_units=short_units,
             average_price=average_prices[0] if average_prices else None,
             unrealized_pl=Decimal(payload.get("unrealizedPL", "0")),
+            margin_used=(
+                Decimal(payload["marginUsed"]) if payload.get("marginUsed") is not None else None
+            ),
             mode=str(mode),
         )

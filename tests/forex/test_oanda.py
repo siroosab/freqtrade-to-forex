@@ -4611,6 +4611,7 @@ async def test_oanda_client_reads_account_and_open_positions() -> None:
                         "long": {"units": "1000", "averagePrice": "1.1000"},
                         "short": {"units": "-250", "averagePrice": "1.1020"},
                         "unrealizedPL": "1.25",
+                        "marginUsed": "82.50",
                     }
                 ]
             },
@@ -4628,6 +4629,7 @@ async def test_oanda_client_reads_account_and_open_positions() -> None:
     assert account.margin_used == Decimal("1100.00")
     assert positions[0].net_units == Decimal("750")
     assert positions[0].long_units == Decimal("1000")
+    assert positions[0].margin_used == Decimal("82.50")
     assert positions[0].short_units == Decimal("-250")
 
 

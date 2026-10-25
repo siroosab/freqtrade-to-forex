@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { closeManualPosition, createManualClientOrderId, getAccountSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getMarketSummary, getRiskSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
+import { closeManualPosition, createManualClientOrderId, getAccountSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getMarketSummary, getPortfolioSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
 import { convertTrailingStopPipsToDistance, validateTrailingStopInput } from '../utils/trailingStopLoss'
 import { useForexSocket } from '../hooks/useForexSocket'
 import { useUiStore } from '../store/useUiStore'
@@ -150,8 +150,8 @@ export function DashboardPage() {
     return () => window.clearInterval(interval)
   }, [])
 
-  const accountQuery = useQuery({ queryKey: ['account'], queryFn: getAccountSummary })
-  const marketQuery = useQuery({ queryKey: ['market'], queryFn: getMarketSummary })
+  const accountQuery = useQuery({ queryKey: ['dashboard-live-account'], queryFn: getAccountSummary, refetchInterval: 10000, retry: false })
+  const marketQuery = useQuery({ queryKey: ['dashboard-live-market'], queryFn: getMarketSummary, refetchInterval: 10000, retry: false })
   const marketStatusQuery = useQuery({ queryKey: ['market-status'], queryFn: getMarketStatus, refetchInterval: 30000, retry: 1 })
   const quoteQuery = useQuery({ queryKey: ['market-quote', instrument], queryFn: () => getMarketQuote(instrument), refetchInterval: 2500, retry: false })
   const modifyPositionQuoteQuery = useQuery({
@@ -168,10 +168,8 @@ export function DashboardPage() {
     refetchInterval: 5000,
     retry: false,
   })
-  const riskQuery = useQuery({ queryKey: ['risk'], queryFn: getRiskSummary })
+  const portfolioQuery = useQuery({ queryKey: ['dashboard-live-portfolio'], queryFn: getPortfolioSummary, refetchInterval: 10000, retry: false })
   const setupQuery = useQuery({ queryKey: ['setup-status'], queryFn: getSetupStatus })
-  const liveAccount = useUiStore((state) => state.accountFeed)
-  const liveMarket = useUiStore((state) => state.marketFeed)
   const connectionState = useUiStore((state) => state.connectionState)
   const userRole = useUiStore((state) => state.userRole)
   const setOrdersFeed = useUiStore((state) => state.setOrdersFeed)
@@ -223,10 +221,10 @@ export function DashboardPage() {
     })
   }
 
-  const account = liveAccount ?? accountQuery.data
-  const market = liveMarket ?? marketQuery.data
+  const account = accountQuery.data
+  const market = marketQuery.data
   const marketStatus = marketStatusQuery.data
-  const riskSummary = riskQuery.data
+  const portfolioSummary = portfolioQuery.data
   const brokerQuote = quoteQuery.data
   const displayQuote = brokerQuote ?? market?.instruments.find((item) => item.pair === instrument)
 
@@ -441,16 +439,29 @@ export function DashboardPage() {
     return parsed
   }
 
-  const totalExposureValue = (riskSummary?.exposureByPair ?? []).reduce((sum, item) => sum + parseAmountValue(item.value), 0)
-  const marginBreakdown = (riskSummary?.exposureByPair ?? []).map((item, index) => {
+  const totalExposureValue = (portfolioSummary?.exposureByPair ?? []).reduce((sum, item) => sum + parseAmountValue(item.value), 0)
+  const marginBreakdown = (portfolioSummary?.exposureByPair ?? []).map((item, index) => {
     const colors = ['#22d3ee', '#a78bfa', '#34d399', '#fbbf24', '#fb7185', '#60a5fa']
     const portion = totalExposureValue > 0 ? (parseAmountValue(item.value) / totalExposureValue) * 100 : 0
-    return { pair: item.pair, value: item.value, share: Math.round(portion), portion, color: colors[index % colors.length] }
+    return {
+      pair: item.pair,
+      value: item.value,
+      share: Math.round(portion),
+      portion,
+      color: colors[index % colors.length],
+      unrealizedPL: item.unrealizedPL,
+      units: item.units,
+    }
   })
 
-  const totalExposure = totalExposureValue.toLocaleString(undefined, { maximumFractionDigits: 0 })
-  const usedPercent = account?.marginUsed ? Number.parseFloat(account.marginUsed.replace('%', '')) || 0 : null
-  const usedMargin = account?.marginUsed ?? '—'
+  const totalExposure = portfolioSummary
+    ? `${totalExposureValue.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${portfolioSummary.accountCurrency}`
+    : '—'
+  const totalUnrealizedPnl = (portfolioSummary?.exposureByPair ?? [])
+    .reduce((sum, item) => sum + parseAmountValue(item.unrealizedPL), 0)
+  const usedPercent = account?.marginUsedPercent
+    ? Number.parseFloat(account.marginUsedPercent.replace('%', '')) || 0
+    : null
   const donutStyle = {
     background: totalExposureValue > 0
       ? `conic-gradient(${marginBreakdown.map((item, index) => {
@@ -460,20 +471,8 @@ export function DashboardPage() {
       : 'conic-gradient(#334155 0 100%)',
   }
 
-  const riskHeatmap = (riskSummary?.exposureByPair ?? []).map((item) => {
-    const share = totalExposureValue > 0 ? Math.round((parseAmountValue(item.value) / totalExposureValue) * 100) : 0
-    const level = share >= 60 ? 'high' : share >= 30 ? 'mid' : 'safe'
-    return { pair: item.pair, value: item.value, share, level }
-  })
-
-  const pairLeaderboard = (riskSummary?.exposureByPair ?? []).map((item, index) => ({
-    pair: item.pair,
-    share: marginBreakdown[index]?.share ?? 0,
-    value: item.value,
-  }))
-
   const visiblePositions = positionsQuery.data?.[positionView] ?? []
-  const isLiveFeedConnected = connectionState === 'online' && Boolean(liveMarket || liveAccount)
+  const isLiveFeedConnected = connectionState === 'online' && Boolean(marketQuery.data || accountQuery.data)
   const marketCountdown = formatMarketCountdown(marketStatus?.nextTransitionAt, clockNow)
   const londonTransition = formatLondonTransition(marketStatus?.nextTransitionAt)
   const marketTransitionMs = marketStatus?.nextTransitionAt ? Date.parse(marketStatus.nextTransitionAt) - clockNow : null
@@ -674,12 +673,13 @@ export function DashboardPage() {
             </div>
 
             <div className="watchlist">
-              {marketQuery.isError && <p className="inline-error">Market data unavailable. Check the API connection.</p>}
+              {marketQuery.isError && <p className="inline-error">Live market data is unavailable. No sample prices are shown.</p>}
+              {marketQuery.isLoading && <p className="chart-empty-state">Loading live broker prices…</p>}
               {market?.instruments.map((item) => (
                 <div key={item.pair} className="watch-row">
                   <div className="pair-block">
                     <span className="pair-name">{item.pair}</span>
-                    <span className={`pair-change ${item.change.trim().startsWith('-') ? 'negative' : 'positive'}`}>{item.change}</span>
+                    {item.change && <span className={`pair-change ${item.change.trim().startsWith('-') ? 'negative' : 'positive'}`}>{item.change}</span>}
                   </div>
                   <div className="price-block">
                     <span>Bid</span>
@@ -695,128 +695,88 @@ export function DashboardPage() {
                   </div>
                 </div>
               ))}
+              {!marketQuery.isLoading && !marketQuery.isError && market?.instruments.length === 0 && (
+                <p className="chart-empty-state">No live broker prices are currently available.</p>
+              )}
             </div>
           </div>
 
-          <div className="panel">
-            <div className="panel-header compact">
-              <div>
-                <p className="eyebrow">Exposure</p>
-                <h3>🔥 Exposure heatmap</h3>
-              </div>
-            </div>
-
-            <div className="heatmap-grid">
-              {riskHeatmap.map((cell) => (
-                <div key={cell.pair} className={`heatmap-card ${cell.level}`}>
-                  <span>{cell.pair} · {cell.share}% of exposure</span>
-                  <strong>{cell.value}</strong>
-                </div>
-              ))}
-              {!riskQuery.isLoading && riskHeatmap.length === 0 && <p className="empty-cell">No exposure data available.</p>}
-            </div>
-          </div>
-
-          <div className="panel">
-            <div className="panel-header compact">
-              <div>
-                <p className="eyebrow">Alerts</p>
-                <h3>🚨 Risk & events</h3>
-              </div>
-            </div>
-
-            <div className="alert-list">
-              {market?.alerts.map((alert, index) => (
-                <div key={`${alert.title}-${index}`} className="alert-item">
-                  <span className="alert-dot" />
-                  <div>
-                    <strong>{alert.title}</strong>
-                    <p>{alert.detail}</p>
-                  </div>
-                </div>
-              ))}
-              {!marketQuery.isLoading && (market?.alerts.length ?? 0) === 0 && <p className="empty-cell">No active market alerts.</p>}
-            </div>
-          </div>
         </div>
 
         <div className="side-column">
-          <div className="panel chart-panel">
+          <div className="panel chart-panel portfolio-allocation-panel">
             <div className="panel-header compact">
               <div>
                 <p className="eyebrow">Exposure mix</p>
                 <h3>🍩 Portfolio allocation</h3>
               </div>
-              <span className="pill neutral">{usedPercent === null ? 'Margin —' : `${usedPercent}% margin`}</span>
+              <span className="pill neutral">{usedPercent === null ? 'Live account data' : `${usedPercent}% margin used`}</span>
             </div>
 
-            <div className="margin-donut-shell">
-              <div className="margin-donut" style={donutStyle} aria-label="Portfolio exposure by pair">
-                <div className="margin-donut-center">
-                  <span>Total exposure</span>
-                  <strong>{riskSummary ? totalExposure : '—'}</strong>
-                  <small>{usedMargin} margin used</small>
-                </div>
-              </div>
-            </div>
-
-            <div className="margin-breakdown" aria-label="Exposure breakdown by pair">
-              {marginBreakdown.map((item) => (
-                <div key={item.pair} className="margin-breakdown-row">
-                  <div className="margin-meta">
-                    <span className="margin-swatch" style={{ background: item.color }} />
-                    <span>{item.pair}</span>
+            {portfolioQuery.isError && <p className="inline-error">Live portfolio allocation is unavailable. No sample exposure is shown.</p>}
+            {accountQuery.isError && <p className="inline-error">Live account metrics are unavailable. No sample account values are shown.</p>}
+            {portfolioQuery.isLoading && <p className="chart-empty-state">Loading live portfolio allocation…</p>}
+            {!portfolioQuery.isError && !portfolioQuery.isLoading && (
+              <>
+                <div className="portfolio-allocation-layout">
+                  <div className="margin-donut-shell">
+                    <div className="margin-donut" style={donutStyle} role="img" aria-label="Live margin allocation by currency pair">
+                      <div className="margin-donut-center">
+                        <span>Margin allocated</span>
+                        <strong>{totalExposure}</strong>
+                        <small>{portfolioSummary?.accountCurrency ?? ''} · Live OANDA</small>
+                      </div>
+                    </div>
                   </div>
-                  <div className="margin-values">
-                    <strong>{item.value}</strong>
-                    <small>{item.share}%</small>
+
+                  <div className="portfolio-exposure-list">
+                    <div className="portfolio-list-heading">
+                      <strong>Allocation by pair</strong>
+                      <span>Share of used margin</span>
+                    </div>
+                    {marginBreakdown.map((item) => (
+                      <div className="portfolio-allocation-row" key={item.pair}>
+                        <div className="portfolio-allocation-row-heading">
+                          <span className="portfolio-pair-label">
+                            <span className="margin-swatch" style={{ background: item.color }} />
+                            <strong>{item.pair}</strong>
+                          </span>
+                          <strong>{item.share}%</strong>
+                        </div>
+                        <div className="portfolio-share-track" aria-hidden="true">
+                          <span style={{ width: `${item.portion}%`, background: item.color }} />
+                        </div>
+                        <div className="portfolio-allocation-row-details">
+                          <span>{item.value} {portfolioSummary?.accountCurrency}</span>
+                          <span>{Number(item.units).toLocaleString()} units</span>
+                          <span className={parseAmountValue(item.unrealizedPL) < 0 ? 'negative' : 'positive'}>
+                            P/L {item.unrealizedPL} {portfolioSummary?.accountCurrency}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                    {marginBreakdown.length === 0 && (
+                      <p className="empty-cell">No open positions with live margin allocation.</p>
+                    )}
                   </div>
                 </div>
-              ))}
-              {!riskQuery.isLoading && marginBreakdown.length === 0 && <p className="empty-cell">Exposure distribution will appear when live risk data is available.</p>}
-            </div>
-          </div>
 
-          <div className="panel account-snapshot-panel">
-            <div className="panel-header compact">
-              <div>
-                <p className="eyebrow">Live account</p>
-                <h3>💎 Account snapshot</h3>
-              </div>
-              {riskSummary && <span className={`pill ${riskSummary.killSwitch ? 'negative' : 'positive'}`}>{riskSummary.killSwitch ? 'Kill switch active' : 'Risk controls ready'}</span>}
-            </div>
-            <div className="account-snapshot-grid">
-              <div className="snapshot-tile snapshot-tile--cyan"><span>Equity</span><strong>{account?.equity ?? '—'}</strong></div>
-              <div className={`snapshot-tile ${parseAmountValue(account?.netPnl) < 0 ? 'snapshot-tile--pink' : 'snapshot-tile--green'}`}><span>Net P/L</span><strong>{account?.netPnl ?? '—'}</strong></div>
-              <div className="snapshot-tile snapshot-tile--violet"><span>Open exposure</span><strong>{account?.exposure ?? '—'}</strong></div>
-              <div className="snapshot-tile snapshot-tile--amber"><span>Open trades</span><strong>{positionsQuery.data?.open.length ?? '—'}</strong></div>
-              <div className="snapshot-tile snapshot-tile--pink"><span>Daily risk</span><strong>{riskSummary?.dailyLoss ?? account?.dailyRisk ?? '—'}</strong></div>
-              <div className="snapshot-tile snapshot-tile--blue"><span>Max drawdown</span><strong>{account?.drawdown ?? '—'}</strong></div>
-              <div className="snapshot-tile snapshot-tile--cyan"><span>Margin level</span><strong>{riskSummary?.marginLevel ?? '—'}</strong></div>
-            </div>
-          </div>
-
-          <div className="panel">
-            <div className="panel-header compact">
-              <div>
-                <p className="eyebrow">Leaderboard</p>
-                <h3>🏆 Pairs by exposure</h3>
-              </div>
-            </div>
-
-            <div className="leaderboard-list">
-              {pairLeaderboard.map((item, index) => (
-                <div key={item.pair} className="leaderboard-row">
-                  <span className="leaderboard-rank">#{index + 1}</span>
-                  <div className="leaderboard-meta">
-                    <strong>{item.pair}</strong>
-                    <span>{item.value} · {item.share}%</span>
+                <div className="account-snapshot-grid portfolio-account-grid" aria-label="Live account metrics">
+                  <div className="snapshot-tile snapshot-tile--cyan"><span>Equity / NAV</span><strong>{account?.equity ?? '—'}</strong></div>
+                  <div className="snapshot-tile snapshot-tile--blue"><span>Balance</span><strong>{account?.balance ?? '—'}</strong></div>
+                  <div className={`snapshot-tile ${parseAmountValue(account?.netPnl) < 0 ? 'snapshot-tile--pink' : 'snapshot-tile--green'}`}><span>Net P/L</span><strong>{account?.netPnl ?? '—'}</strong></div>
+                  <div className="snapshot-tile snapshot-tile--violet"><span>Margin used</span><strong>{account?.marginUsed ?? '—'}</strong></div>
+                  <div className="snapshot-tile snapshot-tile--green"><span>Free margin</span><strong>{account?.marginAvailable ?? '—'}</strong></div>
+                  <div className="snapshot-tile snapshot-tile--amber"><span>Margin level</span><strong>{portfolioSummary?.marginLevel ?? '—'}</strong></div>
+                  <div className="snapshot-tile snapshot-tile--pink">
+                    <span>Open positions · floating P/L</span>
+                    <strong>{positionsQuery.data?.open.length ?? '—'} · {totalUnrealizedPnl.toLocaleString(undefined, { maximumFractionDigits: 2 })} {portfolioSummary?.accountCurrency ?? ''}</strong>
                   </div>
-                  <span className="leaderboard-pnl">{item.share}%</span>
+                  <div className="snapshot-tile snapshot-tile--amber"><span>Pending orders</span><strong>{pendingOrdersQuery.data?.length ?? '—'}</strong></div>
                 </div>
-              ))}
-              {!riskQuery.isLoading && pairLeaderboard.length === 0 && <p className="empty-cell">No pair exposure data available.</p>}
-            </div>
+                <p className="portfolio-data-note">Allocation uses OANDA-reported margin per open pair. Historical daily risk and drawdown are not estimated.</p>
+              </>
+            )}
           </div>
 
           <div className="panel strategy-engine-panel">
@@ -1000,34 +960,6 @@ export function DashboardPage() {
               </div>
             </section>
 
-            <section className="strategy-overview" aria-labelledby="strategy-overview-title">
-              <div className="strategy-section-heading">
-                <div>
-                  <strong id="strategy-overview-title">🗂️ Strategy overview</strong>
-                  <small>Informational signals only — these cards do not trigger orders.</small>
-                </div>
-                <span>{market?.strategySignals.length ?? 0} strategies</span>
-              </div>
-              {marketQuery.isError && <p className="strategy-empty-state">Strategy overview is unavailable. Check the market data connection.</p>}
-              <div className="strategy-stack">
-                {market?.strategySignals.map((strategy) => (
-                  <article key={strategy.name} className="strategy-card">
-                  <div className="strategy-row">
-                    <strong>🤖 {strategy.name}</strong>
-                    <span className="strategy-mode-badge">⚙️ {strategy.mode}</span>
-                  </div>
-                  <div className="strategy-meta">
-                    <span>📍 {strategy.status}</span>
-                    <span>⭐ {strategy.quality}</span>
-                  </div>
-                    <p>{strategy.signal}</p>
-                  </article>
-                ))}
-              </div>
-              {!marketQuery.isLoading && !marketQuery.isError && (market?.strategySignals.length ?? 0) === 0 && (
-                <p className="strategy-empty-state">No strategy overview is available for the current market.</p>
-              )}
-            </section>
             <div className="strategy-control-actions strategy-panel-actions">
               <label className={`pre-close-protection-toggle ${
                 (preCloseProtectionSelected

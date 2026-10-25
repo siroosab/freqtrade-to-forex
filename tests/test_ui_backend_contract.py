@@ -5,6 +5,7 @@ import time
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import pandas as pd
@@ -247,12 +248,80 @@ def _assert_auto_hyperopt_history_requests(requests, history_mode, history_value
         assert [request["count"] for request in latest_requests] == [history_value]
 
 
-def test_account_summary_endpoint_exists():
+def _install_live_oanda_health(monkeypatch, *, fail=False):
+    settings = SimpleNamespace(
+        token="test-token",
+        account_id="test-account",
+        environment=SimpleNamespace(value="practice"),
+        instruments=("EUR_USD",),
+    )
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaSettings.from_environment",
+        lambda: settings,
+    )
+
+    class FakeClient:
+        def __init__(self, token, account_id, environment):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def get_account_summary(self):
+            return SimpleNamespace(
+                currency="GBP",
+                balance=Decimal("1000.00"),
+                nav=Decimal("1012.50"),
+                margin_available=Decimal("900.00"),
+                margin_used=Decimal("112.50"),
+            )
+
+    async def fake_run(self, instruments):
+        if fail:
+            raise ValueError("live OANDA data unavailable")
+        account = SimpleNamespace(
+            account_id="test-account",
+            currency="GBP",
+            balance=Decimal("1000.00"),
+            nav=Decimal("1012.50"),
+            margin_available=Decimal("900.00"),
+            margin_used=Decimal("112.50"),
+        )
+        prices = [
+            SimpleNamespace(
+                instrument="EUR_USD",
+                bid=Decimal("1.1000"),
+                ask=Decimal("1.1002"),
+                spread=Decimal("0.0002"),
+            )
+        ]
+        return SimpleNamespace(
+            healthy=True,
+            account=account,
+            instruments=[],
+            prices=prices,
+        )
+
+    monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
+    monkeypatch.setattr("freqtrade.forex.api.OandaHealthCheck.run", fake_run)
+
+
+def test_account_summary_uses_live_oanda_values(monkeypatch):
+    _install_live_oanda_health(monkeypatch)
     response = client.get("/api/v1/account/summary")
     assert response.status_code == 200, response.text
     payload = response.json()
-    assert "equity" in payload
-    assert "netPnl" in payload
+    assert payload["equity"] == "1,012.50 GBP"
+    assert payload["balance"] == "1,000.00 GBP"
+    assert payload["netPnl"] == "+12.50 GBP"
+    assert payload["marginUsed"] == "112.50 GBP"
+    assert payload["marginUsedPercent"] == "11.1%"
+    assert payload["marginAvailable"] == "900.00 GBP"
+    assert "dailyRisk" not in payload
+    assert "drawdown" not in payload
 
 
 def test_hyperopt_worker_capacity_is_exposed_to_ui(monkeypatch):
@@ -268,12 +337,84 @@ def test_hyperopt_worker_capacity_is_exposed_to_ui(monkeypatch):
     assert auto_hyperopt_schedule.json()["workers"] <= 3
 
 
-def test_market_summary_endpoint_exists():
+def test_market_summary_contains_only_live_prices(monkeypatch):
+    _install_live_oanda_health(monkeypatch)
     response = client.get("/api/v1/markets/summary")
     assert response.status_code == 200, response.text
     payload = response.json()
-    assert "instruments" in payload
-    assert "strategySignals" in payload
+    assert payload["instruments"] == [
+        {
+            "pair": "EUR/USD",
+            "bid": 1.1,
+            "ask": 1.1002,
+            "spread": 0.0002,
+        }
+    ]
+    assert payload["strategySignals"] == []
+    assert payload["alerts"] == []
+
+
+def test_market_summary_does_not_return_demo_prices_when_oanda_is_unavailable(monkeypatch):
+    _install_live_oanda_health(monkeypatch, fail=True)
+    response = client.get("/api/v1/markets/summary")
+    assert response.status_code == 503
+    assert "demo" not in response.text.lower()
+
+
+def test_portfolio_summary_uses_live_oanda_position_margin(monkeypatch):
+    settings = SimpleNamespace(
+        token="test-token",
+        account_id="test-account",
+        environment=SimpleNamespace(value="practice"),
+    )
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaSettings.from_environment",
+        lambda: settings,
+    )
+
+    class FakeClient:
+        def __init__(self, token, account_id, environment):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def get_account_summary(self):
+            return SimpleNamespace(
+                currency="GBP",
+                nav=Decimal("1012.50"),
+                margin_available=Decimal("900.00"),
+                margin_used=Decimal("112.50"),
+            )
+
+        async def get_open_positions(self):
+            return [
+                SimpleNamespace(
+                    instrument="EUR_USD",
+                    margin_used=Decimal("112.50"),
+                    unrealized_pl=Decimal("12.50"),
+                    net_units=Decimal("1000"),
+                )
+            ]
+
+    monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
+    response = client.get("/api/v1/account/portfolio-summary")
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["accountCurrency"] == "GBP"
+    assert payload["marginUsed"] == "112.50"
+    assert payload["marginLevel"] == "900.0%"
+    assert payload["exposureByPair"] == [
+        {
+            "pair": "EUR/USD",
+            "value": "112.50",
+            "unrealizedPL": "12.50",
+            "units": "1000",
+        }
+    ]
 
 
 @pytest.mark.parametrize(
