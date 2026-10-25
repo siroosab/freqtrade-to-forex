@@ -6791,12 +6791,19 @@
   font-size: 0.78rem;
 }
 
-.hyperopt-result-ema-summary {
+.hyperopt-result-settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 9px;
+}
+
+.hyperopt-result-ema-summary,
+.hyperopt-result-objective-summary {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 9px;
   padding: 5px 9px;
   border: 1px solid rgba(148, 163, 184, 0.2);
   border-radius: 999px;
@@ -6805,10 +6812,17 @@
   font-size: 0.68rem;
 }
 
-.hyperopt-result-ema-summary strong {
+.hyperopt-result-ema-summary strong,
+.hyperopt-result-objective-summary strong {
   color: #cbd5e1;
   font-size: inherit;
   font-weight: 700;
+}
+
+.hyperopt-result-objective-summary {
+  border-color: rgba(251, 191, 36, 0.24);
+  background: rgba(120, 53, 15, 0.12);
+  color: #fcd34d;
 }
 
 .hyperopt-result-ema-summary.enabled {

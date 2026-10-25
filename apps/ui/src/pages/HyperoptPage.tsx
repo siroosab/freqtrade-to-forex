@@ -1278,13 +1278,19 @@ export function HyperoptPage() {
                     <span>🎯 Win rate <strong className={metricTone(result.validation.winRate, 'win-rate', result.validation.trades)}>{formatPercent(result.validation.winRate)}</strong></span>
                     <span>📉 Drawdown <strong>{result.validation.drawdown}</strong></span>
                   </div>
-                  <div className={`hyperopt-result-ema-summary${result.emaTrendCondition ? result.emaTrendCondition.enabled ? ' enabled' : ' disabled' : ' unavailable'}`}>
-                    <span>📈 EMA filter</span>
-                    <strong>
-                      {result.emaTrendCondition
-                        ? `${result.emaTrendCondition.enabled ? 'On' : 'Off'} · ${result.emaTrendCondition.timeframe.toUpperCase()} · EMA ${result.emaTrendCondition.timeperiod}`
-                        : 'Not recorded'}
-                    </strong>
+                  <div className="hyperopt-result-settings">
+                    <div className={`hyperopt-result-ema-summary${result.emaTrendCondition ? result.emaTrendCondition.enabled ? ' enabled' : ' disabled' : ' unavailable'}`}>
+                      <span>📈 EMA filter</span>
+                      <strong>
+                        {result.emaTrendCondition
+                          ? `${result.emaTrendCondition.enabled ? 'On' : 'Off'} · ${result.emaTrendCondition.timeframe.toUpperCase()} · EMA ${result.emaTrendCondition.timeperiod}`
+                          : 'Not recorded'}
+                      </strong>
+                    </div>
+                    <div className="hyperopt-result-objective-summary">
+                      <span>🏆 Objective</span>
+                      <strong>{formatHyperoptObjective(result.hyperoptLoss)}</strong>
+                    </div>
                   </div>
                   <details className="hyperopt-result-details">
                     <summary>🔍 Expand metrics and optimized parameters</summary>
