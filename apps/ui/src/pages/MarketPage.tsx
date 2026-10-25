@@ -36,9 +36,9 @@ function formatPrice(quote: LiveQuote, pair: string) {
 }
 
 function formatQuoteTime(value: string | undefined) {
-  if (!value) return 'زمان نامشخص'
+  if (!value) return 'Time unavailable'
   const timestamp = Date.parse(value)
-  if (!Number.isFinite(timestamp)) return 'زمان نامشخص'
+  if (!Number.isFinite(timestamp)) return 'Time unavailable'
   return new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(timestamp)
 }
 
@@ -69,10 +69,66 @@ function MiniTrend({ chart, pair }: { chart: ForexChartData | undefined; pair: s
   )
 }
 
+function MarketVolatilityTrack({ chart, quote, pair }: {
+  chart: ForexChartData | undefined
+  quote: LiveQuote | undefined
+  pair: string
+}) {
+  const candles = chart?.candles.slice(-7) ?? []
+  const high = candles.length ? Math.max(...candles.map((candle) => candle.high)) : Number.NaN
+  const low = candles.length ? Math.min(...candles.map((candle) => candle.low)) : Number.NaN
+  const currentPrice = quote ? (Number(quote.bid) + Number(quote.ask)) / 2 : Number.NaN
+  const range = high - low
+  const positionPercent = Number.isFinite(currentPrice) && Number.isFinite(low) && Number.isFinite(high) && range > 0
+    ? ((currentPrice - low) / range) * 100
+    : Number.NaN
+  const markerPosition = Number.isFinite(positionPercent) ? Math.min(100, Math.max(0, positionPercent)) : 0
+  const precision = quote?.displayPrecision ?? (pair.endsWith('/JPY') ? 3 : 5)
+  const hasRange = candles.length > 0 && Number.isFinite(high) && Number.isFinite(low) && low > 0
+  const pricePosition = Number.isFinite(positionPercent)
+    ? positionPercent < 0
+      ? 'Below 7-day low'
+      : positionPercent > 100
+        ? 'Above 7-day high'
+        : 'Inside 7-day range'
+    : 'Price/range unavailable'
+
+  if (!hasRange) {
+    return <span className="market-mini-empty">7-day range unavailable</span>
+  }
+
+  return (
+    <div
+      className="volatility-range-visual market-volatility-range"
+      role="meter"
+      aria-label={`${pair} current price relative to its seven-day high and low`}
+      aria-valuemin={low}
+      aria-valuemax={high}
+      aria-valuenow={Number.isFinite(currentPrice) ? Math.min(high, Math.max(low, currentPrice)) : undefined}
+      aria-valuetext={`${Number.isFinite(currentPrice) ? currentPrice.toFixed(precision) : 'Price unavailable'}; ${pricePosition}`}
+    >
+      <strong className="volatility-range-price" style={{ left: `${Math.min(92, Math.max(8, markerPosition))}%` }}>
+        {Number.isFinite(currentPrice) ? currentPrice.toFixed(precision) : 'Price unavailable'}
+      </strong>
+      <div className="volatility-range-track">
+        <span className="volatility-range-midpoint" />
+        {Number.isFinite(currentPrice) && <span className="volatility-range-marker" style={{ left: `${markerPosition}%` }} />}
+      </div>
+      <div className="volatility-range-labels">
+        <span>7-day low · {low.toFixed(precision)}</span>
+        <span>7-day high · {high.toFixed(precision)}</span>
+      </div>
+      <small className={`volatility-range-status ${positionPercent < 0 || positionPercent > 100 ? 'outside' : ''}`}>
+        {pricePosition}
+      </small>
+    </div>
+  )
+}
+
 function marketStatusLabel(status: MarketStatus | undefined) {
-  if (status?.isOpen === true) return { label: 'بازار باز', tone: 'positive' }
-  if (status?.isOpen === false) return { label: 'بازار بسته', tone: 'neutral' }
-  return { label: 'وضعیت نامشخص', tone: 'neutral' }
+  if (status?.isOpen === true) return { label: 'Market open', tone: 'positive' }
+  if (status?.isOpen === false) return { label: 'Market closed', tone: 'neutral' }
+  return { label: 'Status unavailable', tone: 'neutral' }
 }
 
 export function MarketPage() {
@@ -143,46 +199,46 @@ export function MarketPage() {
     <>
       <header className="topbar">
         <div>
-          <p className="eyebrow">🌍 بازار ارز · اطلاعات زنده</p>
-          <h2>نمای کلی بازار</h2>
-          <p className="market-source-note">قیمت و زمان از بروکر · روند از کندل‌های روزانه · به‌روزرسانی خودکار</p>
+          <p className="eyebrow">🌍 FX MARKET · LIVE DATA</p>
+          <h2>Market overview</h2>
+          <p className="market-source-note">Broker quotes and timestamps · daily candle trends · automatically refreshed</p>
         </div>
         <span className={`pill ${marketStatus.tone}`}>{marketStatus.label}</span>
       </header>
 
       <section className="market-summary-grid" aria-label="Market summary">
         <article className="market-summary-card market-summary-card--cyan">
-          <span>🌐 جفت‌های فعال</span>
+          <span>🌐 Active pairs</span>
           <strong>{quoteQueries.some((query) => query.data || query.isError) ? `${activePairs} / ${selectedInstruments.length}` : '—'}</strong>
-          <small>بر اساس قابلیت معامله از بروکر</small>
+          <small>Based on broker tradeability</small>
         </article>
         <article className="market-summary-card market-summary-card--green">
-          <span>💧 کمترین اسپرد</span>
+          <span>💧 Lowest spread</span>
           <strong>{lowestSpread === null ? '—' : `${lowestSpread.toFixed(1)} pip`}</strong>
-          <small>بین جفت‌های دارای quote</small>
+          <small>Across pairs with live quotes</small>
         </article>
         <article className="market-summary-card market-summary-card--violet">
-          <span>📈 بیشترین نوسان روزانه</span>
+          <span>📈 Largest daily move</span>
           <strong className={largestMove === null ? '' : largestMove >= 0 ? 'positive' : 'negative'}>
             {largestMove === null || largestMoveIndex === null
               ? '—'
               : `${selectedInstruments[largestMoveIndex]} · ${largestMove >= 0 ? '+' : ''}${largestMove.toFixed(2)}%`}
           </strong>
-          <small>محاسبه از دو کندل روزانهٔ اخیر</small>
+          <small>Calculated from the latest two daily candles</small>
         </article>
         <article className="market-summary-card market-summary-card--amber">
-          <span>⚠️ جفت‌های نیازمند بررسی</span>
+          <span>⚠️ Pairs needing attention</span>
           <strong>{selectedInstruments.length ? warningCount : '—'}</strong>
-          <small>اسپرد بالای ۳ pip، quote قدیمی یا دادهٔ ناموجود</small>
+          <small>Spread above 3 pips, stale quote, or unavailable data</small>
         </article>
       </section>
 
       <section className="panel page-panel market-watch-panel">
         <div className="panel-header compact market-panel-heading">
           <div>
-            <p className="eyebrow">⭐ واچ‌لیست شما</p>
-            <h3>جفت‌های انتخاب‌شده در Setup</h3>
-            <p className="market-section-note">قیمت میانی، تغییر روزانه و روند بر اساس داده‌های واقعی بروکر</p>
+            <p className="eyebrow">⭐ YOUR WATCHLIST</p>
+            <h3>Pairs selected in Setup</h3>
+            <p className="market-section-note">Mid-price, daily change, and trend from live broker data</p>
           </div>
           <button
             className="secondary-action market-expand-button"
@@ -190,7 +246,7 @@ export function MarketPage() {
             aria-expanded={watchlistExpanded}
             onClick={() => setWatchlistExpanded((expanded) => !expanded)}
           >
-            {watchlistExpanded ? 'جمع‌کردن فهرست' : `نمایش ${selectedInstruments.length} جفت`}
+            {watchlistExpanded ? 'Collapse watchlist' : `Show ${selectedInstruments.length} pairs`}
           </button>
         </div>
 
@@ -199,14 +255,14 @@ export function MarketPage() {
             {selectedInstruments.length === 0 ? (
               <div className="market-empty-state">
                 <span>🧭</span>
-                <strong>هنوز جفتی انتخاب نشده است</strong>
-                <p>از Setup جفت‌های ارزی موردنظرت را انتخاب کن تا داده‌های زنده اینجا نمایش داده شوند.</p>
-                <button className="secondary-action" type="button" onClick={() => navigate('/setup')}>رفتن به Setup</button>
+                <strong>No pairs selected yet</strong>
+                <p>Select currency pairs in Setup to see their live market data here.</p>
+                <button className="secondary-action" type="button" onClick={() => navigate('/setup')}>Go to Setup</button>
               </div>
             ) : (
               <>
                 <div className="market-table-heading" aria-hidden="true">
-                  <span>جفت ارز</span><span>قیمت</span><span>تغییر روزانه</span><span>اسپرد</span><span>روند ۱۰روزه</span><span>وضعیت</span><span>به‌روزرسانی</span><span>نمودار</span>
+                  <span>Pair</span><span>Price</span><span>Daily change</span><span>Spread</span><span>Trend &amp; 7-day range</span><span>Status</span><span>Updated</span><span>Chart</span>
                 </div>
                 <div className="market-watchlist">
                   {selectedInstruments.map((pair, index) => {
@@ -219,9 +275,9 @@ export function MarketPage() {
                     const spreadWarning = spread !== null && spread > MAX_NORMAL_SPREAD_PIPS
                     const pairStatus = quote
                       ? quote.tradeable
-                        ? { label: 'قابل معامله', tone: 'positive' }
-                        : { label: 'غیرقابل معامله', tone: 'neutral' }
-                      : { label: quoteQuery.isLoading ? 'در حال دریافت' : 'ناموجود', tone: 'neutral' }
+                        ? { label: 'Tradeable', tone: 'positive' }
+                        : { label: 'Not tradeable', tone: 'neutral' }
+                      : { label: quoteQuery.isLoading ? 'Loading' : 'Unavailable', tone: 'neutral' }
 
                     return (
                       <article className="market-watch-row" key={pair}>
@@ -230,37 +286,40 @@ export function MarketPage() {
                           <span>{quote?.displayName ?? 'OANDA'}</span>
                         </div>
                         <div className="market-value-cell">
-                          <span className="market-mobile-label">قیمت</span>
+                          <span className="market-mobile-label">Price</span>
                           <strong>{quote ? formatPrice(quote, pair) : '—'}</strong>
                         </div>
                         <div className={`market-value-cell ${dailyChange === null ? '' : dailyChange >= 0 ? 'positive' : 'negative'}`}>
-                          <span className="market-mobile-label">تغییر روزانه</span>
+                          <span className="market-mobile-label">Daily change</span>
                           <strong>{dailyChange === null ? '—' : `${dailyChange >= 0 ? '+' : ''}${dailyChange.toFixed(2)}%`}</strong>
                         </div>
                         <div className={`market-value-cell ${spreadWarning ? 'negative' : ''}`}>
-                          <span className="market-mobile-label">اسپرد</span>
+                          <span className="market-mobile-label">Spread</span>
                           <strong>{spread === null ? '—' : `${spread.toFixed(1)} pip`}</strong>
                         </div>
                         <div className="market-trend-cell">
-                          <span className="market-mobile-label">روند ۱۰روزه</span>
+                          <span className="market-mobile-label">10-day trend · 7-day range</span>
                           {chartQuery.isError
-                            ? <span className="market-mini-empty" title="Daily chart data unavailable">ناموجود</span>
-                            : <MiniTrend chart={chartQuery.data} pair={pair} />}
+                            ? <span className="market-mini-empty" title="Daily chart data unavailable">Unavailable</span>
+                            : <>
+                              <MiniTrend chart={chartQuery.data} pair={pair} />
+                              <MarketVolatilityTrack chart={chartQuery.data} quote={quote} pair={pair} />
+                            </>}
                         </div>
                         <div className="market-value-cell">
-                          <span className="market-mobile-label">وضعیت</span>
+                          <span className="market-mobile-label">Status</span>
                           <span className={`pill ${pairStatus.tone}`}>{pairStatus.label}</span>
                           {(stale || spreadWarning || quoteQuery.isError) && (
                             <span className="market-warning-badges">
-                              {stale && <span title="Quote is more than five minutes old">⏱️ قدیمی</span>}
-                              {spreadWarning && <span title="Spread exceeds three pips">⚠️ اسپرد بالا</span>}
-                              {quoteQuery.isError && <span title="Live broker quote unavailable">⚠️ داده ناموجود</span>}
+                              {stale && <span title="Quote is more than five minutes old">⏱️ Stale quote</span>}
+                              {spreadWarning && <span title="Spread exceeds three pips">⚠️ High spread</span>}
+                              {quoteQuery.isError && <span title="Live broker quote unavailable">⚠️ Data unavailable</span>}
                             </span>
                           )}
                         </div>
                         <div className={`market-updated-cell ${stale ? 'negative' : ''}`}>
-                          <span className="market-mobile-label">آخرین به‌روزرسانی</span>
-                          {quote ? formatQuoteTime(quote.time) : quoteQuery.isError ? 'داده در دسترس نیست' : '—'}
+                          <span className="market-mobile-label">Last updated</span>
+                          {quote ? formatQuoteTime(quote.time) : quoteQuery.isError ? 'Data unavailable' : '—'}
                         </div>
                         <button
                           className="market-chart-button"
@@ -268,7 +327,7 @@ export function MarketPage() {
                           aria-expanded={expandedPair === pair}
                           onClick={() => setExpandedPair((current) => current === pair ? null : pair)}
                         >
-                          {expandedPair === pair ? 'بستن نمودار' : '📊 نمودار'}
+                          {expandedPair === pair ? 'Close chart' : '📊 Chart'}
                         </button>
                       </article>
                     )
@@ -284,15 +343,15 @@ export function MarketPage() {
         <section className="panel page-panel market-expanded-chart">
           <div className="panel-header compact market-panel-heading">
             <div>
-              <p className="eyebrow">📈 نمودار روزانه · {expandedPair}</p>
-              <h3>تاریخچه قیمت</h3>
+              <p className="eyebrow">📈 DAILY CHART · {expandedPair}</p>
+              <h3>Price history</h3>
             </div>
-            <span className="pill neutral">دادهٔ کندل بروکر · D1</span>
+            <span className="pill neutral">Broker candles · D1</span>
           </div>
-          {selectedChartQuery.isLoading && <p className="market-chart-message">در حال دریافت کندل‌های روزانه…</p>}
+          {selectedChartQuery.isLoading && <p className="market-chart-message">Loading daily candles…</p>}
           {selectedChartQuery.isError && (
             <p className="market-chart-message negative" role="alert">
-              {selectedChartQuery.error instanceof Error ? selectedChartQuery.error.message : 'دادهٔ تاریخچه در دسترس نیست.'}
+              {selectedChartQuery.error instanceof Error ? selectedChartQuery.error.message : 'Price history is unavailable.'}
             </p>
           )}
           {selectedChartQuery.data?.candles.length
@@ -304,19 +363,19 @@ export function MarketPage() {
       <section className="panel page-panel market-positions-panel">
         <div className="panel-header compact market-panel-heading">
           <div>
-            <p className="eyebrow">🧾 پوزیشن‌های باز</p>
-            <h3>معاملات فعلی</h3>
+            <p className="eyebrow">🧾 OPEN POSITIONS</p>
+            <h3>Current trades</h3>
           </div>
-          <span className="pill neutral">{positionsQuery.data ? `${openPositions.length} معامله` : 'اطلاعات حساب'}</span>
+          <span className="pill neutral">{positionsQuery.data ? `${openPositions.length} positions` : 'Account data'}</span>
         </div>
-        {positionsQuery.isLoading && <p className="market-chart-message">در حال دریافت پوزیشن‌های بروکر…</p>}
+        {positionsQuery.isLoading && <p className="market-chart-message">Loading broker positions…</p>}
         {positionsQuery.isError && (
           <p className="market-chart-message negative" role="alert">
-            {positionsQuery.error instanceof Error ? positionsQuery.error.message : 'اطلاعات معاملات باز در دسترس نیست.'}
+            {positionsQuery.error instanceof Error ? positionsQuery.error.message : 'Open position data is unavailable.'}
           </p>
         )}
         {positionsQuery.data && openPositions.length === 0 && (
-          <div className="market-no-positions">✅ در حال حاضر معاملهٔ بازی وجود ندارد.</div>
+          <div className="market-no-positions">✅ There are no open positions.</div>
         )}
         {openPositions.length > 0 && (
           <div className="market-open-trades">
@@ -327,14 +386,14 @@ export function MarketPage() {
                 <article className="market-open-trade" key={position.id}>
                   <strong>{position.symbol.replace(/_/g, '/')}</strong>
                   <span className={position.side === 'BUY' ? 'positive' : 'negative'}>
-                    {position.side === 'BUY' ? '🟢 خرید' : '🔴 فروش'}
+                    {position.side === 'BUY' ? '🟢 Buy' : '🔴 Sell'}
                   </span>
-                  <span>{position.units} واحد</span>
-                  <span className={pnlTone}>{Number.isFinite(pnl) ? `${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)} ${accountCurrency}` : 'سود/زیان —'}</span>
+                  <span>{position.units} units</span>
+                  <span className={pnlTone}>{Number.isFinite(pnl) ? `${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)} ${accountCurrency}` : 'P/L unavailable'}</span>
                 </article>
               )
             })}
-            {openPositions.length > 4 && <p className="market-section-note">و {openPositions.length - 4} معاملهٔ دیگر…</p>}
+            {openPositions.length > 4 && <p className="market-section-note">And {openPositions.length - 4} more positions…</p>}
           </div>
         )}
       </section>
