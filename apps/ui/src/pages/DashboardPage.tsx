@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { closeManualPosition, createManualClientOrderId, getAccountSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getMarketSummary, getPortfolioSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
+import { closeManualPosition, createManualClientOrderId, getAccountSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
 import { convertTrailingStopPipsToDistance, validateTrailingStopInput } from '../utils/trailingStopLoss'
 import { useForexSocket } from '../hooks/useForexSocket'
 import { useUiStore } from '../store/useUiStore'
@@ -151,7 +151,6 @@ export function DashboardPage() {
   }, [])
 
   const accountQuery = useQuery({ queryKey: ['dashboard-live-account'], queryFn: getAccountSummary, refetchInterval: 10000, retry: false })
-  const marketQuery = useQuery({ queryKey: ['dashboard-live-market'], queryFn: getMarketSummary, refetchInterval: 10000, retry: false })
   const marketStatusQuery = useQuery({ queryKey: ['market-status'], queryFn: getMarketStatus, refetchInterval: 30000, retry: 1 })
   const quoteQuery = useQuery({ queryKey: ['market-quote', instrument], queryFn: () => getMarketQuote(instrument), refetchInterval: 2500, retry: false })
   const modifyPositionQuoteQuery = useQuery({
@@ -222,11 +221,10 @@ export function DashboardPage() {
   }
 
   const account = accountQuery.data
-  const market = marketQuery.data
   const marketStatus = marketStatusQuery.data
   const portfolioSummary = portfolioQuery.data
   const brokerQuote = quoteQuery.data
-  const displayQuote = brokerQuote ?? market?.instruments.find((item) => item.pair === instrument)
+  const displayQuote = brokerQuote
 
   const instrumentOptions = selectedInstruments
   const activeInstrument = instrumentOptions.includes(instrument) ? instrument : instrumentOptions[0] ?? 'EUR/USD'
@@ -457,8 +455,38 @@ export function DashboardPage() {
   const totalExposure = portfolioSummary
     ? `${totalExposureValue.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${portfolioSummary.accountCurrency}`
     : '—'
-  const totalUnrealizedPnl = (portfolioSummary?.exposureByPair ?? [])
-    .reduce((sum, item) => sum + parseAmountValue(item.unrealizedPL), 0)
+  const equityValue = parseAmountValue(account?.equity)
+  const balanceValue = parseAmountValue(account?.balance)
+  const netPnlValue = parseAmountValue(account?.netPnl)
+  const marginUsedValue = parseAmountValue(account?.marginUsed)
+  const freeMarginValue = parseAmountValue(account?.marginAvailable)
+  const accountValueMaximum = Math.max(equityValue, balanceValue, 0)
+  const equityBarWidth = accountValueMaximum > 0 ? (equityValue / accountValueMaximum) * 100 : 0
+  const balanceBarWidth = accountValueMaximum > 0 ? (balanceValue / accountValueMaximum) * 100 : 0
+  const netPnlPercent = balanceValue > 0 ? (netPnlValue / balanceValue) * 100 : 0
+  const netPnlBarWidth = accountValueMaximum > 0
+    ? Math.min(50, (Math.abs(netPnlValue) / accountValueMaximum / 0.05) * 50)
+    : 0
+  const marginCapacity = marginUsedValue + freeMarginValue
+  const marginCapacityUsedPercent = account && marginCapacity > 0
+    ? Math.min(100, Math.max(0, (marginUsedValue / marginCapacity) * 100))
+    : 0
+  const marginLevelValue = parseAmountValue(portfolioSummary?.marginLevel ?? undefined)
+  const marginLevelBarWidth = Math.min(100, (marginLevelValue / 2000) * 100)
+  const marginCapacityStyle = {
+    background: `conic-gradient(#38bdf8 0% ${marginCapacityUsedPercent}%, rgba(148, 163, 184, 0.16) ${marginCapacityUsedPercent}% 100%)`,
+  }
+  const openPositionCount = positionsQuery.data?.open.length ?? 0
+  const pendingOrderCount = pendingOrdersQuery.data?.length ?? 0
+  const totalOrderActivity = openPositionCount + pendingOrderCount
+  const openPositionShare = totalOrderActivity > 0 ? (openPositionCount / totalOrderActivity) * 100 : 0
+  const pendingOrderShare = totalOrderActivity > 0 ? (pendingOrderCount / totalOrderActivity) * 100 : 0
+  const openFloatingPnl = (positionsQuery.data?.open ?? [])
+    .reduce((sum, position) => sum + parseAmountValue(position.pnl), 0)
+  const openFloatingPnlBarWidth = accountValueMaximum > 0
+    ? Math.min(50, (Math.abs(openFloatingPnl) / accountValueMaximum / 0.05) * 50)
+    : 0
+  const activityDataReady = Boolean(positionsQuery.data && pendingOrdersQuery.data)
   const usedPercent = account?.marginUsedPercent
     ? Number.parseFloat(account.marginUsedPercent.replace('%', '')) || 0
     : null
@@ -472,7 +500,7 @@ export function DashboardPage() {
   }
 
   const visiblePositions = positionsQuery.data?.[positionView] ?? []
-  const isLiveFeedConnected = connectionState === 'online' && Boolean(marketQuery.data || accountQuery.data)
+  const isLiveFeedConnected = connectionState === 'online' && Boolean(accountQuery.data || positionsQuery.data)
   const marketCountdown = formatMarketCountdown(marketStatus?.nextTransitionAt, clockNow)
   const londonTransition = formatLondonTransition(marketStatus?.nextTransitionAt)
   const marketTransitionMs = marketStatus?.nextTransitionAt ? Date.parse(marketStatus.nextTransitionAt) - clockNow : null
@@ -663,44 +691,6 @@ export function DashboardPage() {
             </div>
           </div>
 
-          <div className="panel">
-            <div className="panel-header">
-              <div>
-                <p className="eyebrow">Live feed</p>
-                <h3>🌍 Market watchlist</h3>
-              </div>
-              <span className="muted-cell">{market?.instruments.length ?? 0} instruments</span>
-            </div>
-
-            <div className="watchlist">
-              {marketQuery.isError && <p className="inline-error">Live market data is unavailable. No sample prices are shown.</p>}
-              {marketQuery.isLoading && <p className="chart-empty-state">Loading live broker prices…</p>}
-              {market?.instruments.map((item) => (
-                <div key={item.pair} className="watch-row">
-                  <div className="pair-block">
-                    <span className="pair-name">{item.pair}</span>
-                    {item.change && <span className={`pair-change ${item.change.trim().startsWith('-') ? 'negative' : 'positive'}`}>{item.change}</span>}
-                  </div>
-                  <div className="price-block">
-                    <span>Bid</span>
-                    <strong>{item.bid}</strong>
-                  </div>
-                  <div className="price-block">
-                    <span>Ask</span>
-                    <strong>{item.ask}</strong>
-                  </div>
-                  <div className="price-block">
-                    <span>Spread</span>
-                    <strong>{item.spread}</strong>
-                  </div>
-                </div>
-              ))}
-              {!marketQuery.isLoading && !marketQuery.isError && market?.instruments.length === 0 && (
-                <p className="chart-empty-state">No live broker prices are currently available.</p>
-              )}
-            </div>
-          </div>
-
         </div>
 
         <div className="side-column">
@@ -761,18 +751,86 @@ export function DashboardPage() {
                   </div>
                 </div>
 
-                <div className="account-snapshot-grid portfolio-account-grid" aria-label="Live account metrics">
-                  <div className="snapshot-tile snapshot-tile--cyan"><span>Equity / NAV</span><strong>{account?.equity ?? '—'}</strong></div>
-                  <div className="snapshot-tile snapshot-tile--blue"><span>Balance</span><strong>{account?.balance ?? '—'}</strong></div>
-                  <div className={`snapshot-tile ${parseAmountValue(account?.netPnl) < 0 ? 'snapshot-tile--pink' : 'snapshot-tile--green'}`}><span>Net P/L</span><strong>{account?.netPnl ?? '—'}</strong></div>
-                  <div className="snapshot-tile snapshot-tile--violet"><span>Margin used</span><strong>{account?.marginUsed ?? '—'}</strong></div>
-                  <div className="snapshot-tile snapshot-tile--green"><span>Free margin</span><strong>{account?.marginAvailable ?? '—'}</strong></div>
-                  <div className="snapshot-tile snapshot-tile--amber"><span>Margin level</span><strong>{portfolioSummary?.marginLevel ?? '—'}</strong></div>
-                  <div className="snapshot-tile snapshot-tile--pink">
-                    <span>Open positions · floating P/L</span>
-                    <strong>{positionsQuery.data?.open.length ?? '—'} · {totalUnrealizedPnl.toLocaleString(undefined, { maximumFractionDigits: 2 })} {portfolioSummary?.accountCurrency ?? ''}</strong>
-                  </div>
-                  <div className="snapshot-tile snapshot-tile--amber"><span>Pending orders</span><strong>{pendingOrdersQuery.data?.length ?? '—'}</strong></div>
+                <div className="account-visualization-grid" aria-label="Live account charts">
+                  <section className="account-visual-card account-value-chart" aria-label="Equity and balance comparison">
+                    <div className="account-visual-heading">
+                      <div><span>ACCOUNT VALUE</span><strong>Equity & balance</strong></div>
+                      <span className="account-currency-tag">{account?.accountCurrency ?? portfolioSummary?.accountCurrency ?? '—'}</span>
+                    </div>
+                    <div className="account-value-rows">
+                      <div className="account-value-row">
+                        <div className="account-value-label"><span className="account-chart-dot equity-dot" />Equity / NAV<strong>{account?.equity ?? '—'}</strong></div>
+                        <div className="account-value-track"><span className="equity-fill" style={{ width: `${equityBarWidth}%` }} /></div>
+                      </div>
+                      <div className="account-value-row">
+                        <div className="account-value-label"><span className="account-chart-dot balance-dot" />Balance<strong>{account?.balance ?? '—'}</strong></div>
+                        <div className="account-value-track"><span className="balance-fill" style={{ width: `${balanceBarWidth}%` }} /></div>
+                      </div>
+                    </div>
+                    <div className="account-net-pnl">
+                      <div className="account-net-pnl-heading">
+                        <span>Net P/L</span>
+                        <strong className={!account ? 'muted-cell' : netPnlValue < 0 ? 'negative' : 'positive'}>{account?.netPnl ?? '—'}</strong>
+                      </div>
+                      <div className="account-pnl-track" aria-hidden="true">
+                        <span className={netPnlValue < 0 ? 'account-pnl-fill negative' : 'account-pnl-fill positive'} style={{ width: `${netPnlBarWidth}%` }} />
+                      </div>
+                      <small>{account ? `${netPnlPercent >= 0 ? '+' : ''}${netPnlPercent.toFixed(2)}% vs balance · centered zero line` : 'Live account comparison unavailable'}</small>
+                    </div>
+                  </section>
+
+                  <section className="account-visual-card margin-capacity-chart" aria-label="Used and free margin">
+                    <div className="account-visual-heading">
+                      <div><span>MARGIN CAPACITY</span><strong>Used vs free</strong></div>
+                    </div>
+                    <div className="margin-capacity-content">
+                      <div className="margin-capacity-donut" style={marginCapacityStyle} role="img" aria-label={account ? `${marginCapacityUsedPercent.toFixed(1)} percent of margin capacity used` : 'Margin capacity unavailable'}>
+                        <div><strong>{account ? `${marginCapacityUsedPercent.toFixed(1)}%` : '—'}</strong><span>used</span></div>
+                      </div>
+                      <div className="margin-capacity-legend">
+                        <div><span><i className="account-chart-dot equity-dot" />Margin used</span><strong>{account?.marginUsed ?? '—'}</strong></div>
+                        <div><span><i className="account-chart-dot free-margin-dot" />Free margin</span><strong>{account?.marginAvailable ?? '—'}</strong></div>
+                        <small>Live OANDA account values</small>
+                      </div>
+                    </div>
+                    <div className="margin-level-chart">
+                      <div><span>Margin level</span><strong>{portfolioSummary?.marginLevel ?? '—'}</strong></div>
+                      <div className="margin-level-track"><span style={{ width: `${marginLevelBarWidth}%` }} /></div>
+                      <small>0–2,000% visual scale</small>
+                    </div>
+                  </section>
+
+                  <section className="account-visual-card account-activity-chart" aria-label="Open positions and pending orders">
+                    <div className="account-visual-heading">
+                      <div><span>TRADING ACTIVITY</span><strong>Positions & orders</strong></div>
+                      <span className="activity-total">{activityDataReady ? `${totalOrderActivity} total` : '— total'}</span>
+                    </div>
+                    <div className="activity-bars">
+                      <div className="activity-bar-row">
+                        <span className="activity-icon position-icon" aria-hidden="true">↗</span>
+                        <div className="activity-bar-copy"><span>Open positions</span><div className="activity-track"><i className="position-fill" style={{ width: `${openPositionShare}%` }} /></div></div>
+                        <strong>{positionsQuery.data ? openPositionCount : '—'}</strong>
+                      </div>
+                      <div className="activity-bar-row">
+                        <span className="activity-icon pending-icon" aria-hidden="true">◷</span>
+                        <div className="activity-bar-copy"><span>Pending orders</span><div className="activity-track"><i className="pending-fill" style={{ width: `${pendingOrderShare}%` }} /></div></div>
+                        <strong>{pendingOrdersQuery.data ? pendingOrderCount : '—'}</strong>
+                      </div>
+                    </div>
+                    <div className="floating-pnl-row">
+                      <span>Floating P/L</span>
+                      <div className="floating-pnl-value">
+                        <strong className={openFloatingPnl < 0 ? 'negative' : 'positive'}>
+                          {positionsQuery.data
+                            ? `${openFloatingPnl > 0 ? '+' : ''}${openFloatingPnl.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${positionsQuery.data.accountCurrency ?? account?.accountCurrency ?? ''}`
+                            : '—'}
+                        </strong>
+                        <div className="account-pnl-track" aria-hidden="true">
+                          <span className={openFloatingPnl < 0 ? 'account-pnl-fill negative' : 'account-pnl-fill positive'} style={{ width: `${openFloatingPnlBarWidth}%` }} />
+                        </div>
+                      </div>
+                    </div>
+                  </section>
                 </div>
                 <p className="portfolio-data-note">Allocation uses OANDA-reported margin per open pair. Historical daily risk and drawdown are not estimated.</p>
               </>
