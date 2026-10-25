@@ -481,10 +481,31 @@ export type AutoExecutionStatus = {
   results: AutoExecutionResult[]
 }
 
+export type RecentStrategySignal = {
+  pair: string
+  timeframe: string
+  signal: 'long' | 'short' | 'flat'
+  signalPrice?: string
+  candleTime?: string
+  candlesBack?: number
+  searchedCandles?: number
+  currentPrice?: string
+  quoteTime?: string
+}
+
 export async function getAutoExecutionStatus(): Promise<AutoExecutionStatus> {
   const response = await fetch(buildApiUrl('/api/v1/strategy/auto-execution'))
   if (!response.ok) throw new Error('Automatic strategy execution status unavailable')
   return response.json() as Promise<AutoExecutionStatus>
+}
+
+export async function findRecentStrategySignal(pair: string): Promise<RecentStrategySignal> {
+  const response = await fetch(buildApiUrl(`/api/v1/strategy/recent-signal?pair=${encodeURIComponent(pair)}`))
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => ({}))) as { detail?: string }
+    throw new Error(detail.detail ?? 'Could not search recent strategy signals')
+  }
+  return response.json() as Promise<RecentStrategySignal>
 }
 
 export async function setAutoExecution(

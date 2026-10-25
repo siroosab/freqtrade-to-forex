@@ -30,7 +30,11 @@ from fastapi import FastAPI, Header, HTTPException, Query, WebSocket, WebSocketD
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
-from freqtrade.forex.auto_execution import OandaAutoStrategyExecutor, prepare_for_market_close
+from freqtrade.forex.auto_execution import (
+    AutoExecutionError,
+    OandaAutoStrategyExecutor,
+    prepare_for_market_close,
+)
 from freqtrade.forex.backtest import ForexBacktester
 from freqtrade.forex.conditions import (
     EMA_TREND_TIMEPERIODS,
@@ -4960,6 +4964,54 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             ),
             "results": state.get("results", []),
         }
+
+    @app.get("/api/v1/strategy/recent-signal")
+    async def strategy_recent_signal(pair: str = Query(...)) -> dict[str, object]:
+        normalized_pair = normalize_pair(pair)
+        instrument = normalized_pair.replace("/", "_")
+        try:
+            settings = OandaSettings.from_environment()
+        except ValueError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if instrument not in settings.instruments:
+            raise HTTPException(
+                status_code=404,
+                detail=f"{normalized_pair} is not configured for this account",
+            )
+        if not settings.token or not settings.account_id:
+            raise HTTPException(
+                status_code=503,
+                detail="Complete and confirm the OANDA account in Setup first",
+            )
+        setup_path, _ = resolve_setup_paths()
+        setup = load_forex_config(setup_path)
+        try:
+            async with OandaClient(
+                settings.token,
+                settings.account_id,
+                environment=settings.environment,
+            ) as client:
+                executor = OandaAutoStrategyExecutor(
+                    client,
+                    settings,
+                    setup,
+                    {},
+                )
+                result = await executor.find_recent_signal(normalized_pair)
+                if result["signal"] in {"long", "short"}:
+                    prices = await client.get_prices((instrument,))
+                    if not prices:
+                        raise AutoExecutionError(
+                            f"OANDA returned no current quote for {normalized_pair}"
+                        )
+                    price = prices[0]
+                    result["currentPrice"] = str(
+                        price.ask if result["signal"] == "short" else price.bid
+                    )
+                    result["quoteTime"] = price.time
+        except (AutoExecutionError, OandaAPIError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return result
 
     @app.post("/api/v1/strategy/auto-execution")
     async def control_strategy_auto_execution(

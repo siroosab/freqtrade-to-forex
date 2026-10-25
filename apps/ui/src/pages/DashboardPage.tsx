@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { closeManualPosition, createManualClientOrderId, getAccountSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade, type LiveQuote } from '../api/mockApi'
+import { closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
 import { convertTrailingStopPipsToDistance, validateTrailingStopInput } from '../utils/trailingStopLoss'
 import { useForexSocket } from '../hooks/useForexSocket'
 import { useUiStore } from '../store/useUiStore'
@@ -145,7 +145,11 @@ export function DashboardPage() {
   const [preCloseProtectionSelected, setPreCloseProtectionSelected] = useState<boolean | null>(null)
   const [clockNow, setClockNow] = useState(() => Date.now())
   const [signalQuoteChecks, setSignalQuoteChecks] = useState<Record<string, {
-    quote?: LiveQuote
+    signal?: string
+    referencePrice?: string
+    currentPrice?: string
+    quoteTime?: string
+    candlesBack?: number
     error?: string
     loading: boolean
   }>>({})
@@ -448,10 +452,48 @@ export function DashboardPage() {
       [resultKey]: { loading: true },
     }))
     try {
-      const quote = await getMarketQuote(result.pair)
+      const resultSignal = result.signal?.toLowerCase()
+      const hasSignalReference = (
+        (resultSignal === 'long' || resultSignal === 'short')
+        && Boolean(result.signalPrice ?? result.fillPrice)
+      )
+      let signal = hasSignalReference ? resultSignal : undefined
+      let referencePrice = hasSignalReference ? result.signalPrice ?? result.fillPrice : undefined
+      let currentPrice: string
+      let quoteTime: string | undefined
+      let candlesBack: number | undefined
+
+      if (signal && referencePrice) {
+        const quote = await getMarketQuote(result.pair)
+        currentPrice = signal === 'short'
+          ? Number(quote.ask).toFixed(quote.displayPrecision)
+          : Number(quote.bid).toFixed(quote.displayPrecision)
+        quoteTime = quote.time
+      } else {
+        const recentSignal = await findRecentStrategySignal(result.pair)
+        if (recentSignal.signal !== 'long' && recentSignal.signal !== 'short') {
+          throw new Error(`No LONG or SHORT signal found in the last ${recentSignal.searchedCandles ?? 200} completed candles.`)
+        }
+        if (!recentSignal.signalPrice || !recentSignal.currentPrice) {
+          throw new Error('A recent signal was found, but its reference or current price is unavailable.')
+        }
+        signal = recentSignal.signal
+        referencePrice = recentSignal.signalPrice
+        currentPrice = recentSignal.currentPrice
+        quoteTime = recentSignal.quoteTime
+        candlesBack = recentSignal.candlesBack
+      }
+
       setSignalQuoteChecks((current) => ({
         ...current,
-        [resultKey]: { quote, loading: false },
+        [resultKey]: {
+          signal,
+          referencePrice,
+          currentPrice,
+          quoteTime,
+          candlesBack,
+          loading: false,
+        },
       }))
     } catch (error) {
       setSignalQuoteChecks((current) => ({
@@ -1017,21 +1059,23 @@ export function DashboardPage() {
                 {autoExecutionQuery.isLoading && <p className="strategy-empty-state">Connecting to the strategy worker…</p>}
                 {autoExecution?.results.slice(0, 5).map((result) => {
                   const status = formatExecutionResultStatus(result.status)
-                  const signal = getSignalPresentation(result.signal)
                   const resultKey = `${result.pair}-${result.candleTime}-${result.status}-${result.signal ?? ''}`
                   const resultTime = result.generatedAt ?? result.candleTime
                   const priceCheck = signalQuoteChecks[resultKey]
-                  const referencePrice = parseAmountValue(result.signalPrice ?? result.fillPrice)
-                  const currentPrice = priceCheck?.quote
-                    ? result.signal?.toLowerCase() === 'short'
-                      ? Number(priceCheck.quote.ask)
-                      : result.signal?.toLowerCase() === 'long'
-                        ? Number(priceCheck.quote.bid)
-                        : (Number(priceCheck.quote.bid) + Number(priceCheck.quote.ask)) / 2
-                    : 0
-                  const isShortSignal = result.signal?.toLowerCase() === 'short'
-                  const changePercent = referencePrice > 0 && currentPrice > 0
-                    ? ((isShortSignal ? referencePrice - currentPrice : currentPrice - referencePrice) / referencePrice) * 100
+                  const displayedSignal = getSignalPresentation(priceCheck?.signal ?? result.signal)
+                  const resultSignal = result.signal?.toLowerCase()
+                  const hasSignalReference = (
+                    (resultSignal === 'long' || resultSignal === 'short')
+                    && Boolean(result.signalPrice ?? result.fillPrice)
+                  )
+                  const displaySignal = priceCheck?.signal ?? (hasSignalReference ? resultSignal : undefined)
+                  const displayReference = priceCheck?.referencePrice
+                    ?? (hasSignalReference ? result.signalPrice ?? result.fillPrice : undefined)
+                  const referencePriceValue = parseAmountValue(displayReference)
+                  const currentPriceValue = parseAmountValue(priceCheck?.currentPrice)
+                  const isShortSignal = displaySignal === 'short'
+                  const changePercent = referencePriceValue > 0 && currentPriceValue > 0
+                    ? ((isShortSignal ? referencePriceValue - currentPriceValue : currentPriceValue - referencePriceValue) / referencePriceValue) * 100
                     : null
                   return (
                     <article className="strategy-result-card" key={resultKey}>
@@ -1043,7 +1087,7 @@ export function DashboardPage() {
                         <span className={`strategy-result-status ${status.tone}`}>{status.icon} {status.label}</span>
                       </div>
                       <div className="strategy-result-details">
-                        <span className={`strategy-signal ${signal.tone}`}>{signal.icon} {signal.label}</span>
+                        <span className={`strategy-signal ${displayedSignal.tone}`}>{displayedSignal.icon} {displayedSignal.label}</span>
                         {result.units !== undefined && <span>📦 {Number(result.units).toLocaleString()} units</span>}
                         {result.fillPrice && <span>💱 Fill {result.fillPrice}</span>}
                       </div>
@@ -1054,24 +1098,32 @@ export function DashboardPage() {
                           disabled={priceCheck?.loading}
                           onClick={() => { void checkExecutionPrice(result, resultKey) }}
                         >
-                          {priceCheck?.loading ? 'Checking live price…' : priceCheck?.quote ? 'Check again' : 'Check live price'}
+                          {priceCheck?.loading
+                            ? hasSignalReference ? 'Checking live price…' : 'Searching up to 200 candles…'
+                            : priceCheck?.currentPrice
+                              ? 'Check again'
+                              : hasSignalReference ? 'Check live price' : 'Find latest signal & price'}
                         </button>
-                        {priceCheck?.quote && (
+                        {priceCheck?.currentPrice && (
                           <div className="strategy-price-check-result" aria-live="polite">
-                            <span>{result.signalPrice ? 'Signal close' : 'Reference price'} <strong>{result.signalPrice ?? result.fillPrice ?? '—'}</strong></span>
-                            <span>Current price <strong>{currentPrice > 0 ? currentPrice.toFixed(priceCheck.quote.displayPrecision) : '—'}</strong></span>
+                            <span>{priceCheck.candlesBack === undefined
+                              ? result.signalPrice ? 'Signal close' : 'Fill reference'
+                              : `Signal close · ${priceCheck.candlesBack} candles back`}
+                              <strong>{displayReference ?? '—'}</strong>
+                            </span>
+                            <span>Current price <strong>{priceCheck.currentPrice}</strong></span>
                             <strong className={changePercent === null ? 'muted-cell' : changePercent < 0 ? 'negative' : 'positive'}>
                               {changePercent === null ? '—' : `${changePercent > 0 ? '+' : ''}${changePercent.toFixed(2)}%`}
                             </strong>
-                            <small>{priceCheck.quote.time ? `Quote ${new Date(priceCheck.quote.time).toLocaleTimeString()}` : 'Live broker quote'}</small>
+                            <small>{priceCheck.quoteTime ? `Quote ${new Date(priceCheck.quoteTime).toLocaleTimeString()}` : 'Live broker quote'}</small>
                             <small>{isShortSignal || result.signal?.toLowerCase() === 'long'
                               ? 'Percentage is adjusted to the signal direction.'
                               : 'Percentage is the raw market price change.'}</small>
                           </div>
                         )}
                         {priceCheck?.error && <small className="strategy-price-check-error" role="status">{priceCheck.error}</small>}
-                        {priceCheck?.quote && referencePrice <= 0 && (
-                          <small className="strategy-price-check-error">No signal or fill reference price is available to calculate a change.</small>
+                        {priceCheck?.currentPrice && referencePriceValue <= 0 && (
+                          <small className="strategy-price-check-error">A reference price was not available to calculate a change.</small>
                         )}
                       </div>
                       {result.reason && <p>{result.reason}</p>}

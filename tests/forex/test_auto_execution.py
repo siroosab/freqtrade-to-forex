@@ -60,6 +60,7 @@ class FakeOandaClient:
         self.close_result: dict = {"orderFillTransaction": {"id": "close-1"}}
         self.closed_trade_ids: list[str] = []
         self.order_modifications: list[tuple[str, dict]] = []
+        self.candle_requests: list[tuple[str, str, int]] = []
 
     async def get_account_summary(self) -> OandaAccountState:
         return OandaAccountState(
@@ -91,7 +92,7 @@ class FakeOandaClient:
         return {"trailingStopLossOrderTransaction": {"id": "trailing-1"}}
 
     async def get_candles(self, instrument: str, granularity: str, *, count: int):
-        del instrument, granularity, count
+        self.candle_requests.append((instrument, granularity, count))
         return self.candles
 
     async def get_prices(self, instruments: tuple[str, ...]) -> list[OandaPrice]:
@@ -357,6 +358,7 @@ async def test_auto_executor_blocks_entry_at_the_order_submission_boundary(
         account,
         price,
         {},
+        signal_price="1.1",
         trailing_stop_loss=False,
     )
 
@@ -1587,6 +1589,131 @@ def test_live_execution_requires_the_live_account_mode(monkeypatch) -> None:
             {},
             {},
         )
+
+
+@pytest.mark.asyncio
+async def test_find_recent_signal_returns_the_nearest_directional_signal(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    _strategy_directory(tmp_path, monkeypatch)
+    closes = [
+        Decimal("1.0"),
+        Decimal("1.0"),
+        Decimal("1.1"),
+        Decimal("1.1"),
+        Decimal("1.0"),
+        Decimal("1.0"),
+    ]
+    start = datetime(2026, 10, 3, 17, 45, tzinfo=UTC)
+    candles = [
+        OandaCandle(
+            time=(start + timedelta(minutes=5 * index)).isoformat().replace("+00:00", "Z"),
+            complete=True,
+            open=close,
+            high=close,
+            low=close,
+            close=close,
+            volume=0,
+        )
+        for index, close in enumerate(closes)
+    ]
+    client = FakeOandaClient(candles)
+    executor = _executor(client)
+
+    result = await executor.find_recent_signal("EUR/USD")
+
+    assert result == {
+        "pair": "EUR/USD",
+        "timeframe": "5m",
+        "signal": "short",
+        "candleTime": candles[4].time.replace("Z", "+00:00"),
+        "signalPrice": "1.0",
+        "candlesBack": 1,
+    }
+    assert client.candle_requests == [("EUR_USD", "M5", 500)]
+
+
+@pytest.mark.asyncio
+async def test_find_recent_signal_does_not_search_beyond_200_candles(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    _strategy_directory(tmp_path, monkeypatch)
+    closes = [Decimal("1.0"), Decimal("1.0"), Decimal("1.1")]
+    closes.extend([Decimal("1.1")] * 200)
+    start = datetime(2026, 10, 3, 17, 45, tzinfo=UTC)
+    candles = [
+        OandaCandle(
+            time=(start + timedelta(minutes=5 * index)).isoformat().replace("+00:00", "Z"),
+            complete=True,
+            open=close,
+            high=close,
+            low=close,
+            close=close,
+            volume=0,
+        )
+        for index, close in enumerate(closes)
+    ]
+    executor = _executor(FakeOandaClient(candles))
+
+    result = await executor.find_recent_signal("EUR/USD")
+
+    assert result["signal"] == "flat"
+    assert result["searchedCandles"] == 200
+
+
+def test_recent_signal_api_returns_signal_and_live_price(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    _strategy_directory(tmp_path, monkeypatch)
+    setup_path = tmp_path / "config.json"
+    setup_path.write_text(
+        json.dumps(
+            {
+                "pair_approved_revisions": {
+                    "EUR_USD": {
+                        "pair": "EUR/USD",
+                        "timeframe": "5m",
+                        "strategyClass": "AutoTestStrategy",
+                    }
+                },
+                "pair_strategies": {"EUR_USD": "AutoTestStrategy"},
+                "pair_timeframes": {"EUR_USD": "5m"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_CONFIG_PATH", str(setup_path))
+    monkeypatch.setenv("OANDA_TOKEN", "test-token")
+    monkeypatch.setenv("OANDA_ACCOUNT_ID", "test-account")
+    monkeypatch.setenv("OANDA_ENVIRONMENT", "practice")
+    monkeypatch.setenv("OANDA_EXECUTION_MODE", "practice")
+    monkeypatch.setenv("OANDA_INSTRUMENTS", "EUR_USD")
+    monkeypatch.setenv("OANDA_AUTO_EXECUTION_STATE_PATH", str(tmp_path / "execution.json"))
+    fake_client = FakeOandaClient(_candles("long"))
+
+    class FakeOandaClientContext:
+        async def __aenter__(self):
+            return fake_client
+
+        async def __aexit__(self, *_args):
+            return None
+
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaClient",
+        lambda *_args, **_kwargs: FakeOandaClientContext(),
+    )
+
+    with TestClient(create_app(tmp_path / "api.sqlite")) as client:
+        response = client.get("/api/v1/strategy/recent-signal?pair=EUR%2FUSD")
+
+    assert response.status_code == 200
+    assert response.json()["signal"] == "long"
+    assert response.json()["signalPrice"] == "1.1"
+    assert response.json()["currentPrice"] == "1.1000"
+    assert response.json()["candlesBack"] == 0
 
 
 def test_auto_execution_api_requires_approved_strategy_before_enable(

@@ -281,25 +281,58 @@ class OandaAutoStrategyExecutor:
             raise AutoExecutionError(f"{pair} strategy configuration is not the approved revision")
         return revision
 
-    async def _run_pair(
+    async def find_recent_signal(self, pair: str) -> dict[str, object]:
+        normalized_pair = pair.replace("_", "/").upper()
+        instrument = normalized_pair.replace("/", "_")
+        if instrument not in self.settings.instruments:
+            raise AutoExecutionError(f"{normalized_pair} is not configured for this account")
+        revision = self._approved_revision(instrument, normalized_pair)
+        timeframe = str(revision["timeframe"])
+        raw_candles = await self.client.get_candles(
+            instrument,
+            oanda_granularity(freqtrade_timeframe(timeframe)),
+            count=500,
+        )
+        candles = _candle_frame(raw_candles)
+        if candles.empty:
+            raise AutoExecutionError(f"No completed candles returned for {normalized_pair}")
+
+        adapter = await self._strategy_adapter(
+            instrument,
+            normalized_pair,
+            timeframe,
+            revision,
+            candles,
+        )
+        first_index = max(0, len(candles) - 200)
+        for index in range(len(candles) - 1, first_index - 1, -1):
+            signal = adapter.signal(candles.iloc[: index + 1])
+            if signal not in {Signal.LONG, Signal.SHORT}:
+                continue
+            candle = candles.iloc[index]
+            return {
+                "pair": normalized_pair,
+                "timeframe": timeframe,
+                "signal": signal.value,
+                "candleTime": pd.Timestamp(candle["date"]).isoformat(),
+                "signalPrice": str(candle["close"]),
+                "candlesBack": len(candles) - 1 - index,
+            }
+        return {
+            "pair": normalized_pair,
+            "timeframe": timeframe,
+            "signal": Signal.FLAT.value,
+            "searchedCandles": min(200, len(candles)),
+        }
+
+    async def _strategy_adapter(
         self,
         instrument: str,
         pair: str,
         timeframe: str,
         revision: dict[str, Any],
-        account: Any,
-        open_trades: list[dict[str, Any]],
-    ) -> dict[str, object]:
-        granularity = oanda_granularity(freqtrade_timeframe(timeframe))
-        raw_candles = await self.client.get_candles(
-            instrument,
-            granularity,
-            count=500,
-        )
-        candles = _candle_frame(raw_candles)
-        if candles.empty:
-            raise AutoExecutionError(f"No completed candles returned for {pair}")
-
+        candles: pd.DataFrame,
+    ) -> FreqtradeStrategyAdapter:
         parameters = revision.get("hyperopt")
         parameters = parameters if isinstance(parameters, dict) else {}
         parameter_values = parameters.get("parameters", parameters.get("bestParameters", {}))
@@ -342,13 +375,41 @@ class OandaAutoStrategyExecutor:
                 count=min(count, 5000),
             )
             informative_candles[informative_timeframe] = _candle_frame(raw_informative)
-
-        adapter = FreqtradeStrategyAdapter(
+        return FreqtradeStrategyAdapter(
             strategy,
             pair,
             informative_candles,
             ema_trend_condition=ema_trend_condition,
         )
+
+    async def _run_pair(
+        self,
+        instrument: str,
+        pair: str,
+        timeframe: str,
+        revision: dict[str, Any],
+        account: Any,
+        open_trades: list[dict[str, Any]],
+    ) -> dict[str, object]:
+        granularity = oanda_granularity(freqtrade_timeframe(timeframe))
+        raw_candles = await self.client.get_candles(
+            instrument,
+            granularity,
+            count=500,
+        )
+        candles = _candle_frame(raw_candles)
+        if candles.empty:
+            raise AutoExecutionError(f"No completed candles returned for {pair}")
+
+        adapter = await self._strategy_adapter(
+            instrument,
+            pair,
+            timeframe,
+            revision,
+            candles,
+        )
+        parameters = revision.get("hyperopt")
+        parameters = parameters if isinstance(parameters, dict) else {}
         signal = adapter.signal(candles)
         last_candle = candles.iloc[-1]
         candle_time = pd.Timestamp(last_candle["date"]).isoformat()
