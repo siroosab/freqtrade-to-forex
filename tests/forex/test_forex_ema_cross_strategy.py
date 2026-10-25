@@ -3,6 +3,19 @@ import pandas as pd
 from freqtrade.forex.strategy_execution import load_strategy
 
 
+def test_ema_cross_indicator_population_handles_count_series() -> None:
+    strategy = load_strategy("ForexEmaCrossStrategy", "15m", "EUR/USD")
+    close = [float(index) for index in range(50)] + [
+        float(index) for index in range(50, -1, -1)
+    ]
+    dataframe = pd.DataFrame({"close": close})
+
+    result = strategy.populate_indicators(dataframe, {"pair": "EUR/USD"})
+
+    assert not result["count_low"].isin([1, 2]).any()
+    assert not result["count_hi"].isin([1, 2]).any()
+
+
 def test_ema_cross_uses_selected_ema_indices_for_entry_and_exit() -> None:
     strategy = load_strategy(
         "ForexEmaCrossStrategy",

@@ -92,10 +92,8 @@ class ForexEmaCrossStrategy(IStrategy):
         for index in range(2, 22):
             dataframe[f"exit_ema_x_{index}"] = exit_indicators[f"ema_x_{index}"]
 
-        if dataframe["count_low"] == 1 or dataframe["count_low"] == 2:
-            dataframe["count_low"] = 0
-        if dataframe["count_hi"] == 1 or dataframe["count_hi"] == 2:
-            dataframe["count_hi"] = 0
+        dataframe.loc[dataframe["count_low"].isin([1, 2]), "count_low"] = 0
+        dataframe.loc[dataframe["count_hi"].isin([1, 2]), "count_hi"] = 0
         dataframe["zero_count_low"] = (
                  dataframe["count_low"].shift(1).eq(3).rolling(window=15, min_periods=1).sum()
                 )
