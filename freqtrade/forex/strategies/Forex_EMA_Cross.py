@@ -92,33 +92,20 @@ class ForexEmaCrossStrategy(IStrategy):
         for index in range(2, 22):
             dataframe[f"exit_ema_x_{index}"] = exit_indicators[f"ema_x_{index}"]
 
-        dataframe.loc[dataframe["count_low"].isin([1, 2, 3]), "count_low"] = 0
-        dataframe.loc[dataframe["count_hi"].isin([1, 2, 3]), "count_hi"] = 0
-        dataframe["zero_count_low"] = (
-                 dataframe["count_low"].shift(1).eq(3).rolling(window=15, min_periods=1).sum()
-                )
-        dataframe["zero_count_high"] = (
-                dataframe["count_hi"].shift(1).eq(3).rolling(window=15, min_periods=1).sum()
-                )
-        
+        dataframe.loc[dataframe["count_low"].isin([1, 2, 3, 4]), "count_low"] = 0
+        dataframe.loc[dataframe["count_hi"].isin([1, 2, 3, 4]), "count_hi"] = 0
         return dataframe
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        #fast_ema = dataframe[f"ema_x_{self.entry_fast_ema_index.value}"]
-        #slow_ema = dataframe[f"ema_x_{self.entry_slow_ema_index.value}"]
-        #test mode##
-        #dataframe["enter_long"] = qtpylib.crossed_above(fast_ema, slow_ema).fillna(False)
-        #dataframe["enter_short"] = qtpylib.crossed_below(fast_ema, slow_ema).fillna(False)
         dataframe["enter_long"] = (
-        (dataframe["count_low"] > dataframe["count_low"].shift(1))
-        & (dataframe["count_low"].shift(1)==self.rolling_mean.value)
-        
+        (dataframe["count_low"] == 0)
+        & (dataframe["count_low"].shift(1)>0)
         )
 
         dataframe["enter_short"] = (
-        (dataframe["count_hi"] > dataframe["count_hi"].shift(1))
-        & (dataframe["count_hi"].shift(1)==self.rolling_mean.value)
-        ) #& (slow_ema < fast_ema)
+        (dataframe["count_hi"] == 0)
+        & (dataframe["count_hi"].shift(1)>0)
+        )
 
         return dataframe
 
