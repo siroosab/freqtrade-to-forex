@@ -39,15 +39,15 @@ class ForexEmaCrossStrategy(IStrategy):
     #    space="buy",
     #)
     entry_ema_timeperiod = CategoricalParameter(  #ema_timeperiod
-        list(range(3, 16)),
-        default=7,
+        list(range(2, 21)),
+        default=5,
         space="buy",
     )
-    rolling_mean = CategoricalParameter(
-        list(range(0, 7)),
-        default=0,
-        space="buy",
-    )
+   # rolling_mean = CategoricalParameter(
+   #     list(range(0, 7)),
+   #     default=0,
+   #     space="buy",
+   # )
 
     #Exit
     exit_fast_ema_index = CategoricalParameter(
