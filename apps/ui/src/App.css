@@ -2820,66 +2820,60 @@
   margin-top: 0;
 }
 
-.latest-signal-card {
-  flex: 0 0 auto;
-  padding: 12px;
-  border: 1px solid rgba(45, 212, 191, 0.24);
-  border-radius: 13px;
-  background: linear-gradient(135deg, rgba(13, 148, 136, 0.13), rgba(2, 6, 23, 0.38));
-}
-
-.latest-signal-heading,
-.latest-signal-prices {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.latest-signal-heading > div,
-.latest-signal-prices > span {
+.strategy-price-check {
   display: grid;
-  gap: 4px;
+  justify-items: start;
+  gap: 7px;
+  margin-top: 10px;
 }
 
-.latest-signal-heading > div > span {
+.strategy-price-check-button {
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 1px solid rgba(45, 212, 191, 0.3);
+  border-radius: 8px;
+  background: rgba(13, 148, 136, 0.12);
   color: #99f6e4;
-  font-size: 0.62rem;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 0.68rem;
+  font-weight: 700;
+  cursor: pointer;
 }
 
-.latest-signal-heading strong {
-  color: #f8fafc;
-  font-size: 0.82rem;
+.strategy-price-check-button:hover:not(:disabled) {
+  border-color: rgba(45, 212, 191, 0.58);
+  background: rgba(13, 148, 136, 0.22);
 }
 
-.latest-signal-heading small,
-.latest-signal-prices > span {
+.strategy-price-check-button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.strategy-price-check-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
   color: #94a3b8;
-  font-size: 0.67rem;
+  font-size: 0.66rem;
 }
 
-.latest-signal-prices {
-  margin-top: 11px;
-  padding-top: 9px;
-  border-top: 1px solid rgba(148, 163, 184, 0.12);
-}
-
-.latest-signal-prices > span strong {
+.strategy-price-check-result span strong {
+  margin-left: 4px;
   color: #e2e8f0;
-  font-size: 0.76rem;
 }
 
-.latest-signal-prices > strong {
-  font-size: 0.95rem;
+.strategy-price-check-result > strong {
+  font-size: 0.78rem;
 }
 
-.latest-signal-caption {
-  display: block;
-  margin-top: 7px;
-  color: #94a3b8;
+.strategy-price-check-result small {
+  flex-basis: 100%;
+  color: #64748b;
+}
+
+.strategy-price-check-error {
+  color: #fca5a5;
   font-size: 0.65rem;
   line-height: 1.45;
 }
@@ -2990,15 +2984,6 @@
 
   .strategy-live-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .latest-signal-heading,
-  .latest-signal-prices {
-    align-items: flex-start;
-  }
-
-  .latest-signal-heading {
-    flex-direction: column;
   }
 
   .strategy-pair-status-list {

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { closeManualPosition, createManualClientOrderId, getAccountSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
+import { closeManualPosition, createManualClientOrderId, getAccountSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade, type LiveQuote } from '../api/mockApi'
 import { convertTrailingStopPipsToDistance, validateTrailingStopInput } from '../utils/trailingStopLoss'
 import { useForexSocket } from '../hooks/useForexSocket'
 import { useUiStore } from '../store/useUiStore'
@@ -144,6 +144,11 @@ export function DashboardPage() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [preCloseProtectionSelected, setPreCloseProtectionSelected] = useState<boolean | null>(null)
   const [clockNow, setClockNow] = useState(() => Date.now())
+  const [signalQuoteChecks, setSignalQuoteChecks] = useState<Record<string, {
+    quote?: LiveQuote
+    error?: string
+    loading: boolean
+  }>>({})
 
   useEffect(() => {
     const interval = window.setInterval(() => setClockNow(Date.now()), 1000)
@@ -164,25 +169,6 @@ export function DashboardPage() {
   const autoExecutionQuery = useQuery({
     queryKey: ['strategy-auto-execution'],
     queryFn: getAutoExecutionStatus,
-    refetchInterval: 5000,
-    retry: false,
-  })
-  const latestSignal = [...(autoExecutionQuery.data?.results ?? [])]
-    .filter((result) => (
-      ['long', 'short'].includes(result.signal?.toLowerCase() ?? '')
-      && Number.isFinite(Date.parse(result.generatedAt ?? result.candleTime ?? ''))
-    ))
-    .sort((left, right) => (
-      Date.parse(right.generatedAt ?? right.candleTime ?? '')
-      - Date.parse(left.generatedAt ?? left.candleTime ?? '')
-    ))[0]
-  const latestSignalQuoteQuery = useQuery({
-    queryKey: ['latest-signal-quote', latestSignal?.pair],
-    queryFn: () => {
-      if (!latestSignal) throw new Error('Latest signal is unavailable')
-      return getMarketQuote(latestSignal.pair)
-    },
-    enabled: Boolean(latestSignal),
     refetchInterval: 5000,
     retry: false,
   })
@@ -456,16 +442,28 @@ export function DashboardPage() {
     return parsed
   }
 
-  const latestSignalIsShort = latestSignal?.signal?.toLowerCase() === 'short'
-  const latestSignalReferencePrice = parseAmountValue(latestSignal?.signalPrice ?? latestSignal?.fillPrice)
-  const latestSignalCurrentPrice = Number(
-    latestSignalIsShort ? latestSignalQuoteQuery.data?.ask : latestSignalQuoteQuery.data?.bid,
-  )
-  const latestSignalChangePercent = latestSignalReferencePrice > 0 && latestSignalCurrentPrice > 0
-    ? ((latestSignalIsShort
-      ? latestSignalReferencePrice - latestSignalCurrentPrice
-      : latestSignalCurrentPrice - latestSignalReferencePrice) / latestSignalReferencePrice) * 100
-    : null
+  const checkExecutionPrice = async (result: AutoExecutionResult, resultKey: string) => {
+    setSignalQuoteChecks((current) => ({
+      ...current,
+      [resultKey]: { loading: true },
+    }))
+    try {
+      const quote = await getMarketQuote(result.pair)
+      setSignalQuoteChecks((current) => ({
+        ...current,
+        [resultKey]: { quote, loading: false },
+      }))
+    } catch (error) {
+      setSignalQuoteChecks((current) => ({
+        ...current,
+        [resultKey]: {
+          ...current[resultKey],
+          loading: false,
+          error: error instanceof Error ? error.message : 'Live broker quote unavailable',
+        },
+      }))
+    }
+  }
 
   const totalExposureValue = (portfolioSummary?.exposureByPair ?? []).reduce((sum, item) => sum + parseAmountValue(item.value), 0)
   const marginBreakdown = (portfolioSummary?.exposureByPair ?? []).map((item, index) => {
@@ -1017,55 +1015,30 @@ export function DashboardPage() {
               </div>
               <div className="strategy-results-list">
                 {autoExecutionQuery.isLoading && <p className="strategy-empty-state">Connecting to the strategy worker…</p>}
-                {latestSignal && (
-                  <article className="latest-signal-card">
-                    <div className="latest-signal-heading">
-                      <div>
-                        <span>Most recent strategy signal</span>
-                        <strong>{latestSignal.pair} · {latestSignal.timeframe}</strong>
-                        <small>{new Date(latestSignal.generatedAt ?? latestSignal.candleTime ?? '').toLocaleString()}</small>
-                      </div>
-                      <span className={`strategy-signal ${getSignalPresentation(latestSignal.signal).tone}`}>
-                        {getSignalPresentation(latestSignal.signal).icon} {getSignalPresentation(latestSignal.signal).label}
-                      </span>
-                    </div>
-                    <div className="latest-signal-prices">
-                      <span>
-                        {latestSignal.signalPrice ? 'Signal close' : 'Reference price'}
-                        <strong>{latestSignal.signalPrice ?? latestSignal.fillPrice ?? '—'}</strong>
-                      </span>
-                      <span>
-                        Current {latestSignalIsShort ? 'ask' : 'bid'}
-                        <strong>{latestSignalQuoteQuery.data
-                          ? latestSignalIsShort ? latestSignalQuoteQuery.data.ask : latestSignalQuoteQuery.data.bid
-                          : '—'}</strong>
-                      </span>
-                      <strong className={latestSignalChangePercent === null
-                        ? 'muted-cell'
-                        : latestSignalChangePercent < 0 ? 'negative' : 'positive'}>
-                        {latestSignalChangePercent === null
-                          ? '—'
-                          : `${latestSignalChangePercent > 0 ? '+' : ''}${latestSignalChangePercent.toFixed(2)}%`}
-                      </strong>
-                    </div>
-                    <small className="latest-signal-caption">
-                      {latestSignalQuoteQuery.isError
-                        ? 'Live broker quote unavailable; price movement cannot be calculated.'
-                        : latestSignalChangePercent === null
-                          ? 'Price movement is unavailable until a signal reference and live quote are available.'
-                          : `Direction-adjusted movement since ${latestSignal.signalPrice ? 'signal close' : 'fill'}${latestSignalQuoteQuery.data?.time ? ` · quote ${new Date(latestSignalQuoteQuery.data.time).toLocaleTimeString()}` : ''}`}
-                    </small>
-                  </article>
-                )}
                 {autoExecution?.results.slice(0, 5).map((result) => {
                   const status = formatExecutionResultStatus(result.status)
                   const signal = getSignalPresentation(result.signal)
+                  const resultKey = `${result.pair}-${result.candleTime}-${result.status}-${result.signal ?? ''}`
+                  const resultTime = result.generatedAt ?? result.candleTime
+                  const priceCheck = signalQuoteChecks[resultKey]
+                  const referencePrice = parseAmountValue(result.signalPrice ?? result.fillPrice)
+                  const currentPrice = priceCheck?.quote
+                    ? result.signal?.toLowerCase() === 'short'
+                      ? Number(priceCheck.quote.ask)
+                      : result.signal?.toLowerCase() === 'long'
+                        ? Number(priceCheck.quote.bid)
+                        : (Number(priceCheck.quote.bid) + Number(priceCheck.quote.ask)) / 2
+                    : 0
+                  const isShortSignal = result.signal?.toLowerCase() === 'short'
+                  const changePercent = referencePrice > 0 && currentPrice > 0
+                    ? ((isShortSignal ? referencePrice - currentPrice : currentPrice - referencePrice) / referencePrice) * 100
+                    : null
                   return (
-                    <article className="strategy-result-card" key={`${result.pair}-${result.candleTime}-${result.status}`}>
+                    <article className="strategy-result-card" key={resultKey}>
                       <div className="strategy-result-heading">
                         <div>
                           <strong>{result.pair}</strong>
-                          <small>{result.timeframe}{result.candleTime ? ` · ${new Date(result.candleTime).toLocaleString()}` : ''}</small>
+                          <small>{result.timeframe}{resultTime ? ` · ${new Date(resultTime).toLocaleString()}` : ''}</small>
                         </div>
                         <span className={`strategy-result-status ${status.tone}`}>{status.icon} {status.label}</span>
                       </div>
@@ -1073,6 +1046,33 @@ export function DashboardPage() {
                         <span className={`strategy-signal ${signal.tone}`}>{signal.icon} {signal.label}</span>
                         {result.units !== undefined && <span>📦 {Number(result.units).toLocaleString()} units</span>}
                         {result.fillPrice && <span>💱 Fill {result.fillPrice}</span>}
+                      </div>
+                      <div className="strategy-price-check">
+                        <button
+                          type="button"
+                          className="strategy-price-check-button"
+                          disabled={priceCheck?.loading}
+                          onClick={() => { void checkExecutionPrice(result, resultKey) }}
+                        >
+                          {priceCheck?.loading ? 'Checking live price…' : priceCheck?.quote ? 'Check again' : 'Check live price'}
+                        </button>
+                        {priceCheck?.quote && (
+                          <div className="strategy-price-check-result" aria-live="polite">
+                            <span>{result.signalPrice ? 'Signal close' : 'Reference price'} <strong>{result.signalPrice ?? result.fillPrice ?? '—'}</strong></span>
+                            <span>Current price <strong>{currentPrice > 0 ? currentPrice.toFixed(priceCheck.quote.displayPrecision) : '—'}</strong></span>
+                            <strong className={changePercent === null ? 'muted-cell' : changePercent < 0 ? 'negative' : 'positive'}>
+                              {changePercent === null ? '—' : `${changePercent > 0 ? '+' : ''}${changePercent.toFixed(2)}%`}
+                            </strong>
+                            <small>{priceCheck.quote.time ? `Quote ${new Date(priceCheck.quote.time).toLocaleTimeString()}` : 'Live broker quote'}</small>
+                            <small>{isShortSignal || result.signal?.toLowerCase() === 'long'
+                              ? 'Percentage is adjusted to the signal direction.'
+                              : 'Percentage is the raw market price change.'}</small>
+                          </div>
+                        )}
+                        {priceCheck?.error && <small className="strategy-price-check-error" role="status">{priceCheck.error}</small>}
+                        {priceCheck?.quote && referencePrice <= 0 && (
+                          <small className="strategy-price-check-error">No signal or fill reference price is available to calculate a change.</small>
+                        )}
                       </div>
                       {result.reason && <p>{result.reason}</p>}
                     </article>
