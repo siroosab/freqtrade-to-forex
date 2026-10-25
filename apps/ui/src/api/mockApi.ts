@@ -451,6 +451,8 @@ export type AutoExecutionResult = {
   timeframe: string
   signal?: 'long' | 'short' | 'flat' | string
   candleTime?: string
+  generatedAt?: string
+  signalPrice?: string
   status: string
   reason?: string
   orderId?: string

@@ -167,6 +167,25 @@ export function DashboardPage() {
     refetchInterval: 5000,
     retry: false,
   })
+  const latestSignal = [...(autoExecutionQuery.data?.results ?? [])]
+    .filter((result) => (
+      ['long', 'short'].includes(result.signal?.toLowerCase() ?? '')
+      && Number.isFinite(Date.parse(result.generatedAt ?? result.candleTime ?? ''))
+    ))
+    .sort((left, right) => (
+      Date.parse(right.generatedAt ?? right.candleTime ?? '')
+      - Date.parse(left.generatedAt ?? left.candleTime ?? '')
+    ))[0]
+  const latestSignalQuoteQuery = useQuery({
+    queryKey: ['latest-signal-quote', latestSignal?.pair],
+    queryFn: () => {
+      if (!latestSignal) throw new Error('Latest signal is unavailable')
+      return getMarketQuote(latestSignal.pair)
+    },
+    enabled: Boolean(latestSignal),
+    refetchInterval: 5000,
+    retry: false,
+  })
   const portfolioQuery = useQuery({ queryKey: ['dashboard-live-portfolio'], queryFn: getPortfolioSummary, refetchInterval: 10000, retry: false })
   const setupQuery = useQuery({ queryKey: ['setup-status'], queryFn: getSetupStatus })
   const connectionState = useUiStore((state) => state.connectionState)
@@ -437,6 +456,17 @@ export function DashboardPage() {
     return parsed
   }
 
+  const latestSignalIsShort = latestSignal?.signal?.toLowerCase() === 'short'
+  const latestSignalReferencePrice = parseAmountValue(latestSignal?.signalPrice ?? latestSignal?.fillPrice)
+  const latestSignalCurrentPrice = Number(
+    latestSignalIsShort ? latestSignalQuoteQuery.data?.ask : latestSignalQuoteQuery.data?.bid,
+  )
+  const latestSignalChangePercent = latestSignalReferencePrice > 0 && latestSignalCurrentPrice > 0
+    ? ((latestSignalIsShort
+      ? latestSignalReferencePrice - latestSignalCurrentPrice
+      : latestSignalCurrentPrice - latestSignalReferencePrice) / latestSignalReferencePrice) * 100
+    : null
+
   const totalExposureValue = (portfolioSummary?.exposureByPair ?? []).reduce((sum, item) => sum + parseAmountValue(item.value), 0)
   const marginBreakdown = (portfolioSummary?.exposureByPair ?? []).map((item, index) => {
     const colors = ['#22d3ee', '#a78bfa', '#34d399', '#fbbf24', '#fb7185', '#60a5fa']
@@ -571,6 +601,148 @@ export function DashboardPage() {
             <span className="dashboard-parent-count">{positionsQuery.data?.open.length ?? '—'} open trades</span>
           </div>
           <section className="content-grid">
+            <div className="panel chart-panel portfolio-allocation-panel">
+              <div className="panel-header compact">
+                <div>
+                  <p className="eyebrow">Exposure mix</p>
+                  <h3>🍩 Portfolio allocation</h3>
+                </div>
+                <span className="pill neutral">{usedPercent === null ? 'Live account data' : `${usedPercent}% margin used`}</span>
+              </div>
+
+              {portfolioQuery.isError && <p className="inline-error">Live portfolio allocation is unavailable. No sample exposure is shown.</p>}
+              {accountQuery.isError && <p className="inline-error">Live account metrics are unavailable. No sample account values are shown.</p>}
+              {portfolioQuery.isLoading && <p className="chart-empty-state">Loading live portfolio allocation…</p>}
+              {!portfolioQuery.isError && !portfolioQuery.isLoading && (
+                <>
+                  <div className="portfolio-allocation-layout">
+                    <div className="margin-donut-shell">
+                      <div className="margin-donut" style={donutStyle} role="img" aria-label="Live margin allocation by currency pair">
+                        <div className="margin-donut-center">
+                          <span>Margin allocated</span>
+                          <strong>{totalExposure}</strong>
+                          <small>{portfolioSummary?.accountCurrency ?? ''} · Live OANDA</small>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="portfolio-exposure-list">
+                      <div className="portfolio-list-heading">
+                        <strong>Allocation by pair</strong>
+                        <span>Share of used margin</span>
+                      </div>
+                      {marginBreakdown.map((item) => (
+                        <div className="portfolio-allocation-row" key={item.pair}>
+                          <div className="portfolio-allocation-row-heading">
+                            <span className="portfolio-pair-label">
+                              <span className="margin-swatch" style={{ background: item.color }} />
+                              <strong>{item.pair}</strong>
+                            </span>
+                            <strong>{item.share}%</strong>
+                          </div>
+                          <div className="portfolio-share-track" aria-hidden="true">
+                            <span style={{ width: `${item.portion}%`, background: item.color }} />
+                          </div>
+                          <div className="portfolio-allocation-row-details">
+                            <span>{item.value} {portfolioSummary?.accountCurrency}</span>
+                            <span>{Number(item.units).toLocaleString()} units</span>
+                            <span className={parseAmountValue(item.unrealizedPL) < 0 ? 'negative' : 'positive'}>
+                              P/L {item.unrealizedPL} {portfolioSummary?.accountCurrency}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                      {marginBreakdown.length === 0 && (
+                        <p className="empty-cell">No open positions with live margin allocation.</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="account-visualization-grid" aria-label="Live account charts">
+                    <section className="account-visual-card account-value-chart" aria-label="Equity and balance comparison">
+                      <div className="account-visual-heading">
+                        <div><span>ACCOUNT VALUE</span><strong>Equity & balance</strong></div>
+                        <span className="account-currency-tag">{account?.accountCurrency ?? portfolioSummary?.accountCurrency ?? '—'}</span>
+                      </div>
+                      <div className="account-value-rows">
+                        <div className="account-value-row">
+                          <div className="account-value-label"><span className="account-chart-dot equity-dot" />Equity / NAV<strong>{account?.equity ?? '—'}</strong></div>
+                          <div className="account-value-track"><span className="equity-fill" style={{ width: `${equityBarWidth}%` }} /></div>
+                        </div>
+                        <div className="account-value-row">
+                          <div className="account-value-label"><span className="account-chart-dot balance-dot" />Balance<strong>{account?.balance ?? '—'}</strong></div>
+                          <div className="account-value-track"><span className="balance-fill" style={{ width: `${balanceBarWidth}%` }} /></div>
+                        </div>
+                      </div>
+                      <div className="account-net-pnl">
+                        <div className="account-net-pnl-heading">
+                          <span>Net P/L</span>
+                          <strong className={!account ? 'muted-cell' : netPnlValue < 0 ? 'negative' : 'positive'}>{account?.netPnl ?? '—'}</strong>
+                        </div>
+                        <div className="account-pnl-track" aria-hidden="true">
+                          <span className={netPnlValue < 0 ? 'account-pnl-fill negative' : 'account-pnl-fill positive'} style={{ width: `${netPnlBarWidth}%` }} />
+                        </div>
+                        <small>{account ? `${netPnlPercent >= 0 ? '+' : ''}${netPnlPercent.toFixed(2)}% vs balance · centered zero line` : 'Live account comparison unavailable'}</small>
+                      </div>
+                    </section>
+
+                    <section className="account-visual-card margin-capacity-chart" aria-label="Used and free margin">
+                      <div className="account-visual-heading">
+                        <div><span>MARGIN CAPACITY</span><strong>Used vs free</strong></div>
+                      </div>
+                      <div className="margin-capacity-content">
+                        <div className="margin-capacity-donut" style={marginCapacityStyle} role="img" aria-label={account ? `${marginCapacityUsedPercent.toFixed(1)} percent of margin capacity used` : 'Margin capacity unavailable'}>
+                          <div><strong>{account ? `${marginCapacityUsedPercent.toFixed(1)}%` : '—'}</strong><span>used</span></div>
+                        </div>
+                        <div className="margin-capacity-legend">
+                          <div><span><i className="account-chart-dot equity-dot" />Margin used</span><strong>{account?.marginUsed ?? '—'}</strong></div>
+                          <div><span><i className="account-chart-dot free-margin-dot" />Free margin</span><strong>{account?.marginAvailable ?? '—'}</strong></div>
+                          <small>Live OANDA account values</small>
+                        </div>
+                      </div>
+                      <div className="margin-level-chart">
+                        <div><span>Margin level</span><strong>{portfolioSummary?.marginLevel ?? '—'}</strong></div>
+                        <div className="margin-level-track"><span style={{ width: `${marginLevelBarWidth}%` }} /></div>
+                        <small>0–2,000% visual scale</small>
+                      </div>
+                    </section>
+
+                    <section className="account-visual-card account-activity-chart" aria-label="Open positions and pending orders">
+                      <div className="account-visual-heading">
+                        <div><span>TRADING ACTIVITY</span><strong>Positions & orders</strong></div>
+                        <span className="activity-total">{activityDataReady ? `${totalOrderActivity} total` : '— total'}</span>
+                      </div>
+                      <div className="activity-bars">
+                        <div className="activity-bar-row">
+                          <span className="activity-icon position-icon" aria-hidden="true">↗</span>
+                          <div className="activity-bar-copy"><span>Open positions</span><div className="activity-track"><i className="position-fill" style={{ width: `${openPositionShare}%` }} /></div></div>
+                          <strong>{positionsQuery.data ? openPositionCount : '—'}</strong>
+                        </div>
+                        <div className="activity-bar-row">
+                          <span className="activity-icon pending-icon" aria-hidden="true">◷</span>
+                          <div className="activity-bar-copy"><span>Pending orders</span><div className="activity-track"><i className="pending-fill" style={{ width: `${pendingOrderShare}%` }} /></div></div>
+                          <strong>{pendingOrdersQuery.data ? pendingOrderCount : '—'}</strong>
+                        </div>
+                      </div>
+                      <div className="floating-pnl-row">
+                        <span>Floating P/L</span>
+                        <div className="floating-pnl-value">
+                          <strong className={openFloatingPnl < 0 ? 'negative' : 'positive'}>
+                            {positionsQuery.data
+                              ? `${openFloatingPnl > 0 ? '+' : ''}${openFloatingPnl.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${positionsQuery.data.accountCurrency ?? account?.accountCurrency ?? ''}`
+                              : '—'}
+                          </strong>
+                          <div className="account-pnl-track" aria-hidden="true">
+                            <span className={openFloatingPnl < 0 ? 'account-pnl-fill negative' : 'account-pnl-fill positive'} style={{ width: `${openFloatingPnlBarWidth}%` }} />
+                          </div>
+                        </div>
+                      </div>
+                    </section>
+                  </div>
+                  <p className="portfolio-data-note">Allocation uses OANDA-reported margin per open pair. Historical daily risk and drawdown are not estimated.</p>
+                </>
+              )}
+            </div>
         <div className="main-column">
           <div className="panel">
             <div className="panel-header">
@@ -694,149 +866,6 @@ export function DashboardPage() {
         </div>
 
         <div className="side-column">
-          <div className="panel chart-panel portfolio-allocation-panel">
-            <div className="panel-header compact">
-              <div>
-                <p className="eyebrow">Exposure mix</p>
-                <h3>🍩 Portfolio allocation</h3>
-              </div>
-              <span className="pill neutral">{usedPercent === null ? 'Live account data' : `${usedPercent}% margin used`}</span>
-            </div>
-
-            {portfolioQuery.isError && <p className="inline-error">Live portfolio allocation is unavailable. No sample exposure is shown.</p>}
-            {accountQuery.isError && <p className="inline-error">Live account metrics are unavailable. No sample account values are shown.</p>}
-            {portfolioQuery.isLoading && <p className="chart-empty-state">Loading live portfolio allocation…</p>}
-            {!portfolioQuery.isError && !portfolioQuery.isLoading && (
-              <>
-                <div className="portfolio-allocation-layout">
-                  <div className="margin-donut-shell">
-                    <div className="margin-donut" style={donutStyle} role="img" aria-label="Live margin allocation by currency pair">
-                      <div className="margin-donut-center">
-                        <span>Margin allocated</span>
-                        <strong>{totalExposure}</strong>
-                        <small>{portfolioSummary?.accountCurrency ?? ''} · Live OANDA</small>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="portfolio-exposure-list">
-                    <div className="portfolio-list-heading">
-                      <strong>Allocation by pair</strong>
-                      <span>Share of used margin</span>
-                    </div>
-                    {marginBreakdown.map((item) => (
-                      <div className="portfolio-allocation-row" key={item.pair}>
-                        <div className="portfolio-allocation-row-heading">
-                          <span className="portfolio-pair-label">
-                            <span className="margin-swatch" style={{ background: item.color }} />
-                            <strong>{item.pair}</strong>
-                          </span>
-                          <strong>{item.share}%</strong>
-                        </div>
-                        <div className="portfolio-share-track" aria-hidden="true">
-                          <span style={{ width: `${item.portion}%`, background: item.color }} />
-                        </div>
-                        <div className="portfolio-allocation-row-details">
-                          <span>{item.value} {portfolioSummary?.accountCurrency}</span>
-                          <span>{Number(item.units).toLocaleString()} units</span>
-                          <span className={parseAmountValue(item.unrealizedPL) < 0 ? 'negative' : 'positive'}>
-                            P/L {item.unrealizedPL} {portfolioSummary?.accountCurrency}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                    {marginBreakdown.length === 0 && (
-                      <p className="empty-cell">No open positions with live margin allocation.</p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="account-visualization-grid" aria-label="Live account charts">
-                  <section className="account-visual-card account-value-chart" aria-label="Equity and balance comparison">
-                    <div className="account-visual-heading">
-                      <div><span>ACCOUNT VALUE</span><strong>Equity & balance</strong></div>
-                      <span className="account-currency-tag">{account?.accountCurrency ?? portfolioSummary?.accountCurrency ?? '—'}</span>
-                    </div>
-                    <div className="account-value-rows">
-                      <div className="account-value-row">
-                        <div className="account-value-label"><span className="account-chart-dot equity-dot" />Equity / NAV<strong>{account?.equity ?? '—'}</strong></div>
-                        <div className="account-value-track"><span className="equity-fill" style={{ width: `${equityBarWidth}%` }} /></div>
-                      </div>
-                      <div className="account-value-row">
-                        <div className="account-value-label"><span className="account-chart-dot balance-dot" />Balance<strong>{account?.balance ?? '—'}</strong></div>
-                        <div className="account-value-track"><span className="balance-fill" style={{ width: `${balanceBarWidth}%` }} /></div>
-                      </div>
-                    </div>
-                    <div className="account-net-pnl">
-                      <div className="account-net-pnl-heading">
-                        <span>Net P/L</span>
-                        <strong className={!account ? 'muted-cell' : netPnlValue < 0 ? 'negative' : 'positive'}>{account?.netPnl ?? '—'}</strong>
-                      </div>
-                      <div className="account-pnl-track" aria-hidden="true">
-                        <span className={netPnlValue < 0 ? 'account-pnl-fill negative' : 'account-pnl-fill positive'} style={{ width: `${netPnlBarWidth}%` }} />
-                      </div>
-                      <small>{account ? `${netPnlPercent >= 0 ? '+' : ''}${netPnlPercent.toFixed(2)}% vs balance · centered zero line` : 'Live account comparison unavailable'}</small>
-                    </div>
-                  </section>
-
-                  <section className="account-visual-card margin-capacity-chart" aria-label="Used and free margin">
-                    <div className="account-visual-heading">
-                      <div><span>MARGIN CAPACITY</span><strong>Used vs free</strong></div>
-                    </div>
-                    <div className="margin-capacity-content">
-                      <div className="margin-capacity-donut" style={marginCapacityStyle} role="img" aria-label={account ? `${marginCapacityUsedPercent.toFixed(1)} percent of margin capacity used` : 'Margin capacity unavailable'}>
-                        <div><strong>{account ? `${marginCapacityUsedPercent.toFixed(1)}%` : '—'}</strong><span>used</span></div>
-                      </div>
-                      <div className="margin-capacity-legend">
-                        <div><span><i className="account-chart-dot equity-dot" />Margin used</span><strong>{account?.marginUsed ?? '—'}</strong></div>
-                        <div><span><i className="account-chart-dot free-margin-dot" />Free margin</span><strong>{account?.marginAvailable ?? '—'}</strong></div>
-                        <small>Live OANDA account values</small>
-                      </div>
-                    </div>
-                    <div className="margin-level-chart">
-                      <div><span>Margin level</span><strong>{portfolioSummary?.marginLevel ?? '—'}</strong></div>
-                      <div className="margin-level-track"><span style={{ width: `${marginLevelBarWidth}%` }} /></div>
-                      <small>0–2,000% visual scale</small>
-                    </div>
-                  </section>
-
-                  <section className="account-visual-card account-activity-chart" aria-label="Open positions and pending orders">
-                    <div className="account-visual-heading">
-                      <div><span>TRADING ACTIVITY</span><strong>Positions & orders</strong></div>
-                      <span className="activity-total">{activityDataReady ? `${totalOrderActivity} total` : '— total'}</span>
-                    </div>
-                    <div className="activity-bars">
-                      <div className="activity-bar-row">
-                        <span className="activity-icon position-icon" aria-hidden="true">↗</span>
-                        <div className="activity-bar-copy"><span>Open positions</span><div className="activity-track"><i className="position-fill" style={{ width: `${openPositionShare}%` }} /></div></div>
-                        <strong>{positionsQuery.data ? openPositionCount : '—'}</strong>
-                      </div>
-                      <div className="activity-bar-row">
-                        <span className="activity-icon pending-icon" aria-hidden="true">◷</span>
-                        <div className="activity-bar-copy"><span>Pending orders</span><div className="activity-track"><i className="pending-fill" style={{ width: `${pendingOrderShare}%` }} /></div></div>
-                        <strong>{pendingOrdersQuery.data ? pendingOrderCount : '—'}</strong>
-                      </div>
-                    </div>
-                    <div className="floating-pnl-row">
-                      <span>Floating P/L</span>
-                      <div className="floating-pnl-value">
-                        <strong className={openFloatingPnl < 0 ? 'negative' : 'positive'}>
-                          {positionsQuery.data
-                            ? `${openFloatingPnl > 0 ? '+' : ''}${openFloatingPnl.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${positionsQuery.data.accountCurrency ?? account?.accountCurrency ?? ''}`
-                            : '—'}
-                        </strong>
-                        <div className="account-pnl-track" aria-hidden="true">
-                          <span className={openFloatingPnl < 0 ? 'account-pnl-fill negative' : 'account-pnl-fill positive'} style={{ width: `${openFloatingPnlBarWidth}%` }} />
-                        </div>
-                      </div>
-                    </div>
-                  </section>
-                </div>
-                <p className="portfolio-data-note">Allocation uses OANDA-reported margin per open pair. Historical daily risk and drawdown are not estimated.</p>
-              </>
-            )}
-          </div>
-
           <div className="panel strategy-engine-panel">
             <div className="panel-header compact">
               <div>
@@ -988,6 +1017,46 @@ export function DashboardPage() {
               </div>
               <div className="strategy-results-list">
                 {autoExecutionQuery.isLoading && <p className="strategy-empty-state">Connecting to the strategy worker…</p>}
+                {latestSignal && (
+                  <article className="latest-signal-card">
+                    <div className="latest-signal-heading">
+                      <div>
+                        <span>Most recent strategy signal</span>
+                        <strong>{latestSignal.pair} · {latestSignal.timeframe}</strong>
+                        <small>{new Date(latestSignal.generatedAt ?? latestSignal.candleTime ?? '').toLocaleString()}</small>
+                      </div>
+                      <span className={`strategy-signal ${getSignalPresentation(latestSignal.signal).tone}`}>
+                        {getSignalPresentation(latestSignal.signal).icon} {getSignalPresentation(latestSignal.signal).label}
+                      </span>
+                    </div>
+                    <div className="latest-signal-prices">
+                      <span>
+                        {latestSignal.signalPrice ? 'Signal close' : 'Reference price'}
+                        <strong>{latestSignal.signalPrice ?? latestSignal.fillPrice ?? '—'}</strong>
+                      </span>
+                      <span>
+                        Current {latestSignalIsShort ? 'ask' : 'bid'}
+                        <strong>{latestSignalQuoteQuery.data
+                          ? latestSignalIsShort ? latestSignalQuoteQuery.data.ask : latestSignalQuoteQuery.data.bid
+                          : '—'}</strong>
+                      </span>
+                      <strong className={latestSignalChangePercent === null
+                        ? 'muted-cell'
+                        : latestSignalChangePercent < 0 ? 'negative' : 'positive'}>
+                        {latestSignalChangePercent === null
+                          ? '—'
+                          : `${latestSignalChangePercent > 0 ? '+' : ''}${latestSignalChangePercent.toFixed(2)}%`}
+                      </strong>
+                    </div>
+                    <small className="latest-signal-caption">
+                      {latestSignalQuoteQuery.isError
+                        ? 'Live broker quote unavailable; price movement cannot be calculated.'
+                        : latestSignalChangePercent === null
+                          ? 'Price movement is unavailable until a signal reference and live quote are available.'
+                          : `Direction-adjusted movement since ${latestSignal.signalPrice ? 'signal close' : 'fill'}${latestSignalQuoteQuery.data?.time ? ` · quote ${new Date(latestSignalQuoteQuery.data.time).toLocaleTimeString()}` : ''}`}
+                    </small>
+                  </article>
+                )}
                 {autoExecution?.results.slice(0, 5).map((result) => {
                   const status = formatExecutionResultStatus(result.status)
                   const signal = getSignalPresentation(result.signal)

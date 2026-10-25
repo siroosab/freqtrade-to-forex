@@ -511,6 +511,7 @@
 
 .dashboard-parent .main-column > .panel,
 .dashboard-parent .side-column > .panel,
+.dashboard-parent .content-grid > .portfolio-allocation-panel,
 .dashboard-parent .lower-grid > .panel {
   position: relative;
   overflow: hidden;
@@ -520,6 +521,7 @@
 
 .dashboard-parent .main-column > .panel::before,
 .dashboard-parent .side-column > .panel::before,
+.dashboard-parent .content-grid > .portfolio-allocation-panel::before,
 .dashboard-parent .lower-grid > .panel::before {
   position: absolute;
   inset: 0 18px auto;
@@ -543,6 +545,7 @@
 .dashboard-parent .side-column > .panel:nth-child(2) { --dashboard-accent: #f472b6; }
 .dashboard-parent .side-column > .panel:nth-child(3) { --dashboard-accent: #fbbf24; }
 .dashboard-parent .side-column > .panel:nth-child(4) { --dashboard-accent: #a78bfa; }
+.dashboard-parent .content-grid > .portfolio-allocation-panel { --dashboard-accent: #2dd4bf; }
 .dashboard-parent--account .lower-grid {
   display: flex;
   margin-top: 16px;
@@ -2817,6 +2820,70 @@
   margin-top: 0;
 }
 
+.latest-signal-card {
+  flex: 0 0 auto;
+  padding: 12px;
+  border: 1px solid rgba(45, 212, 191, 0.24);
+  border-radius: 13px;
+  background: linear-gradient(135deg, rgba(13, 148, 136, 0.13), rgba(2, 6, 23, 0.38));
+}
+
+.latest-signal-heading,
+.latest-signal-prices {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.latest-signal-heading > div,
+.latest-signal-prices > span {
+  display: grid;
+  gap: 4px;
+}
+
+.latest-signal-heading > div > span {
+  color: #99f6e4;
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.latest-signal-heading strong {
+  color: #f8fafc;
+  font-size: 0.82rem;
+}
+
+.latest-signal-heading small,
+.latest-signal-prices > span {
+  color: #94a3b8;
+  font-size: 0.67rem;
+}
+
+.latest-signal-prices {
+  margin-top: 11px;
+  padding-top: 9px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.latest-signal-prices > span strong {
+  color: #e2e8f0;
+  font-size: 0.76rem;
+}
+
+.latest-signal-prices > strong {
+  font-size: 0.95rem;
+}
+
+.latest-signal-caption {
+  display: block;
+  margin-top: 7px;
+  color: #94a3b8;
+  font-size: 0.65rem;
+  line-height: 1.45;
+}
+
 .strategy-result-heading,
 .strategy-result-details {
   display: flex;
@@ -2923,6 +2990,15 @@
 
   .strategy-live-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .latest-signal-heading,
+  .latest-signal-prices {
+    align-items: flex-start;
+  }
+
+  .latest-signal-heading {
+    flex-direction: column;
   }
 
   .strategy-pair-status-list {

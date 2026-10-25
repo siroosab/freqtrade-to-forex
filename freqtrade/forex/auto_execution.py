@@ -250,6 +250,8 @@ class OandaAutoStrategyExecutor:
                     "status": "blocked",
                     "reason": str(exc),
                 }
+            if result.get("signal") in {"long", "short"}:
+                result["generatedAt"] = datetime.now(UTC).isoformat()
             results.append(result)
         return results
 
@@ -394,6 +396,7 @@ class OandaAutoStrategyExecutor:
                 instrument=instrument,
             )
         if close_result:
+            close_result["signalPrice"] = str(last_candle["close"])
             return close_result
 
         trailing_result = await self._activate_profit_trailing_stop(
@@ -407,6 +410,7 @@ class OandaAutoStrategyExecutor:
             candles,
         )
         if trailing_result is not None:
+            trailing_result["signalPrice"] = str(last_candle["close"])
             return trailing_result
         if self.last_processed.get(instrument) == candle_time:
             return {
@@ -414,6 +418,7 @@ class OandaAutoStrategyExecutor:
                 "timeframe": timeframe,
                 "signal": signal.value,
                 "candleTime": candle_time,
+                "signalPrice": str(last_candle["close"]),
                 "status": "already_processed",
             }
 
@@ -424,6 +429,7 @@ class OandaAutoStrategyExecutor:
                 "timeframe": timeframe,
                 "signal": signal.value,
                 "candleTime": candle_time,
+                "signalPrice": str(last_candle["close"]),
                 "status": "no_entry",
             }
         if any(trade.get("instrument") == instrument for trade in open_trades):
@@ -433,6 +439,7 @@ class OandaAutoStrategyExecutor:
                 "timeframe": timeframe,
                 "signal": signal.value,
                 "candleTime": candle_time,
+                "signalPrice": str(last_candle["close"]),
                 "status": "blocked",
                 "reason": "An existing non-automated OANDA trade is open for this instrument",
             }
@@ -454,6 +461,7 @@ class OandaAutoStrategyExecutor:
             account,
             price,
             parameters,
+            signal_price=str(last_candle["close"]),
             trailing_stop_loss=trailing_stop_loss,
         )
 
@@ -470,6 +478,7 @@ class OandaAutoStrategyExecutor:
         price: OandaPrice,
         parameters: dict[str, Any],
         *,
+        signal_price: str,
         trailing_stop_loss: bool,
     ) -> dict[str, object]:
         approved_stop_loss = parameters.get("stopLoss")
@@ -488,6 +497,7 @@ class OandaAutoStrategyExecutor:
                 "timeframe": timeframe,
                 "signal": signal.value,
                 "candleTime": candle_time,
+                "signalPrice": signal_price,
                 "status": "blocked",
                 "reason": str(exc),
             }
@@ -497,6 +507,7 @@ class OandaAutoStrategyExecutor:
                 "timeframe": timeframe,
                 "signal": signal.value,
                 "candleTime": candle_time,
+                "signalPrice": signal_price,
                 "status": "blocked",
                 "reason": "New strategy entries are paused for the final three hours before market close.",
             }
@@ -523,6 +534,7 @@ class OandaAutoStrategyExecutor:
                 "timeframe": timeframe,
                 "signal": signal.value,
                 "candleTime": candle_time,
+                "signalPrice": signal_price,
                 "status": "blocked",
                 "reason": str(exc),
             }
@@ -532,6 +544,7 @@ class OandaAutoStrategyExecutor:
                 "timeframe": timeframe,
                 "signal": signal.value,
                 "candleTime": candle_time,
+                "signalPrice": signal_price,
                 "status": "not_filled",
                 "orderId": result.order_id,
                 "transactionId": result.transaction_id,
@@ -542,6 +555,7 @@ class OandaAutoStrategyExecutor:
             "timeframe": timeframe,
             "signal": signal.value,
             "candleTime": candle_time,
+            "signalPrice": signal_price,
             "status": "filled",
             "orderId": result.order_id,
             "transactionId": result.transaction_id,

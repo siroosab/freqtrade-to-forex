@@ -552,6 +552,8 @@ async def test_approved_long_and_short_signals_submit_signed_protected_oanda_ord
 
     assert results[0]["signal"] == direction
     assert results[0]["status"] == "filled"
+    assert results[0]["signalPrice"] == str(_candles(direction)[-1].close)
+    assert datetime.fromisoformat(str(results[0]["generatedAt"])).tzinfo is not None
     assert client.orders[0][0] == ("EUR_USD", expected_units)
     assert client.orders[0][1]["stop_loss_price"] == ("1.0992" if direction == "long" else "1.1010")
     assert client.orders[0][1]["take_profit_price"] == (
