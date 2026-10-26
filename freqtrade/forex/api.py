@@ -96,6 +96,35 @@ def _is_trailing_recovery_improving(
     return current_pnl > initial_pnl and current_pnl > minute_ago_pnl
 
 
+def _trailing_recovery_next_distance(
+    side: str,
+    entry_price: Decimal,
+    current_price: Decimal,
+    current_pnl: Decimal,
+    current_distance: Decimal,
+    minimum_distance: Decimal,
+    pip_size: Decimal,
+) -> Decimal:
+    price_distance = abs(entry_price - current_price)
+    next_distance = max(
+        minimum_distance,
+        min(current_distance, max(pip_size, price_distance)),
+    )
+
+    favorable_move = (
+        current_price - entry_price
+        if side == "BUY"
+        else entry_price - current_price
+    )
+    profit_lock_distance = max(minimum_distance, pip_size)
+    if current_pnl > 0:
+        if favorable_move < profit_lock_distance + pip_size:
+            return current_distance
+        next_distance = min(next_distance, profit_lock_distance)
+
+    return next_distance
+
+
 def _trailing_recovery_price_result(
     side: str,
     selection_price: Decimal,
@@ -3744,7 +3773,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         continue
 
                     entry_price = Decimal(str(trade.get("price", "0")))
-                    loss_distance = abs(entry_price - current_price)
                     if started_at is None:
                         current_distance = max(
                             minimum_distance,
@@ -3788,9 +3816,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     samples.append((active_seconds, current_pnl))
 
                     assert current_distance is not None
-                    next_distance = max(
+                    next_distance = _trailing_recovery_next_distance(
+                        "BUY" if units > 0 else "SELL",
+                        entry_price,
+                        current_price,
+                        current_pnl,
+                        current_distance,
                         minimum_distance,
-                        min(current_distance, max(pip_size, loss_distance)),
+                        pip_size,
                     )
                     if next_distance < current_distance:
                         await client.modify_trade_orders(

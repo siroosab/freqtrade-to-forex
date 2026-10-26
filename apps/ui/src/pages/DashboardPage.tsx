@@ -1393,7 +1393,7 @@ export function DashboardPage() {
             <h3>Close {closeTarget.symbol} {closeTarget.side}?</h3>
             {Number(closeTarget.pnl) < 0 && (
               <>
-                <p>This position is currently losing ({closeTarget.pnl}). Start a 15-minute broker trailing-stop attempt instead of closing immediately. The initial gap uses the live spread (at least one pip and the broker minimum) and tightens as price recovers toward entry. If P/L is not better than the start and rising over the final minute at minute 10, it will be closed. Otherwise, gap updates continue for 5 more minutes and the broker trailing stop remains active. A better fill is not guaranteed.</p>
+                <p>This position is currently losing ({closeTarget.pnl}). Start a 15-minute broker trailing-stop attempt instead of closing immediately. The initial gap uses the live spread (at least one pip and the broker minimum) and tightens as price recovers. Once P/L is positive and price has moved far enough, the gap tightens to a one-pip/broker-minimum distance to help lock in a small profit. If P/L is not better than the start and rising over the final minute at minute 10, it will be closed. Otherwise, gap updates continue for 5 more minutes and the broker trailing stop remains active. Slippage may still result in a different fill.</p>
                 <label className="trailing-recovery-option">
                   <input type="checkbox" checked={closeFollowEnabled} onChange={(event) => setCloseFollowEnabled(event.target.checked)} />
                   <span>🛡️ Try 15-minute trailing recovery <small>(enabled by default)</small></span>

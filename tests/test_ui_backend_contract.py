@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from freqtrade.forex.api import (
     _is_trailing_recovery_improving,
+    _trailing_recovery_next_distance,
     _trailing_recovery_price_result,
     app,
     create_app,
@@ -40,6 +41,57 @@ def test_trailing_recovery_requires_improvement_from_start_and_recent_rise(
         Decimal(current_pnl),
         Decimal(minute_ago_pnl),
     ) is expected
+
+
+@pytest.mark.parametrize(
+    ("side", "current_price"),
+    [
+        ("BUY", "1.1010"),
+        ("SELL", "1.0990"),
+    ],
+)
+def test_trailing_recovery_locks_minimum_gap_after_trade_becomes_profitable(
+    side, current_price
+):
+    next_distance = _trailing_recovery_next_distance(
+        side,
+        Decimal("1.1000"),
+        Decimal(current_price),
+        Decimal("1.00"),
+        Decimal("0.0006"),
+        Decimal("0.0002"),
+        Decimal("0.0001"),
+    )
+
+    assert next_distance == Decimal("0.0002")
+
+
+def test_trailing_recovery_preserves_gap_until_minimum_profit_buffer_is_available():
+    next_distance = _trailing_recovery_next_distance(
+        "BUY",
+        Decimal("1.1000"),
+        Decimal("1.10025"),
+        Decimal("0.25"),
+        Decimal("0.0006"),
+        Decimal("0.0002"),
+        Decimal("0.0001"),
+    )
+
+    assert next_distance == Decimal("0.0006")
+
+
+def test_trailing_recovery_keeps_current_gap_until_pnl_is_positive():
+    next_distance = _trailing_recovery_next_distance(
+        "BUY",
+        Decimal("1.1000"),
+        Decimal("1.1010"),
+        Decimal("-0.10"),
+        Decimal("0.0006"),
+        Decimal("0.0002"),
+        Decimal("0.0001"),
+    )
+
+    assert next_distance == Decimal("0.0006")
 
 
 @pytest.mark.parametrize(
