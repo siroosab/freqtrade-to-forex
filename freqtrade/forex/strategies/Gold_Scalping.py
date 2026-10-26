@@ -16,7 +16,7 @@ class GoldScalpingStrategy(IStrategy):
     INTERFACE_VERSION = 3
     can_short = True
     timeframe = "15m"
-    startup_candle_count = 400
+    startup_candle_count = 900
     process_only_new_candles = True
     use_exit_signal = True
     use_custom_stoploss = True

@@ -13,7 +13,7 @@ class ForexMasterStrategy(IStrategy):
     INTERFACE_VERSION = 3
     can_short = True
     timeframe = "15m"
-    startup_candle_count = 150
+    startup_candle_count = 900
     precompute_backtest_indicators = True
     minimal_roi = {
         "0": 0.0005,

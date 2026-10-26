@@ -42,7 +42,7 @@ class CrudeOilScalpStrategy(IStrategy):
     INTERFACE_VERSION = 3
     can_short = True
     timeframe = "3m"
-    startup_candle_count = 202
+    startup_candle_count = 900
     process_only_new_candles = True
     use_exit_signal = True
     minimal_roi: dict[str, float] = {}
