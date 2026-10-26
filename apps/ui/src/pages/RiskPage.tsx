@@ -257,10 +257,32 @@ export function RiskPage() {
   const pairVolumeDonutStyle = {
     background: `conic-gradient(#fb7185 0 ${pairUsedPercent}%, #60a5fa ${pairUsedPercent}% 100%)`,
   }
-  const liveUnitsLimit = Math.max(
-    Number.isFinite(availableLongUnits) ? availableLongUnits : 0,
-    Number.isFinite(availableShortUnits) ? availableShortUnits : 0,
-  )
+  const liveAccountUnitsLimit = Number.isFinite(availableLongUnits) && availableLongUnits >= 0
+    && Number.isFinite(availableShortUnits) && availableShortUnits >= 0
+    ? Math.max(availableLongUnits, availableShortUnits)
+    : 0
+  const maximumOrderUnits = Number(quote?.maximumOrderUnits)
+  const maximumPositionSize = Number(quote?.maximumPositionSize)
+  const positionDataAvailable = !positionsQuery.isLoading
+    && !positionsQuery.isError
+    && Boolean(positionsQuery.data)
+  const allowedPositionDirections = form?.side === 'LONG'
+    ? [1]
+    : form?.side === 'SHORT'
+      ? [-1]
+      : [1, -1]
+  const remainingPositionUnits = maximumPositionSize > 0 && positionDataAvailable
+    ? Math.max(0, Math.min(...allowedPositionDirections.map(
+      (direction) => maximumPositionSize - (direction > 0 ? pairLongUnits : pairShortUnits),
+    )))
+    : maximumPositionSize > 0 ? 0 : Number.POSITIVE_INFINITY
+  const liveUnitsLimit = Math.max(0, Math.min(
+    liveAccountUnitsLimit,
+    Number.isFinite(maximumOrderUnits) && maximumOrderUnits > 0
+      ? maximumOrderUnits
+      : Number.POSITIVE_INFINITY,
+    remainingPositionUnits,
+  ))
   const liveMarginLimitGbp = Number(quote?.marginAvailableGbp)
   const marginAvailableValue = quote?.marginAvailable !== undefined && quote.marginAvailable !== null
     ? Number(quote.marginAvailable)
@@ -483,7 +505,7 @@ export function RiskPage() {
                     {(form.maxExposureMode === 'absolute' || form.maxExposureMode === 'percent') && <option value={form.maxExposureMode}>Legacy notional cap</option>}
                   </select>
                 </div>
-                <small className="risk-field-help">🔒 This is a hard ceiling applied after risk sizing; OANDA available units and market depth can reduce it further.</small>
+                <small className="risk-field-help">🔒 Units is the per-order ceiling. OANDA also enforces the live maximum order size and remaining maximum position size; a reported maximumPositionSize of 0 is treated as no additional cap.</small>
               </label>
               <div className="field-block risk-exposure-slider">
                 <div className="risk-slider-heading"><span>Live OANDA limit selector</span><strong>{exposureSliderMaximum > 0 ? `${Math.min(Number(form.maxExposure), exposureSliderMaximum).toLocaleString(undefined, { maximumFractionDigits: 2 })} / ${exposureSliderMaximum.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${form.maxExposureMode === 'units' ? 'units' : form.maxExposureMode === 'margin_gbp' ? 'GBP' : '%'}` : 'Live limit unavailable'}</strong></div>
@@ -497,7 +519,7 @@ export function RiskPage() {
                   disabled={exposureSliderMaximum <= 0}
                   onChange={(event) => update('maxExposure', event.target.value)}
                 />
-                <div className="risk-slider-labels"><small>0</small><small>{form.maxExposureMode === 'units' ? `${liveUnitsLimit.toLocaleString()} units available` : form.maxExposureMode === 'margin_gbp' ? `£${Number.isFinite(liveMarginLimitGbp) ? liveMarginLimitGbp.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—'} available` : form.maxExposureMode === 'margin_percent' ? '100% available margin' : 'Select one of the live modes to use the slider'}</small></div>
+                <div className="risk-slider-labels"><small>0</small><small>{form.maxExposureMode === 'units' ? `${liveUnitsLimit.toLocaleString()} units available · order max ${Number.isFinite(maximumOrderUnits) && maximumOrderUnits > 0 ? maximumOrderUnits.toLocaleString() : 'not reported'} · position max ${Number.isFinite(maximumPositionSize) && maximumPositionSize > 0 ? maximumPositionSize.toLocaleString() : 'not limiting'}` : form.maxExposureMode === 'margin_gbp' ? `£${Number.isFinite(liveMarginLimitGbp) ? liveMarginLimitGbp.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—'} available` : form.maxExposureMode === 'margin_percent' ? '100% available margin' : 'Select one of the live modes to use the slider'}</small></div>
               </div>
               <fieldset className="risk-side-field">
                 <legend>Allowed side</legend>

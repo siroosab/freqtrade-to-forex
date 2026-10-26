@@ -1,5 +1,6 @@
 import json
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -26,7 +27,7 @@ from freqtrade.forex.models import (
     OandaPricing,
 )
 from freqtrade.forex.oanda import OandaAPIError, OandaClient
-from freqtrade.forex.state import OandaAccountState
+from freqtrade.forex.state import OandaAccountState, OandaPosition
 from freqtrade.forex.strategy_loop import Signal
 
 
@@ -54,6 +55,8 @@ class FakeOandaClient:
         self.candles = candles
         self.orders: list[tuple[tuple, dict]] = []
         self.open_trades: list[dict] = []
+        self.open_positions: list[OandaPosition] = []
+        self.open_positions_requests = 0
         self.pending_orders: list[dict] = []
         self.cancelled_order_ids: list[str] = []
         self.cancel_order_error: str | None = None
@@ -74,6 +77,10 @@ class FakeOandaClient:
 
     async def get_open_trades(self) -> list[dict]:
         return self.open_trades
+
+    async def get_open_positions(self) -> list[OandaPosition]:
+        self.open_positions_requests += 1
+        return self.open_positions
 
     async def get_pending_orders(self) -> list[dict]:
         return self.pending_orders
@@ -134,6 +141,24 @@ class FakeOandaClient:
             fill_price=Decimal("1.1001"),
             units=Decimal(str(args[1])),
         )
+
+
+def test_oanda_instrument_parses_order_and_position_limits() -> None:
+    instrument = OandaInstrument.from_payload(
+        {
+            "name": "EUR_USD",
+            "displayName": "EUR/USD",
+            "pipLocation": -4,
+            "displayPrecision": 5,
+            "tradeUnitsPrecision": 0,
+            "minimumTradeSize": "1",
+            "maximumOrderUnits": "250000",
+            "maximumPositionSize": "0",
+        }
+    )
+
+    assert instrument.maximum_order_units == Decimal(250000)
+    assert instrument.maximum_position_size == Decimal(0)
 
 
 def _strategy_directory(tmp_path, monkeypatch) -> None:
@@ -927,6 +952,54 @@ async def test_automatic_order_respects_panel_units_exposure_cap(
 
     assert results[0]["status"] == "filled"
     assert client.orders[0][0] == ("EUR_USD", -1200)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("maximum_order_units", "maximum_position_size", "position_units", "expected_units"),
+    [
+        (Decimal(500), Decimal(0), Decimal(0), -500),
+        (Decimal(5000), Decimal(1000), Decimal(-750), -250),
+    ],
+)
+async def test_automatic_order_respects_oanda_instrument_unit_limits(
+    tmp_path,
+    monkeypatch,
+    maximum_order_units,
+    maximum_position_size,
+    position_units,
+    expected_units,
+) -> None:
+    _strategy_directory(tmp_path, monkeypatch)
+    client = FakeOandaClient(_candles("short"))
+    client.open_positions = [
+        OandaPosition(
+            instrument="EUR_USD",
+            net_units=position_units,
+            long_units=max(position_units, Decimal(0)),
+            short_units=min(position_units, Decimal(0)),
+            average_price=None,
+            unrealized_pl=Decimal(0),
+        )
+    ]
+    original_get_instruments = client.get_instruments
+
+    async def instruments_with_unit_limits(instruments):
+        metadata = await original_get_instruments(instruments)
+        return [replace(
+            metadata[0],
+            maximum_order_units=maximum_order_units,
+            maximum_position_size=maximum_position_size,
+        )]
+
+    client.get_instruments = instruments_with_unit_limits
+    executor = _executor(client)
+
+    results = await executor.run_cycle()
+
+    assert results[0]["status"] == "filled"
+    assert client.orders[0][0] == ("EUR_USD", expected_units)
+    assert client.open_positions_requests == (1 if maximum_position_size > 0 else 0)
 
 
 @pytest.mark.asyncio

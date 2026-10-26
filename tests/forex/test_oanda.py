@@ -4225,6 +4225,8 @@ async def test_oanda_client_reads_instruments_prices_and_candles() -> None:
                             "tradeUnitsPrecision": 0,
                             "minimumTradeSize": "1",
                             "marginRate": "0.02",
+                            "maximumOrderUnits": "500000",
+                            "maximumPositionSize": "1000000",
                         }
                     ]
                 },
@@ -4285,6 +4287,8 @@ async def test_oanda_client_reads_instruments_prices_and_candles() -> None:
 
     assert instruments[0].pip_size == Decimal("0.0001")
     assert instruments[0].margin_rate == Decimal("0.02")
+    assert instruments[0].maximum_order_units == Decimal(500000)
+    assert instruments[0].maximum_position_size == Decimal(1000000)
     assert prices[0].spread == Decimal("0.00012")
     assert prices[0].bids[0] == (Decimal("1.10000"), Decimal("100000"))
     assert prices[0].asks[1] == (Decimal("1.10020"), Decimal("180000"))

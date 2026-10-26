@@ -41,6 +41,8 @@ class OandaInstrument:
     minimum_trailing_stop_distance: Decimal | None = None
     maximum_trailing_stop_distance: Decimal | None = None
     instrument_type: str | None = None
+    maximum_order_units: Decimal | None = None
+    maximum_position_size: Decimal | None = None
 
     def __post_init__(self) -> None:
         if self.name:
@@ -87,6 +89,16 @@ class OandaInstrument:
             maximum_trailing_stop_distance=(
                 Decimal(payload["maximumTrailingStopDistance"])
                 if payload.get("maximumTrailingStopDistance") is not None
+                else None
+            ),
+            maximum_order_units=(
+                Decimal(payload["maximumOrderUnits"])
+                if payload.get("maximumOrderUnits") is not None
+                else None
+            ),
+            maximum_position_size=(
+                Decimal(payload["maximumPositionSize"])
+                if payload.get("maximumPositionSize") is not None
                 else None
             ),
         )

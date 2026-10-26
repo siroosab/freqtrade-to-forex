@@ -2360,6 +2360,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "displayPrecision": broker_instrument.display_precision,
                 "tradeUnitsPrecision": broker_instrument.trade_units_precision,
                 "minimumTradeSize": str(broker_instrument.minimum_trade_size),
+                "maximumOrderUnits": (
+                    str(broker_instrument.maximum_order_units)
+                    if broker_instrument.maximum_order_units is not None
+                    else None
+                ),
+                "maximumPositionSize": (
+                    str(broker_instrument.maximum_position_size)
+                    if broker_instrument.maximum_position_size is not None
+                    else None
+                ),
                 "baseCurrency": broker_instrument.base_currency,
                 "quoteCurrency": quote_currency,
                 "pipSize": str(broker_instrument.pip_size),

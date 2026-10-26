@@ -86,6 +86,11 @@ Automatic order sizing uses OANDA's account pricing endpoint with
 it does not infer conversions from inverse instrument names. If OANDA does not
 provide a valid factor for a required currency, the order remains blocked
 rather than being sized with an estimated rate.
+The Risk page's **Units** exposure mode is a per-order ceiling. Live OANDA
+instrument metadata further caps each automatic order at `maximumOrderUnits`
+and limits the order by the remaining `maximumPositionSize` for its direction,
+using the current open position. A reported `maximumPositionSize` of `0` is
+treated as no additional position-size cap, not as a zero-unit allowance.
 Live additionally requires an admin session and a second browser confirmation
 before the request is sent. If these checks fail, the account config remains
 saved but automatic execution remains stopped; Setup displays the reason.

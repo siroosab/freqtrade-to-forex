@@ -560,6 +560,8 @@ def test_market_quote_endpoint_reads_current_broker_price(monkeypatch):
         minimum_trade_size = Decimal("1")
         pip_size = Decimal("0.0001")
         margin_rate = Decimal("0.02")
+        maximum_order_units = Decimal(500000)
+        maximum_position_size = Decimal(1000000)
         base_currency = "EUR"
         quote_currency = "USD"
 
@@ -635,6 +637,8 @@ def test_market_quote_endpoint_reads_current_broker_price(monkeypatch):
         "displayPrecision": 5,
         "tradeUnitsPrecision": 0,
         "minimumTradeSize": "1",
+        "maximumOrderUnits": "500000",
+        "maximumPositionSize": "1000000",
         "baseCurrency": "EUR",
         "quoteCurrency": "USD",
         "pipSize": "0.0001",

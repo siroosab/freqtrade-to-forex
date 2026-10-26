@@ -716,6 +716,34 @@ class OandaAutoStrategyExecutor:
         if not instrument_metadata:
             raise AutoExecutionError(f"OANDA instrument metadata is unavailable for {pair}")
         metadata = instrument_metadata[0]
+        maximum_order_units = metadata.maximum_order_units
+        if maximum_order_units is not None and maximum_order_units <= 0:
+            maximum_order_units = None
+        maximum_position_size = metadata.maximum_position_size
+        if maximum_position_size is not None and maximum_position_size <= 0:
+            maximum_position_size = None
+        position_side_units = Decimal(0)
+        if maximum_position_size is not None:
+            positions = await self.client.get_open_positions()
+            position = next(
+                (
+                    item
+                    for item in positions
+                    if item.instrument.upper() == price.instrument.upper()
+                ),
+                None,
+            )
+            if position is not None:
+                position_side_units = (
+                    position.long_units
+                    if side == "long"
+                    else abs(position.short_units)
+                )
+        remaining_position_units = (
+            maximum_position_size - position_side_units
+            if maximum_position_size is not None
+            else None
+        )
         entry_price = price.price_for_side(side)
         depth_units = _depth_available_units(price, side, metadata.trade_units_precision)
         stop_price = _protection_price(
@@ -755,7 +783,7 @@ class OandaAutoStrategyExecutor:
                 account.currency,
             )
             gbp_to_account_rate = gbp_conversion.position_value
-        units = min(
+        unit_limits = [
             risk_units,
             depth_units,
             _max_exposure_units(
@@ -769,11 +797,17 @@ class OandaAutoStrategyExecutor:
                 margin_rate=metadata.margin_rate,
                 gbp_to_account_rate=gbp_to_account_rate,
             ),
-        )
+        ]
+        if maximum_order_units is not None:
+            unit_limits.append(maximum_order_units)
+        if remaining_position_units is not None:
+            unit_limits.append(remaining_position_units)
+        units = min(unit_limits)
         units = int(units)
         if units < int(metadata.minimum_trade_size):
             raise AutoExecutionError(
-                f"{pair} risk size or available market depth is below OANDA's minimum trade size"
+                f"{pair} risk size, available market depth, or OANDA instrument limits "
+                "are below the minimum trade size"
             )
         depth_levels = price.asks if side == "long" else price.bids
         if depth_levels:
@@ -802,7 +836,7 @@ class OandaAutoStrategyExecutor:
                 instrument=metadata,
                 quote_to_account_rate=conversion.account_loss,
             )
-            units = min(
+            unit_limits = [
                 units,
                 risk_units,
                 depth_units,
@@ -817,11 +851,17 @@ class OandaAutoStrategyExecutor:
                     margin_rate=metadata.margin_rate,
                     gbp_to_account_rate=gbp_to_account_rate,
                 ),
-            )
+            ]
+            if maximum_order_units is not None:
+                unit_limits.append(maximum_order_units)
+            if remaining_position_units is not None:
+                unit_limits.append(remaining_position_units)
+            units = min(unit_limits)
             units = int(units)
         if units < int(metadata.minimum_trade_size):
             raise AutoExecutionError(
-                f"{pair} risk size or available market depth is below OANDA's minimum trade size"
+                f"{pair} risk size, available market depth, or OANDA instrument limits "
+                "are below the minimum trade size"
             )
         trailing_distance: Decimal | None = None
         if trailing_stop_loss is not None:
