@@ -96,6 +96,7 @@ STRATEGY_EXECUTION_PENDING_CHECK_INTERVAL = 15
 TRAILING_RECOVERY_DECISION_SECONDS = 600
 TRAILING_RECOVERY_MAX_SECONDS = 900
 TRAILING_RECOVERY_SAMPLE_INTERVAL_SECONDS = 3
+AVERAGE_ORDER_CLEANUP_INTERVAL_SECONDS = 5
 
 
 def _is_trailing_recovery_improving(
@@ -8285,10 +8286,27 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     )
 
         async def average_order_cleanup_loop() -> None:
+            configuration_warning_logged = False
             while True:
-                await asyncio.sleep(5)
+                await asyncio.sleep(AVERAGE_ORDER_CLEANUP_INTERVAL_SECONDS)
                 try:
-                    settings = OandaSettings.from_environment()
+                    try:
+                        settings = OandaSettings.from_environment()
+                    except ValueError as exc:
+                        if str(exc) not in {
+                            "OANDA token is required",
+                            "OANDA account ID is required",
+                        }:
+                            raise
+                        if not configuration_warning_logged:
+                            logger.warning(
+                                "Average-entry order cleanup is paused: %s. Configure OANDA "
+                                "credentials at /setup or set OANDA_TOKEN and OANDA_ACCOUNT_ID.",
+                                exc,
+                            )
+                            configuration_warning_logged = True
+                        continue
+                    configuration_warning_logged = False
                     async with OandaClient(
                         settings.token, settings.account_id, environment=settings.environment
                     ) as client:

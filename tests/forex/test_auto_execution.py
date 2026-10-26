@@ -1,4 +1,5 @@
 import json
+import logging
 import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -8,6 +9,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+import freqtrade.forex.api as forex_api
 from freqtrade.forex.api import create_app
 from freqtrade.forex.auto_execution import (
     AutoExecutionError,
@@ -48,6 +50,38 @@ def _auth_headers(client, role: str = "operator") -> dict[str, str]:
         "X-User-Role": session["user"]["role"],
         "X-CSRF-Token": session["csrfToken"],
     }
+
+
+def test_average_order_cleanup_guides_when_oanda_is_not_configured(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    def missing_settings(cls) -> OandaSettings:
+        raise ValueError("OANDA token is required")
+
+    monkeypatch.setattr(OandaSettings, "from_environment", classmethod(missing_settings))
+    monkeypatch.setattr(forex_api, "AVERAGE_ORDER_CLEANUP_INTERVAL_SECONDS", 0.01)
+
+    with caplog.at_level(logging.WARNING, logger=forex_api.__name__):
+        with TestClient(create_app(tmp_path / "api.sqlite")):
+            deadline = time.monotonic() + 1
+            while not any(
+                "Average-entry order cleanup is paused" in record.message
+                for record in caplog.records
+            ):
+                if time.monotonic() >= deadline:
+                    pytest.fail("Cleanup guidance warning was not logged")
+                time.sleep(0.01)
+            time.sleep(0.04)
+
+    records = [
+        record
+        for record in caplog.records
+        if "Average-entry order cleanup is paused" in record.message
+    ]
+    assert len(records) == 1
+    assert "/setup" in records[0].message
+    assert "OANDA_TOKEN" in records[0].message
+    assert records[0].exc_info is None
 
 
 class FakeOandaClient:

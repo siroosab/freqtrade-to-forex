@@ -20,17 +20,19 @@
 ### 1. نصب پیش‌نیازها
 
 اسکریپت نصب به `sudo`، `git`، ابزارهای کامپایل و یکی از نسخه‌های Python
-3.11 تا 3.14 نیاز دارد. اگر Python روی سرور نصب نیست، ابتدا آن را نصب کنید.
+3.11 تا 3.14 نیاز دارد. اگر Python روی سرور نصب نیست، نسخهٔ پیش‌فرض Ubuntu را
+همراه با venv و فایل‌های توسعه نصب کنید. این روش روی نسخه‌های جدید Ubuntu که
+Python 3.11 را ارائه نمی‌کنند نیز کار می‌کند.
 
 ```bash
 sudo apt update
-sudo apt install -y git curl build-essential python3.11 python3.11-venv python3.11-dev
+sudo apt install -y git curl build-essential python3 python3-venv python3-dev
 ```
 
 نسخه Python را بررسی کنید:
 
 ```bash
-python3.11 --version
+python3 --version
 ```
 
 ### 2. دریافت پروژه
