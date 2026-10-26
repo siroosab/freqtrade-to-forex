@@ -53,6 +53,28 @@ python -m uvicorn freqtrade.forex.api:app --host 0.0.0.0 --port 8090
 The API serves the production React build from the same port, so a separate
 Vite process is not required on the VPS.
 
+### Email event notifications
+
+An administrator can configure Resend from **Settings → Email delivery
+settings**. Enter the recipient address, a sender address verified by Resend,
+and a Resend API key. Use **Test Resend API** to send a real test email before
+enabling event notifications. The default `onboarding@resend.dev` sender is
+intended for testing; production delivery generally requires a verified
+domain.
+
+Event subscriptions include automatic trade fills, automatic trade closes,
+blocked or unfilled automatic trades (with the reason), automatic execution
+errors, and the start and finish of scheduled automatic Hyperopt queues.
+Dashboard market/limit order submissions, broker-rejected orders (with the
+reason), and manually closed positions are also available. Email delivery runs
+in the background so a slow email provider does not block trading operations.
+The API key is stored server-side and is never included in the settings response.
+Settings are saved to
+`user_data/oanda/email-notifications.json` by default; set
+`RESEND_NOTIFICATION_SETTINGS_PATH` to use a different path. File permissions
+are restricted to the current user on platforms that support Unix file modes.
+Saving and testing settings require an authenticated administrator session.
+
 Open `http://SERVER_IP:8090/setup` in a browser. Choose Practice or Live and
 enter the token for that environment. Account discovery uses GET requests only;
 for Live it lists supported CFD (`003`) and Spread Betting (`002`) accounts.

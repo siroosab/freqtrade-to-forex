@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import html
 import json
 import logging
 import math
@@ -46,6 +47,15 @@ from freqtrade.forex.config import (
     OandaSettings,
     load_forex_config,
     save_forex_config,
+)
+from freqtrade.forex.email_notifications import (
+    EMAIL_EVENT_TYPES,
+    EmailNotificationError,
+    default_email_notification_settings,
+    load_email_notification_settings,
+    save_email_notification_settings,
+    send_resend_email,
+    validate_email_notification_settings,
 )
 from freqtrade.forex.health import OandaHealthCheck
 from freqtrade.forex.historical import HistoricalCandleStore
@@ -499,6 +509,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     app.state.strategy_execution_task = None
     app.state.trailing_recovery_tasks = {}
     app.state.trailing_recovery_status = {}
+    app.state.email_notification_tasks = set()
     strategy_execution_state_path = Path(
         os.environ.get(
             "OANDA_AUTO_EXECUTION_STATE_PATH",
@@ -511,6 +522,20 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             str(ledger_path.parent / "risk-config.json"),
         )
     )
+    email_notification_settings_path = Path(
+        os.environ.get(
+            "RESEND_NOTIFICATION_SETTINGS_PATH",
+            str(ledger_path.parent / "email-notifications.json"),
+        )
+    )
+    try:
+        email_notification_settings = load_email_notification_settings(
+            email_notification_settings_path
+        )
+    except EmailNotificationError:
+        logger.exception("Email notification settings could not be loaded")
+        email_notification_settings = default_email_notification_settings()
+    app.state.email_notification_settings_path = email_notification_settings_path
     risk_config_state_loaded = False
     ui_index = Path(__file__).resolve().parents[2] / "apps" / "ui" / "dist" / "index.html"
     app.add_middleware(
@@ -597,6 +622,86 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "details": sanitize_for_log(details),
         }
         AUDIT_LOGS.append(log_entry)
+
+    def email_notification_settings_response() -> dict[str, object]:
+        events = email_notification_settings.get("events", {})
+        return {
+            "enabled": email_notification_settings.get("enabled") is True,
+            "recipientEmail": str(email_notification_settings.get("recipientEmail", "")),
+            "fromEmail": str(email_notification_settings.get("fromEmail", "onboarding@resend.dev")),
+            "apiKeyConfigured": bool(email_notification_settings.get("apiKey")),
+            "events": {
+                event_type: (
+                    isinstance(events, dict) and events.get(event_type) is True
+                )
+                for event_type in EMAIL_EVENT_TYPES
+            },
+        }
+
+    async def notify_email_event(
+        event_type: str,
+        title: str,
+        details: dict[str, object],
+    ) -> None:
+        events = email_notification_settings.get("events", {})
+        if (
+            email_notification_settings.get("enabled") is not True
+            or not isinstance(events, dict)
+            or events.get(event_type) is not True
+        ):
+            return
+        api_key = email_notification_settings.get("apiKey")
+        recipient = email_notification_settings.get("recipientEmail")
+        sender = email_notification_settings.get("fromEmail")
+        if not all(isinstance(value, str) and value for value in (api_key, recipient, sender)):
+            logger.error(
+                "Email notification %s is enabled but its configuration is incomplete",
+                event_type,
+            )
+            return
+        rows = "".join(
+            "<tr><th style=\"padding:8px;text-align:left;color:#64748b\">"
+            f"{html.escape(str(key))}</th><td style=\"padding:8px;color:#0f172a\">"
+            f"{html.escape(str(value))}</td></tr>"
+            for key, value in details.items()
+        )
+        message = (
+            "<div style=\"font-family:Arial,sans-serif;max-width:640px;margin:auto\">"
+            "<div style=\"padding:20px;border-radius:16px;background:#0f172a;color:#f8fafc\">"
+            f"<h2 style=\"margin:0\">{html.escape(title)}</h2>"
+            "<p style=\"color:#94a3b8\">FX Control event notification</p></div>"
+            "<table style=\"width:100%;border-collapse:collapse;margin-top:12px\">"
+            f"{rows}</table></div>"
+        )
+        try:
+            await asyncio.to_thread(
+                send_resend_email,
+                api_key,
+                sender,
+                recipient,
+                f"FX Control · {title}",
+                message,
+            )
+        except EmailNotificationError as exc:
+            logger.error("Could not deliver %s email notification: %s", event_type, exc)
+        except Exception:
+            logger.exception("Unexpected failure while sending %s email notification", event_type)
+
+    def queue_email_notification(
+        event_type: str,
+        title: str,
+        details: dict[str, object],
+    ) -> None:
+        events = email_notification_settings.get("events", {})
+        if (
+            email_notification_settings.get("enabled") is not True
+            or not isinstance(events, dict)
+            or events.get(event_type) is not True
+        ):
+            return
+        task = asyncio.create_task(notify_email_event(event_type, title, details))
+        app.state.email_notification_tasks.add(task)
+        task.add_done_callback(app.state.email_notification_tasks.discard)
 
     def create_session_token() -> str:
         return secrets.token_urlsafe(32)
@@ -1362,6 +1467,45 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 state["lastCycleAt"] = datetime.now(timezone.utc).isoformat()
                 write_strategy_execution_state(state)
                 for result in results:
+                    status = result.get("status")
+                    if status == "filled":
+                        queue_email_notification(
+                            "auto_trade_opened",
+                            "Automatic trade opened",
+                            {
+                                "Pair": result.get("pair", "—"),
+                                "Side": result.get("signal", "—"),
+                                "Units": result.get("units", "—"),
+                                "Entry price": result.get(
+                                    "fillPrice", result.get("entryPrice", "—")
+                                ),
+                                "Order ID": result.get("orderId", "—"),
+                                "Time": state["lastCycleAt"],
+                            },
+                        )
+                    elif status == "closed":
+                        queue_email_notification(
+                            "auto_trade_closed",
+                            "Automatic trade closed",
+                            {
+                                "Pair": result.get("pair", "—"),
+                                "Side": result.get("signal", "—"),
+                                "Transaction ID": result.get("transactionId", "—"),
+                                "Time": state["lastCycleAt"],
+                            },
+                        )
+                    elif status in {"not_filled", "close_not_filled", "blocked"}:
+                        queue_email_notification(
+                            "auto_trade_failed",
+                            "Automatic trade was not completed",
+                            {
+                                "Pair": result.get("pair", "—"),
+                                "Side": result.get("signal", "—"),
+                                "Status": status,
+                                "Reason": result.get("reason", "No broker fill was confirmed."),
+                                "Time": state["lastCycleAt"],
+                            },
+                        )
                     if "nextMarketCloseAt" in result:
                         record_audit_event(
                             "strategy.pre_close_protection",
@@ -1407,6 +1551,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 state["lastError"] = str(exc)
                 state["lastCycleAt"] = datetime.now(timezone.utc).isoformat()
                 write_strategy_execution_state(state)
+                queue_email_notification(
+                    "auto_execution_error",
+                    "Automatic execution cycle failed",
+                    {
+                        "Reason": str(exc),
+                        "Time": state["lastCycleAt"],
+                    },
+                )
             await asyncio.sleep(15)
 
     def reset_pair_research_state(pair: str, strategy_class: str, timeframe: str) -> None:
@@ -3384,6 +3536,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         **extension_kwargs,
                     )
             except OandaAPIError as exc:
+                queue_email_notification(
+                    "manual_order_failed",
+                    "Manual order rejected",
+                    {
+                        "Pair": symbol,
+                        "Side": side,
+                        "Units": normalized_units,
+                        "Reason": str(exc),
+                        "Time": datetime.now(UTC).isoformat(),
+                    },
+                )
                 status_code = (
                     409
                     if "not tradeable" in str(exc).lower() or "market halted" in str(exc).lower()
@@ -3461,6 +3624,31 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             role=resolved_user["role"],
             allowed=True,
         )
+        if order["status"] == "cancelled":
+            queue_email_notification(
+                "manual_order_failed",
+                "Manual order was not filled",
+                {
+                    "Pair": symbol,
+                    "Side": side,
+                    "Units": normalized_units,
+                    "Reason": cancel_reason or "The broker did not confirm a fill.",
+                    "Time": order["createdAt"],
+                },
+            )
+        else:
+            queue_email_notification(
+                "manual_order_submitted",
+                "Manual order submitted",
+                {
+                    "Pair": symbol,
+                    "Side": side,
+                    "Units": normalized_units,
+                    "Status": order["status"],
+                    "Order ID": order["orderId"],
+                    "Time": order["createdAt"],
+                },
+            )
         return order
 
     @app.post("/api/v1/orders/limit")
@@ -3522,6 +3710,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     },
                 )
         except OandaAPIError as exc:
+            queue_email_notification(
+                "manual_order_failed",
+                "Manual limit order rejected",
+                {
+                    "Pair": symbol,
+                    "Side": side,
+                    "Units": str(units),
+                    "Reason": str(exc),
+                    "Time": datetime.now(UTC).isoformat(),
+                },
+            )
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -3537,6 +3736,18 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             username=(resolve_session_user(session_token) or {}).get("username", "anonymous"),
             role=user_role,
             allowed=True,
+        )
+        queue_email_notification(
+            "manual_order_submitted",
+            "Manual limit order submitted",
+            {
+                "Pair": symbol,
+                "Side": side,
+                "Units": signed_units,
+                "Limit price": price,
+                "Order ID": result.order_id,
+                "Time": datetime.now(UTC).isoformat(),
+            },
         )
         return {
             "status": "pending",
@@ -3673,6 +3884,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     status_code=409,
                     detail=f"Broker did not confirm trade close: {reason}",
                 )
+            queue_email_notification(
+                "auto_trade_closed" if is_automated else "manual_trade_closed",
+                "Automatic trade closed" if is_automated else "Manual trade closed",
+                {
+                    "Pair": trade.get("instrument", "—"),
+                    "Trade ID": trade_id,
+                    "Fill price": fill.get("price", "—"),
+                    "Transaction ID": fill.get("id", "—"),
+                    "Time": datetime.now(UTC).isoformat(),
+                },
+            )
             return {
                 "status": "closed",
                 "tradeId": trade_id,
@@ -4379,6 +4601,112 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             raise HTTPException(
                 status_code=502, detail=f"Average-entry order rejected by broker: {exc}"
             ) from exc
+
+    @app.get("/api/v1/notifications/email")
+    async def get_email_notification_settings(
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict[str, object]:
+        session_user = resolve_session_user(session_token)
+        if session_user is None:
+            raise HTTPException(status_code=401, detail="Missing or invalid session token")
+        if user_role != session_user["role"]:
+            raise HTTPException(
+                status_code=403, detail="Forbidden: session role does not match request role"
+            )
+        if user_role != "admin":
+            raise HTTPException(status_code=403, detail="Administrator role is required")
+        return email_notification_settings_response()
+
+    @app.post("/api/v1/notifications/email")
+    async def save_email_notification_config(
+        payload: dict,
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict[str, object]:
+        nonlocal email_notification_settings
+        validate_write_access(user_role, csrf_token, session_token)
+        if user_role != "admin":
+            raise HTTPException(status_code=403, detail="Administrator role is required")
+        try:
+            updated_settings = validate_email_notification_settings(
+                payload, email_notification_settings
+            )
+            save_email_notification_settings(
+                email_notification_settings_path, updated_settings
+            )
+        except EmailNotificationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        email_notification_settings = updated_settings
+        record_audit_event(
+            "notifications.email_settings_updated",
+            details={
+                "enabled": updated_settings["enabled"],
+                "recipientEmail": updated_settings["recipientEmail"],
+                "events": updated_settings["events"],
+                "apiKeyConfigured": bool(updated_settings["apiKey"]),
+            },
+            role=user_role,
+            allowed=True,
+        )
+        return email_notification_settings_response()
+
+    @app.post("/api/v1/notifications/email/test")
+    async def test_email_notification(
+        payload: dict,
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict[str, object]:
+        validate_write_access(user_role, csrf_token, session_token)
+        if user_role != "admin":
+            raise HTTPException(status_code=403, detail="Administrator role is required")
+        events = email_notification_settings.get("events", {})
+        try:
+            test_settings = validate_email_notification_settings(
+                {
+                    "enabled": False,
+                    "recipientEmail": payload.get(
+                        "recipientEmail", email_notification_settings.get("recipientEmail", "")
+                    ),
+                    "fromEmail": payload.get(
+                        "fromEmail", email_notification_settings.get("fromEmail", "")
+                    ),
+                    "apiKey": payload.get("apiKey", ""),
+                    "events": events,
+                },
+                email_notification_settings,
+            )
+        except EmailNotificationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not test_settings["apiKey"]:
+            raise HTTPException(
+                status_code=400, detail="Enter a Resend API key before testing"
+            )
+        try:
+            email_id = await asyncio.to_thread(
+                send_resend_email,
+                str(test_settings["apiKey"]),
+                str(test_settings["fromEmail"]),
+                str(test_settings["recipientEmail"]),
+                "FX Control · Resend connection test",
+                (
+                    "<div style=\"font-family:Arial,sans-serif\">"
+                    "<h2>✅ Resend connection successful</h2>"
+                    "<p>Your FX Control email notification settings can send messages.</p>"
+                    "</div>"
+                ),
+            )
+        except EmailNotificationError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        record_audit_event(
+            "notifications.email_test_sent",
+            details={"recipientEmail": test_settings["recipientEmail"]},
+            role=user_role,
+            allowed=True,
+        )
+        return {"sent": True, "emailId": email_id}
 
     @app.get("/api/v1/settings")
     async def settings() -> dict:
@@ -5815,6 +6143,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "total": len(selected_pairs),
         }
         persist_auto_hyperopt_state()
+        queue_email_notification(
+            "auto_hyperopt_started",
+            "Automatic Hyperopt started",
+            {
+                "Selected pairs": len(selected_pairs),
+                "Approval mode": approval_mode,
+                "Started at": AUTO_HYPEROPT_STATE["queue"]["startedAt"],
+            },
+        )
         any_failed = False
         for index, selected in enumerate(selected_pairs, start=1):
             pair = normalize_pair(str(selected.get("pair", "")))
@@ -6153,6 +6490,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         })
         AUTO_HYPEROPT_STATE["queue"] = completed_queue
         persist_auto_hyperopt_state()
+        queue_email_notification(
+            "auto_hyperopt_completed",
+            "Automatic Hyperopt finished",
+            {
+                "Status": completed_queue["status"],
+                "Completed pairs": len(selected_pairs),
+                "Message": completed_queue["message"],
+                "Completed at": completed_queue["completedAt"],
+            },
+        )
 
     def _save_auto_hyperopt_result(scope: str, result: dict[str, object]) -> None:
         last_results = AUTO_HYPEROPT_STATE.get("lastResults")
@@ -7927,6 +8274,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     })
                     AUTO_HYPEROPT_STATE["queue"] = queue
                     persist_auto_hyperopt_state()
+                    queue_email_notification(
+                        "auto_hyperopt_completed",
+                        "Automatic Hyperopt failed",
+                        {
+                            "Status": "failed",
+                            "Reason": launch_error,
+                            "Completed at": queue["completedAt"],
+                        },
+                    )
 
         async def average_order_cleanup_loop() -> None:
             while True:

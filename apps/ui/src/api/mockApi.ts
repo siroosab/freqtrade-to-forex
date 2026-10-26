@@ -52,6 +52,25 @@ export type ServerExecutionStatus = {
   executionMode: 'backtest' | 'hyperopt' | 'dry_run' | 'practice' | 'live'
   executionModeSource: 'environment' | 'config' | 'default'
 }
+export const EMAIL_NOTIFICATION_EVENT_KEYS = [
+  'auto_trade_opened',
+  'auto_trade_closed',
+  'auto_trade_failed',
+  'auto_execution_error',
+  'auto_hyperopt_started',
+  'auto_hyperopt_completed',
+  'manual_order_submitted',
+  'manual_order_failed',
+  'manual_trade_closed',
+] as const
+export type EmailNotificationEvent = (typeof EMAIL_NOTIFICATION_EVENT_KEYS)[number]
+export type EmailNotificationSettings = {
+  enabled: boolean
+  recipientEmail: string
+  fromEmail: string
+  apiKeyConfigured: boolean
+  events: Record<EmailNotificationEvent, boolean>
+}
 export type MarketStatus = {
   state: 'open' | 'closed_weekly' | 'broker_closed' | 'unknown'
   isOpen: boolean | null
@@ -1077,6 +1096,53 @@ export async function saveRiskConfig(config: RiskConfig): Promise<RiskConfig> {
 
 export async function getSettings(): Promise<AppSettings> {
   return safeFetchWithFallback<AppSettings>('/api/v1/settings', 'settings')
+}
+
+export async function getEmailNotificationSettings(): Promise<EmailNotificationSettings> {
+  const response = await fetch(buildApiUrl('/api/v1/notifications/email'))
+  if (!response.ok) throw new Error('Email notification settings are unavailable')
+  return response.json() as Promise<EmailNotificationSettings>
+}
+
+export async function saveEmailNotificationSettings(
+  settings: {
+    enabled: boolean
+    recipientEmail: string
+    fromEmail: string
+    apiKey: string
+    clearApiKey?: boolean
+    events: Record<EmailNotificationEvent, boolean>
+  },
+): Promise<EmailNotificationSettings> {
+  const response = await fetch(buildApiUrl('/api/v1/notifications/email'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settings),
+  })
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`
+    try { detail = ((await response.json()) as { detail?: string }).detail ?? detail } catch { /* status is enough */ }
+    throw new Error(`Could not save email notifications: ${detail}`)
+  }
+  return response.json() as Promise<EmailNotificationSettings>
+}
+
+export async function sendResendTestEmail(settings: {
+  recipientEmail: string
+  fromEmail: string
+  apiKey: string
+}): Promise<{ sent: boolean; emailId: string }> {
+  const response = await fetch(buildApiUrl('/api/v1/notifications/email/test'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settings),
+  })
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`
+    try { detail = ((await response.json()) as { detail?: string }).detail ?? detail } catch { /* status is enough */ }
+    throw new Error(`Resend test failed: ${detail}`)
+  }
+  return response.json() as Promise<{ sent: boolean; emailId: string }>
 }
 
 export type SetupStatus = {
