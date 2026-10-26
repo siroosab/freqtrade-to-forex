@@ -2,7 +2,8 @@
 
 The Ubuntu installation path is non-interactive. It installs the mandatory
 Python dependencies, creates the virtual environment, creates the `user_data`
-directories, and writes a credential-free config skeleton.
+directories, builds the Forex web UI, and writes a credential-free config
+skeleton. Install Node.js 20.19+ or 22.12+ and npm before running the installer.
 
 ## Ubuntu
 
@@ -39,9 +40,10 @@ chmod +x setup.sh
 ./setup.sh --install-forex
 ```
 
-This creates `.venv`, installs the dependencies, and creates the initial
-configuration. Do not use this path for routine updates because it recreates
-the virtual environment.
+This creates `.venv`, installs the dependencies, builds the web UI, and creates
+the initial configuration. Do not use this path for routine updates because it
+recreates the virtual environment. Use `./setup.sh --update-forex` for updates;
+it also rebuilds the UI.
 
 Start the local API after installation:
 

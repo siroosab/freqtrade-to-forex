@@ -11,6 +11,7 @@ import pytest
 import pandas as pd
 from fastapi.testclient import TestClient
 
+import freqtrade.forex.api as forex_api
 from freqtrade.forex.api import (
     _is_trailing_recovery_improving,
     _trailing_recovery_next_distance,
@@ -2076,6 +2077,39 @@ def test_app_starts_without_built_ui_assets(tmp_path, monkeypatch):
     created = __import__("freqtrade.forex.api", fromlist=["create_app"]).create_app()
     assert created is not None
     assert created.state.ui_assets_available is False
+    with TestClient(created) as test_client:
+        response = test_client.get("/")
+        assert response.status_code == 503
+        assert "npm ci --prefix apps/ui" in response.text
+        assert test_client.get("/setup").status_code == 200
+
+
+def test_app_serves_built_ui_assets_and_repairs_stale_index_names(tmp_path, monkeypatch):
+    project_root = tmp_path / "project"
+    dist_dir = project_root / "apps" / "ui" / "dist"
+    assets_dir = dist_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text(
+        '<script type="module" src="/assets/old.js"></script>'
+        '<link rel="stylesheet" href="/assets/old.css">',
+        encoding="utf-8",
+    )
+    (assets_dir / "current.js").write_text("console.log('ui')", encoding="utf-8")
+    (assets_dir / "current.css").write_text("body { color: black; }", encoding="utf-8")
+
+    module_path = project_root / "freqtrade" / "forex" / "api.py"
+    module_path.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(forex_api, "__file__", str(module_path))
+
+    created = forex_api.create_app(tmp_path / "api.sqlite")
+    assert created.state.ui_assets_available is True
+    with TestClient(created) as test_client:
+        response = test_client.get("/")
+        assert response.status_code == 200
+        assert "/assets/current.js" in response.text
+        assert "/assets/current.css" in response.text
+        assert test_client.get("/assets/current.js").status_code == 200
+        assert test_client.get("/assets/current.css").status_code == 200
 
 
 def test_backtest_run_uses_requested_candles(monkeypatch, tmp_path):

@@ -1,3 +1,10 @@
+FROM node:22-bookworm-slim AS forex-ui
+WORKDIR /ui
+COPY apps/ui/package.json apps/ui/package-lock.json ./
+RUN npm ci
+COPY apps/ui/ ./
+RUN npm run build
+
 FROM python:3.14.7-slim-trixie AS base
 
 # Setup env
@@ -43,6 +50,7 @@ COPY --from=python-deps --chown=ftuser:ftuser /home/ftuser/.local /home/ftuser/.
 USER ftuser
 # Install and execute
 COPY --chown=ftuser:ftuser . /freqtrade/
+COPY --from=forex-ui --chown=ftuser:ftuser /ui/dist /freqtrade/apps/ui/dist
 
 RUN pip install -e . --user --no-cache-dir \
   && mkdir /freqtrade/user_data/ \

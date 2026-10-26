@@ -303,9 +303,6 @@ def _render_ui_index(ui_index: Path) -> str:
 
     html = ui_index.read_text(encoding="utf-8")
     asset_dir = ui_index.parent / "assets"
-    if not asset_dir.exists():
-        return html
-
     js_assets = sorted(asset_dir.glob("*.js"))
     css_assets = sorted(asset_dir.glob("*.css"))
 
@@ -315,6 +312,30 @@ def _render_ui_index(ui_index: Path) -> str:
         html = re.sub(r'href="/assets/[^"]+\.css"', f'href="/assets/{css_assets[0].name}"', html)
 
     return html
+
+
+def _ui_assets_available(ui_index: Path) -> bool:
+    asset_dir = ui_index.parent / "assets"
+    return (
+        ui_index.is_file()
+        and any(asset_dir.glob("*.js"))
+        and any(asset_dir.glob("*.css"))
+    )
+
+
+def _ui_build_required_html() -> str:
+    return """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Forex UI build required</title>
+<style>body{font:16px/1.6 system-ui,sans-serif;max-width:760px;margin:10vh auto;padding:0 24px;color:#18251f}
+code{background:#eef1e9;padding:3px 6px;border-radius:4px}a{color:#a44}</style></head>
+<body><h1>Forex UI files are missing</h1>
+<p>The API is running, but its frontend assets are not built or are incomplete.</p>
+<p>From the project directory, run
+<code>npm ci --prefix apps/ui &amp;&amp; npm run build --prefix apps/ui</code>,
+then restart the API.</p>
+<p>To configure OANDA while the UI is unavailable, open <a href="/setup">/setup</a>.</p>
+</body></html>"""
 
 
 def format_hyperopt_report(report: dict) -> str:
@@ -539,6 +560,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     app.state.email_notification_settings_path = email_notification_settings_path
     risk_config_state_loaded = False
     ui_index = Path(__file__).resolve().parents[2] / "apps" / "ui" / "dist" / "index.html"
+    app.state.ui_assets_available = _ui_assets_available(ui_index)
+    if ui_index.exists() and not app.state.ui_assets_available:
+        logger.warning(
+            "Forex UI assets are missing or incomplete. Build them with "
+            "'npm ci --prefix apps/ui && npm run build --prefix apps/ui'."
+        )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
@@ -8198,13 +8225,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
     @app.get("/", response_class=HTMLResponse)
     def dashboard() -> Response:
-        if ui_index.exists():
+        if app.state.ui_assets_available:
             return HTMLResponse(_render_ui_index(ui_index))
+        if ui_index.exists():
+            return HTMLResponse(_ui_build_required_html(), status_code=503)
         return _dashboard_html()
 
     @app.get("/setup", response_class=HTMLResponse)
     def setup_page() -> Response:
-        if ui_index.exists():
+        if app.state.ui_assets_available:
             return HTMLResponse(_render_ui_index(ui_index))
         return _setup_html()
 
@@ -8392,14 +8421,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 with suppress(asyncio.CancelledError):
                     await task
 
-    if ui_index.exists():
+    if app.state.ui_assets_available:
         from fastapi.staticfiles import StaticFiles
 
         ui_dir = ui_index.parent
         assets_dir = ui_dir / "assets"
-        app.state.ui_assets_available = assets_dir.exists()
-        if assets_dir.exists():
-            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="ui_assets")
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="ui_assets")
 
         @app.get("/favicon.svg")
         def favicon() -> FileResponse:

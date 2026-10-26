@@ -117,6 +117,11 @@ function updateenv() {
 
     echo "Installing freqUI"
     freqtrade install-ui
+    if [ $? -ne 0 ]; then
+        echo "Failed installing freqUI"
+        exit 1
+    fi
+    build_forex_ui || exit $?
 
     echo "pip install completed"
     echo
@@ -137,7 +142,7 @@ function install_macos() {
         /usr/bin/ruby -e "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/master/install)"
     fi
 
-    brew install gettext libomp
+    brew install gettext libomp node
 
     #Gets number after decimal in python version
     version=$(egrep -o 3.\[0-9\]+ <<< $PYTHON | sed 's/3.//g')
@@ -146,13 +151,41 @@ function install_macos() {
 # Install bot Debian_ubuntu
 function install_debian() {
     sudo apt-get update
-    sudo apt-get install -y gcc build-essential autoconf libtool pkg-config make wget git curl $(echo lib${PYTHON}-dev ${PYTHON}-venv)
+    sudo apt-get install -y gcc build-essential autoconf libtool pkg-config make wget git curl nodejs npm $(echo lib${PYTHON}-dev ${PYTHON}-venv)
 }
 
 # Install bot RedHat_CentOS
 function install_redhat() {
     sudo yum update
-    sudo yum install -y gcc gcc-c++ make autoconf libtool pkg-config wget git $(echo ${PYTHON}-devel | sed 's/\.//g')
+    sudo yum install -y gcc gcc-c++ make autoconf libtool pkg-config wget git nodejs npm $(echo ${PYTHON}-devel | sed 's/\.//g')
+}
+
+function check_ui_build_tools() {
+    if [ ! -x "$(command -v npm)" ]; then
+        echo "npm is required to build the Forex UI. Install Node.js 20.19+ or 22.12+ and npm."
+        return 1
+    fi
+    if ! node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit((major === 20 && minor >= 19) || (major === 22 && minor >= 12) || major > 22 ? 0 : 1)'; then
+        echo "The Forex UI needs Node.js 20.19+ or 22.12+."
+        return 1
+    fi
+}
+
+# Build the React frontend served by the Forex API.
+function build_forex_ui() {
+    check_ui_build_tools || return $?
+
+    echo_block "Building the Forex UI"
+    npm ci --prefix apps/ui
+    if [ $? -ne 0 ]; then
+        echo "Failed installing Forex UI dependencies."
+        return 1
+    fi
+    npm run build --prefix apps/ui
+    if [ $? -ne 0 ]; then
+        echo "Failed building the Forex UI."
+        return 1
+    fi
 }
 
 # Update the existing forex installation without recreating the virtual environment.
@@ -169,6 +202,8 @@ function update_forex() {
         return 1
     fi
 
+    check_ui_build_tools || return $?
+
     git pull --ff-only origin stable
     if [ $? -ne 0 ]; then
         echo "Git update failed. No Python dependencies were changed."
@@ -183,6 +218,7 @@ function update_forex() {
         return 1
     fi
 
+    build_forex_ui || return $?
     config
     echo "Update completed. The existing .venv and user_data/config.json were preserved."
     echo_block "Restart the API service to load the updated code."
@@ -323,6 +359,11 @@ function install_forex() {
     ${PYTHON} -m pip install --upgrade pip wheel setuptools
     ${PYTHON} -m pip install --upgrade -r requirements.txt
     ${PYTHON} -m pip install --editable .
+    if [ $? -ne 0 ]; then
+        echo "Failed installing Forex dependencies"
+        exit 1
+    fi
+    build_forex_ui || exit $?
     config || exit $?
 
     echo_block "Forex setup complete"
