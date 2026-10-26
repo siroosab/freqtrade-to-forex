@@ -82,31 +82,50 @@ export type AuthSession = {
   csrfToken: string
 }
 
-export function getStoredAuthSession(): AuthSession | null {
-  const serialized = window.sessionStorage.getItem(AUTH_SESSION_STORAGE_KEY)
+function readAuthSession(storage: Storage): AuthSession | null {
+  const serialized = storage.getItem(AUTH_SESSION_STORAGE_KEY)
   if (!serialized) return null
+
+  let parsed: unknown
   try {
-    const session = JSON.parse(serialized) as AuthSession
-    if (
-      typeof session.sessionToken === 'string'
-      && typeof session.csrfToken === 'string'
-      && typeof session.username === 'string'
-      && ['viewer', 'operator', 'admin'].includes(session.role)
-    ) {
-      return session
-    }
+    parsed = JSON.parse(serialized)
   } catch {
-    window.sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
+    storage.removeItem(AUTH_SESSION_STORAGE_KEY)
+    return null
   }
+
+  if (typeof parsed !== 'object' || parsed === null) {
+    storage.removeItem(AUTH_SESSION_STORAGE_KEY)
+    return null
+  }
+  const session = parsed as Record<string, unknown>
+  if (
+    typeof session.sessionToken === 'string'
+    && typeof session.csrfToken === 'string'
+    && typeof session.username === 'string'
+    && (session.role === 'viewer' || session.role === 'operator' || session.role === 'admin')
+  ) {
+    return parsed as AuthSession
+  }
+
+  storage.removeItem(AUTH_SESSION_STORAGE_KEY)
   return null
 }
 
-function saveAuthSession(session: AuthSession | null): void {
+export function getStoredAuthSession(): AuthSession | null {
+  return readAuthSession(window.localStorage) ?? readAuthSession(window.sessionStorage)
+}
+
+function saveAuthSession(session: AuthSession | null, rememberMe = false): void {
   if (session) {
-    window.sessionStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session))
-  } else {
-    window.sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
+    const targetStorage = rememberMe ? window.localStorage : window.sessionStorage
+    const otherStorage = rememberMe ? window.sessionStorage : window.localStorage
+    targetStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session))
+    otherStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
+    return
   }
+  window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
+  window.sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
 }
 
 async function fetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
@@ -127,16 +146,26 @@ async function fetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<
   return response
 }
 
-export async function loginUser(username: string, password: string): Promise<AuthSession> {
+export async function loginUser(
+  username: string,
+  password: string,
+  rememberMe = false,
+): Promise<AuthSession> {
   const response = await globalThis.fetch(buildApiUrl('/api/v1/auth/login'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password }),
   })
   if (!response.ok) {
+    if (response.status === 404) {
+      throw new Error(
+        'Login service not found. Check that the app is connected to the Forex API server and that VITE_API_BASE_URL is correct.',
+      )
+    }
     let detail = `HTTP ${response.status}`
     try {
-      detail = ((await response.json()) as { detail?: string }).detail ?? detail
+      const payload = await response.json() as { detail?: unknown }
+      if (typeof payload.detail === 'string') detail = payload.detail
     } catch {
       // The status still explains why authentication failed.
     }
@@ -153,7 +182,7 @@ export async function loginUser(username: string, password: string): Promise<Aut
     sessionToken: payload.sessionToken,
     csrfToken: payload.csrfToken,
   }
-  saveAuthSession(session)
+  saveAuthSession(session, rememberMe)
   return session
 }
 
