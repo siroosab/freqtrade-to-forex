@@ -101,6 +101,11 @@ def hyperopt_worker_limit() -> int:
     return max(1, cpu_count() - 1)
 
 
+def hyperopt_max_workers() -> int:
+    """Return the full number of CPUs available for manual Hyperopt runs."""
+    return max(1, cpu_count())
+
+
 def _initialize_hyperopt_worker(context: _HyperoptWorkerContext) -> None:
     global _HYPEROPT_WORKER_CONTEXT
     _HYPEROPT_WORKER_CONTEXT = context
@@ -742,7 +747,7 @@ def run_strategy_hyperopt(
     """Optimize strategy parameters and selected ROI/exit behavior on held-out candles."""
     if len(candles) < 40:
         raise ValueError("strategy hyperopt requires at least 40 candles")
-    available_workers = hyperopt_worker_limit()
+    available_workers = hyperopt_max_workers()
     if (
         isinstance(workers, bool)
         or not isinstance(workers, int)

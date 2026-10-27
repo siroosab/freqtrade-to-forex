@@ -7,13 +7,15 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 import pandas as pd
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import freqtrade.forex.api as forex_api
 from freqtrade.forex.api import (
     _is_trailing_recovery_improving,
+    _parse_hyperopt_workers,
     _trailing_recovery_next_distance,
     _trailing_recovery_price_result,
     app,
@@ -379,15 +381,19 @@ def test_account_summary_uses_live_oanda_values(monkeypatch):
 
 def test_hyperopt_worker_capacity_is_exposed_to_ui(monkeypatch):
     monkeypatch.setattr("freqtrade.forex.api.hyperopt_worker_limit", lambda: 3)
+    monkeypatch.setattr("freqtrade.forex.api.hyperopt_max_workers", lambda: 4)
 
     hyperopt_status = client.get("/api/v1/hyperopt/status?pair=EUR%2FUSD")
     auto_hyperopt_schedule = client.get("/api/v1/auto-hyperopt")
 
     assert hyperopt_status.status_code == 200, hyperopt_status.text
-    assert hyperopt_status.json()["availableWorkers"] == 3
+    assert hyperopt_status.json()["availableWorkers"] == 4
     assert auto_hyperopt_schedule.status_code == 200, auto_hyperopt_schedule.text
     assert auto_hyperopt_schedule.json()["availableWorkers"] == 3
     assert auto_hyperopt_schedule.json()["workers"] <= 3
+    assert _parse_hyperopt_workers(4) == 4
+    with pytest.raises(HTTPException):
+        _parse_hyperopt_workers(4, available_workers=3)
 
 
 def test_market_summary_contains_only_live_prices(monkeypatch):

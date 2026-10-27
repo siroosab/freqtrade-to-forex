@@ -1272,7 +1272,7 @@ export function HyperoptPage() {
                     ))}
                   </select>
                   <small>
-                    {availableWorkers} available. One CPU is reserved for live trading and the UI when possible; a single-CPU server can use one worker.
+                    {availableWorkers} available. Manual runs can use all available CPU cores.
                   </small>
                 </label>
               </div>

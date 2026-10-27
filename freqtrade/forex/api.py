@@ -84,6 +84,7 @@ from freqtrade.forex.strategy_execution import (
 from freqtrade.forex.strategy_hyperopt import (
     DEFAULT_HYPEROPT_LOSS,
     HYPEROPT_LOSS_FUNCTIONS,
+    hyperopt_max_workers,
     hyperopt_worker_limit,
     run_strategy_hyperopt,
 )
@@ -163,8 +164,11 @@ def _trailing_recovery_price_result(
     return row
 
 
-def _parse_hyperopt_workers(value: object) -> int:
-    available_workers = hyperopt_worker_limit()
+def _parse_hyperopt_workers(
+    value: object, *, available_workers: int | None = None
+) -> int:
+    if available_workers is None:
+        available_workers = hyperopt_max_workers()
     if (
         isinstance(value, bool)
         or not isinstance(value, int)
@@ -6579,7 +6583,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             payload.get(
                 "workers",
                 AUTO_HYPEROPT_STATE.get("workers", hyperopt_worker_limit()),
-            )
+            ),
+            available_workers=hyperopt_worker_limit(),
         )
         schedule_time = str(payload.get("time", ""))
         if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", schedule_time):
@@ -6860,7 +6865,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             raise HTTPException(status_code=400, detail="Hyperopt requires at least 40 candles")
         attempts = max(1, min(int(payload.get("attempts", 24)), 900))
         workers = _parse_hyperopt_workers(
-            payload.get("workers", hyperopt_worker_limit())
+            payload.get("workers", hyperopt_max_workers())
         )
         hyperopt_loss = str(payload.get("hyperoptLoss", DEFAULT_HYPEROPT_LOSS))
         if hyperopt_loss not in HYPEROPT_LOSS_FUNCTIONS:
@@ -7239,7 +7244,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "status": "idle",
                 "attemptsCompleted": 0,
                 "attemptsTotal": 0,
-                "availableWorkers": hyperopt_worker_limit(),
+                "availableWorkers": hyperopt_max_workers(),
                 "hasLastReport": report_entry is not None,
             }
         return {
@@ -7250,7 +7255,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "attemptsCompleted": job.get("attemptsCompleted", 0),
             "attemptsTotal": job.get("attemptsTotal", 0),
             "workers": job.get("workers", 1),
-            "availableWorkers": hyperopt_worker_limit(),
+            "availableWorkers": hyperopt_max_workers(),
             "startedAt": job.get("startedAt"),
             "error": job.get("error"),
             "report": job.get("report") if job.get("status") in {"completed", "stopped"} else None,

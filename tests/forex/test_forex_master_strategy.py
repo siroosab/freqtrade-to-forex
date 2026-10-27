@@ -83,6 +83,13 @@ def test_hyperopt_worker_limit_reserves_one_cpu(monkeypatch, cpu_count, expected
     assert hyperopt_worker_limit() == expected_workers
 
 
+@pytest.mark.parametrize(("cpu_count", "expected_workers"), [(1, 1), (2, 2), (4, 4)])
+def test_hyperopt_max_workers_includes_all_cpus(monkeypatch, cpu_count, expected_workers) -> None:
+    monkeypatch.setattr(strategy_hyperopt, "cpu_count", lambda: cpu_count)
+
+    assert strategy_hyperopt.hyperopt_max_workers() == expected_workers
+
+
 @pytest.mark.skipif(hyperopt_worker_limit() < 2, reason="requires three available CPUs")
 def test_strategy_hyperopt_evaluates_candidates_in_process_workers() -> None:
     closes = [1.1 + math.sin(index / 3) * 0.002 for index in range(100)]
