@@ -44,6 +44,7 @@ class ForexEmaCrossStrategy(IStrategy):
         space="buy",
     )
     count_reset_threshold = IntParameter(12, 17, default=15, space="buy")
+    count_mx_threshold = IntParameter(18, 29, default=25, space="buy")
    # rolling_mean = CategoricalParameter(
    #     list(range(0, 7)),
    #     default=0,
@@ -110,14 +111,14 @@ class ForexEmaCrossStrategy(IStrategy):
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         dataframe["enter_long"] = (
-        (dataframe["count_hi"] < 25)
-        & (dataframe["count_hi"].shift(1)>=25)
+        (dataframe["count_hi"] < self.count_mx_threshold.value)
+        & (dataframe["count_hi"].shift(1)>=self.count_mx_threshold.value)
         &(dataframe["close"]>dataframe["EM_AV"])
         )
 
         dataframe["enter_short"] = (
-        (dataframe["count_low"] < 25)
-        & (dataframe["count_low"].shift(1)>=25)
+        (dataframe["count_low"] < self.count_mx_threshold.value)
+        & (dataframe["count_low"].shift(1)>=self.count_mx_threshold.value)
         &(dataframe["close"]<dataframe["EM_AV"])
         )
 
