@@ -105,6 +105,7 @@ class ForexEmaCrossStrategy(IStrategy):
         )
         dataframe.loc[count_reset_mask_low, "count_low"] = 0
         dataframe.loc[count_reset_mask_hi, "count_hi"] = 0
+        dataframe["EM_AV"]=(dataframe["ema_x_31"]+dataframe["ema_x_2"])/2
         return dataframe
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
