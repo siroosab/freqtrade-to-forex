@@ -39,11 +39,11 @@ class ForexEmaCrossStrategy(IStrategy):
     #    space="buy",
     #)
     entry_ema_timeperiod = CategoricalParameter(  #ema_timeperiod
-        list(range(2, 21)),
+        list(range(2, 5)),
         default=5,
         space="buy",
     )
-    count_reset_threshold = IntParameter(7, 15, default=9, space="buy")
+    count_reset_threshold = IntParameter(12, 17, default=15, space="buy")
    # rolling_mean = CategoricalParameter(
    #     list(range(0, 7)),
    #     default=0,
@@ -53,19 +53,19 @@ class ForexEmaCrossStrategy(IStrategy):
     #Exit
     exit_fast_ema_index = CategoricalParameter(
         list(range(3, 5)),
-        default=4,
+        default=5,
         space="sell",
         optimize=False,
     )
     exit_slow_ema_index = CategoricalParameter(
-        list(range(7, 9)),
-        default=8,
+        list(range(7, 10)),
+        default=10,
         space="sell",
         optimize=False,
     )
     exit_ema_timeperiod = CategoricalParameter(  #ema_timeperiod
-        list(range(4, 6)),
-        default=5,
+        list(range(2, 5)),
+        default=3,
         space="sell",
         optimize=False,
     )
