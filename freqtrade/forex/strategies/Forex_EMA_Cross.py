@@ -109,17 +109,30 @@ class ForexEmaCrossStrategy(IStrategy):
         dataframe["EM_AV"]=(dataframe["ema_x_31"]+dataframe["ema_x_2"])/2
         return dataframe
 
+    
+
+    
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        from freqtrade.timeframe import timeframe_to_seconds
+        gap_seconds = dataframe["date"].diff().dt.total_seconds()
+        timeframe_seconds = timeframe_to_seconds(self.timeframe)
+        
+        two_recent_gaps_ok = (
+            gap_seconds.eq(timeframe_seconds)
+            & gap_seconds.shift(1).eq(timeframe_seconds)
+        )
         dataframe["enter_long"] = (
         (dataframe["count_hi"] < self.count_mx_threshold.value)
         & (dataframe["count_hi"].shift(1)>=self.count_mx_threshold.value)
         &(dataframe["close"]>dataframe["EM_AV"])
+        &(two_recent_gaps_ok)
         )
 
         dataframe["enter_short"] = (
         (dataframe["count_low"] < self.count_mx_threshold.value)
         & (dataframe["count_low"].shift(1)>=self.count_mx_threshold.value)
         &(dataframe["close"]<dataframe["EM_AV"])
+        &(two_recent_gaps_ok)
         )
 
         return dataframe
