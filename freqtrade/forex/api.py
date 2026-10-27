@@ -3204,11 +3204,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         if isinstance(hyperopt.get("optimizeRoi"), bool)
                         else None
                     ),
-                    use_exit_signal=(
-                        hyperopt.get("useExitSignal")
-                        if isinstance(hyperopt.get("useExitSignal"), bool)
-                        else None
-                    ),
                 )
                 informative_candles = {}
                 for informative_timeframe in strategy_required_informative_timeframes(
@@ -5866,7 +5861,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         optimize_stop_distance: bool,
         optimize_roi: bool,
         analyze_per_epoch: bool,
-        use_exit_signal: bool,
         optimize_ema_trend_timeperiod: bool,
         trailing_stop_loss: bool,
         ema_trend_condition: dict[str, object],
@@ -5905,7 +5899,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 optimize_stop_distance=optimize_stop_distance,
                 optimize_roi=optimize_roi,
                 analyze_per_epoch=analyze_per_epoch,
-                use_exit_signal=use_exit_signal,
                 optimize_ema_trend_timeperiod=optimize_ema_trend_timeperiod,
                 trailing_stop_loss=trailing_stop_loss,
                 ema_trend_condition=ema_trend_condition,
@@ -5962,7 +5955,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "attempts": attempts,
                 "stopDistanceMode": str(job.get("stopDistanceMode", "static")),
                 "optimizeRoi": optimize_roi,
-                "useExitSignal": use_exit_signal,
                 "runSettings": dict(job.get("runSettings") or {}),
                 "emaTrendCondition": best_ema_trend_condition,
                 "parameters": best.get("parameters", {}),
@@ -5995,7 +5987,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "hyperoptLoss": hyperopt_loss,
                 "stopDistanceMode": str(job.get("stopDistanceMode", "static")),
                 "optimizeRoi": optimize_roi,
-                "useExitSignal": use_exit_signal,
+                "useExitSignal": bool(best.get("useExitSignal", True)),
                 "runSettings": dict(job.get("runSettings") or {}),
                 "emaTrendCondition": best_ema_trend_condition,
                 "stopLoss": best_stop_loss,
@@ -6209,9 +6201,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         ) is True,
                         "optimizeRoi": approved_settings.get(
                             "optimizeRoi", approved_hyperopt.get("optimizeRoi", True)
-                        ),
-                        "useExitSignal": approved_settings.get(
-                            "useExitSignal", approved_hyperopt.get("useExitSignal", True)
                         ),
                         "stopDistanceMode": approved_settings.get(
                             "stopDistanceMode",
@@ -6475,9 +6464,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "emaTrendCondition",
                         run_settings.get("emaTrendCondition"),
                     )
-                ),
-                "useExitSignal": run_settings.get(
-                    "useExitSignal", approved_hyperopt.get("useExitSignal", True)
                 ),
                 "stopDistanceMode": str(
                     run_settings.get(
@@ -7029,15 +7015,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             )
         optimize_roi = payload.get("optimizeRoi", True)
         analyze_per_epoch = payload.get("analyzePerEpoch", False)
-        use_exit_signal = payload.get("useExitSignal", True)
         if (
             not isinstance(optimize_roi, bool)
             or not isinstance(analyze_per_epoch, bool)
-            or not isinstance(use_exit_signal, bool)
         ):
             raise HTTPException(
                 status_code=400,
-                detail="optimizeRoi, analyzePerEpoch, and useExitSignal must be booleans",
+                detail="optimizeRoi and analyzePerEpoch must be booleans",
             )
         try:
             ema_trend_condition = normalize_ema_trend_condition(
@@ -7280,7 +7264,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "trailingStopLoss": trailing_stop_loss,
             "optimizeRoi": optimize_roi,
             "analyzePerEpoch": analyze_per_epoch,
-            "useExitSignal": use_exit_signal,
             "emaTrendTimeperiodMode": (
                 "automatic" if optimize_ema_trend_timeperiod else "fixed"
             ),
@@ -7311,7 +7294,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "stopDistanceMode": stop_distance_mode,
             "optimizeRoi": optimize_roi,
             "analyzePerEpoch": analyze_per_epoch,
-            "useExitSignal": use_exit_signal,
             "emaTrendCondition": dict(ema_trend_condition),
             "runSettings": run_settings,
             "startedAt": datetime.now(timezone.utc).isoformat(),
@@ -7340,7 +7322,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 optimize_stop_distance=stop_distance_mode == "automatic",
                 optimize_roi=optimize_roi,
                 analyze_per_epoch=analyze_per_epoch,
-                use_exit_signal=use_exit_signal,
                 optimize_ema_trend_timeperiod=optimize_ema_trend_timeperiod,
                 trailing_stop_loss=trailing_stop_loss,
                 ema_trend_condition=ema_trend_condition,
@@ -7590,7 +7571,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "parameters": dict(report.get("bestParameters") or {}),
                 "minimal_roi": dict(report.get("bestMinimalRoi") or {}),
                 "optimizeRoi": report.get("optimizeRoi", True),
-                "useExitSignal": report.get("useExitSignal", True),
                 "stopLoss": dict(report.get("stopLoss") or {}),
                 "trailingStopLoss": report.get("trailingStopLoss") is True,
                 "objective": str(report.get("objective", "")),
@@ -7637,7 +7617,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     "parameters": dict(pending.get("parameters") or {}),
                     "minimal_roi": dict(pending.get("minimal_roi") or {}),
                     "optimizeRoi": pending.get("optimizeRoi", True),
-                    "useExitSignal": pending.get("useExitSignal", True),
                     "stopLoss": dict(pending.get("stopLoss") or {}),
                     "trailingStopLoss": pending.get("trailingStopLoss") is True,
                     "historyMode": pending.get("historyMode", "candles"),
@@ -7994,12 +7973,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     approved_hyperopt.get("optimizeRoi")
                     if isinstance(approved_hyperopt, dict)
                     and isinstance(approved_hyperopt.get("optimizeRoi"), bool)
-                    else None
-                ),
-                use_exit_signal=(
-                    approved_hyperopt.get("useExitSignal")
-                    if isinstance(approved_hyperopt, dict)
-                    and isinstance(approved_hyperopt.get("useExitSignal"), bool)
                     else None
                 ),
             )

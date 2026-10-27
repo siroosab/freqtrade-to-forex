@@ -244,7 +244,6 @@ export type StrategyReview = {
       bestMinimalRoi?: Record<string, number>
       trailingStopLoss?: boolean
       optimizeRoi?: boolean
-      useExitSignal?: boolean
       emaTrendCondition?: EmaTrendConditionSettings
       runSettings?: {
         analyzePerEpoch?: boolean
@@ -400,7 +399,6 @@ export type AutoHyperoptSchedule = {
       attempts?: number | null
       analyzePerEpoch?: boolean
       optimizeRoi?: boolean
-      useExitSignal?: boolean
       stopDistanceMode?: string
     }
     selected: boolean
@@ -592,7 +590,7 @@ async function throwApiError(response: Response, message: string): Promise<never
   throw new Error(`${message}: ${detail}`)
 }
 
-export async function startHyperopt(payload: { pair: string; timeframe: string; strategyClass: string; steps: number; attempts: number; workers: number; resetPrevious?: boolean; historyMode?: 'candles' | 'days' | 'date_range'; historyValue?: number; startDate?: string; endDate?: string; hyperoptLoss?: string; spread?: string; slippage?: string; financingRatePerDayPercent?: string; commissionRatePercent?: string; positionSizeMode?: 'risk' | 'units' | 'account_amount'; positionSize?: string; stopDistanceMode?: 'static' | 'automatic'; stopLossMode?: 'pips' | 'percent' | 'money'; stopLossValue?: string; trailingStopLoss?: boolean; optimizeRoi?: boolean; analyzePerEpoch?: boolean; useExitSignal?: boolean; optimizeEmaTrendTimeperiod?: boolean; emaTrendCondition?: EmaTrendConditionSettings }): Promise<{ pair: string; status: string; attemptsTotal: number; workers: number }> {
+export async function startHyperopt(payload: { pair: string; timeframe: string; strategyClass: string; steps: number; attempts: number; workers: number; resetPrevious?: boolean; historyMode?: 'candles' | 'days' | 'date_range'; historyValue?: number; startDate?: string; endDate?: string; hyperoptLoss?: string; spread?: string; slippage?: string; financingRatePerDayPercent?: string; commissionRatePercent?: string; positionSizeMode?: 'risk' | 'units' | 'account_amount'; positionSize?: string; stopDistanceMode?: 'static' | 'automatic'; stopLossMode?: 'pips' | 'percent' | 'money'; stopLossValue?: string; trailingStopLoss?: boolean; optimizeRoi?: boolean; analyzePerEpoch?: boolean; optimizeEmaTrendTimeperiod?: boolean; emaTrendCondition?: EmaTrendConditionSettings }): Promise<{ pair: string; status: string; attemptsTotal: number; workers: number }> {
   const response = await fetch(buildApiUrl('/api/v1/hyperopt/start'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

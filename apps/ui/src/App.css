@@ -7287,15 +7287,6 @@
   color: #fcd34d;
 }
 
-.hyperopt-exit-options-fields .hyperopt-exit-option--signals {
-  border-color: rgba(52, 211, 153, 0.24);
-  background: linear-gradient(145deg, rgba(6, 78, 59, 0.22), rgba(2, 6, 23, 0.42));
-}
-
-.hyperopt-exit-options-fields .hyperopt-exit-option--signals > span {
-  color: #6ee7b7;
-}
-
 .hyperopt-exit-options-fields .hyperopt-exit-option--objective {
   border-color: rgba(192, 132, 252, 0.24);
   background: linear-gradient(145deg, rgba(88, 28, 135, 0.2), rgba(2, 6, 23, 0.42));

@@ -501,7 +501,7 @@ export function AutoHyperoptPage() {
                         <small className="auto-hyperopt-pair-meta-label">🛠 Hyperopt settings</small>
                         <strong>{item.settings?.attempts ?? '—'} attempts</strong>
                         <small>
-                          {item.settings?.stopDistanceMode ?? 'static'} stop · ROI {item.settings?.optimizeRoi === false ? 'off' : 'on'} · exit signals {item.settings?.useExitSignal === false ? 'off' : 'on'}
+                          {item.settings?.stopDistanceMode ?? 'static'} stop · ROI {item.settings?.optimizeRoi === false ? 'off' : 'on'}
                         </small>
                         <small>
                           Analyze per epoch {item.settings?.analyzePerEpoch === true ? 'on' : 'off'}

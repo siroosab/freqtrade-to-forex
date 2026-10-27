@@ -122,17 +122,12 @@ def test_strategy_loader_applies_pair_timeframe_and_checks_informatives() -> Non
         load_strategy("ForexEmaStrategy", "1d", "EUR/USD")
 
 
-def test_approved_strategy_exit_options_override_strategy_defaults() -> None:
-    approved = load_strategy(
-        "ForexMasterStrategy",
-        "15m",
-        "EUR/USD",
-        minimal_roi={"0": 0.01},
-        use_roi=False,
-        use_exit_signal=False,
-    )
-    assert approved.minimal_roi == {}
-    assert approved.use_exit_signal is False
+def test_strategy_exit_setting_remains_defined_by_the_strategy() -> None:
+    master_strategy = load_strategy("ForexMasterStrategy", "15m", "EUR/USD")
+    ema_cross_strategy = load_strategy("ForexEmaCrossStrategy", "15m", "EUR/USD")
+
+    assert master_strategy.use_exit_signal is True
+    assert ema_cross_strategy.use_exit_signal is False
 
 
 def test_live_ema_uses_forming_four_hour_close_without_changing_history() -> None:
@@ -481,6 +476,7 @@ class StopDistanceStrategy(IStrategy):
     timeframe = "5m"
     startup_candle_count = 2
     minimal_roi = {"0": 0.01}
+    use_exit_signal = False
 
     def populate_indicators(self, dataframe, metadata):
         return dataframe
@@ -531,7 +527,6 @@ class StopDistanceStrategy(IStrategy):
         stop_loss_value=stop_loss_value,
         trailing_stop_loss=True,
         optimize_roi=roi_enabled,
-        use_exit_signal=roi_enabled,
         max_attempts=2,
         hyperopt_loss="ProfitDrawDownHyperOptLoss",
     )
@@ -540,7 +535,7 @@ class StopDistanceStrategy(IStrategy):
         assert candidate["validationWinRate"] == "0.00"
         assert candidate["validationProfitPercent"] == "0.00"
         assert candidate["optimizeRoi"] is roi_enabled
-        assert candidate["useExitSignal"] is roi_enabled
+        assert candidate["useExitSignal"] is False
         if roi_enabled:
             assert candidate["minimal_roi"]
         else:

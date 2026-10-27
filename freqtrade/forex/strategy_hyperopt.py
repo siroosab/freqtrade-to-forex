@@ -150,7 +150,6 @@ def _evaluate_hyperopt_candidate(
         trailing_stop_loss=context.trailing_stop_loss,
         optimize_roi=context.optimize_roi,
         analyze_per_epoch=context.analyze_per_epoch,
-        use_exit_signal=context.use_exit_signal,
         spread=context.spread,
         slippage=context.slippage,
         financing_rate_per_day=context.financing_rate_per_day,
@@ -329,7 +328,6 @@ def _validate_hyperopt_boolean_options(
     *,
     optimize_roi: bool,
     analyze_per_epoch: bool,
-    use_exit_signal: bool,
     optimize_ema_trend_timeperiod: bool,
 ) -> None:
     if not all(
@@ -337,13 +335,12 @@ def _validate_hyperopt_boolean_options(
         for value in (
             optimize_roi,
             analyze_per_epoch,
-            use_exit_signal,
             optimize_ema_trend_timeperiod,
         )
     ):
         raise ValueError(
-            "optimize_roi, analyze_per_epoch, use_exit_signal, and "
-            "optimize_ema_trend_timeperiod must be booleans"
+            "optimize_roi, analyze_per_epoch, and optimize_ema_trend_timeperiod "
+            "must be booleans"
         )
 
 
@@ -644,7 +641,6 @@ def _create_candidate_evaluator(
     trailing_stop_loss: bool,
     optimize_roi: bool,
     analyze_per_epoch: bool,
-    use_exit_signal: bool,
     spread: Decimal,
     slippage: Decimal,
     financing_rate_per_day: Decimal,
@@ -663,7 +659,6 @@ def _create_candidate_evaluator(
             timeframe,
             pair,
             use_roi=optimize_roi,
-            use_exit_signal=use_exit_signal,
         )
         for name, value in candidate_values.items():
             parameter = deepcopy(parameters[name])
@@ -726,7 +721,6 @@ def run_strategy_hyperopt(
     optimize_stop_distance: bool = False,
     optimize_roi: bool = True,
     analyze_per_epoch: bool = False,
-    use_exit_signal: bool = True,
     optimize_ema_trend_timeperiod: bool = False,
     trailing_stop_loss: bool = False,
     slippage: Decimal = Decimal(0),
@@ -744,7 +738,7 @@ def run_strategy_hyperopt(
     workers: int = 1,
     ema_trend_condition: dict[str, object] | None = None,
 ) -> list[dict[str, object]]:
-    """Optimize strategy parameters and selected ROI/exit behavior on held-out candles."""
+    """Optimize strategy parameters and optional ROI settings on held-out candles."""
     if len(candles) < 40:
         raise ValueError("strategy hyperopt requires at least 40 candles")
     available_workers = hyperopt_max_workers()
@@ -759,7 +753,6 @@ def run_strategy_hyperopt(
     _validate_hyperopt_boolean_options(
         optimize_roi=optimize_roi,
         analyze_per_epoch=analyze_per_epoch,
-        use_exit_signal=use_exit_signal,
         optimize_ema_trend_timeperiod=optimize_ema_trend_timeperiod,
     )
     condition_settings = (
@@ -771,6 +764,7 @@ def run_strategy_hyperopt(
         optimize_ema_trend_timeperiod and condition_settings["enabled"] is True
     )
     strategy = load_strategy(strategy_class, timeframe, pair)
+    use_exit_signal = bool(getattr(strategy, "use_exit_signal", True))
     class_attributes: dict[str, object] = {}
     for strategy_type in reversed(type(strategy).__mro__):
         class_attributes.update(vars(strategy_type))

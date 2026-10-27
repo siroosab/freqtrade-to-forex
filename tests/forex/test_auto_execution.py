@@ -195,7 +195,7 @@ def test_oanda_instrument_parses_order_and_position_limits() -> None:
     assert instrument.maximum_position_size == Decimal(0)
 
 
-def _strategy_directory(tmp_path, monkeypatch) -> None:
+def _strategy_directory(tmp_path, monkeypatch, *, use_exit_signal: bool = True) -> None:
     directory = tmp_path / "strategies"
     directory.mkdir()
     (directory / "AutoTestStrategy.py").write_text(
@@ -205,6 +205,7 @@ class AutoTestStrategy(IStrategy):
     timeframe = "5m"
     startup_candle_count = 2
     can_short = True
+    use_exit_signal = __USE_EXIT_SIGNAL__
     entry_threshold = 0.0
     minimal_roi = {"0": 0.0005}
     stoploss = -0.50
@@ -229,7 +230,7 @@ class AutoTestStrategy(IStrategy):
         dataframe["exit_long"] = False
         dataframe["exit_short"] = False
         return dataframe
-""",
+""".replace("__USE_EXIT_SIGNAL__", repr(use_exit_signal)),
         encoding="utf-8",
     )
     monkeypatch.setenv("FOREX_STRATEGIES_DIR", str(directory))
@@ -1514,13 +1515,17 @@ async def test_approved_minimal_roi_closes_profitable_automated_trade(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("exit_signal_enabled", [True, False])
-async def test_approved_exit_signal_setting_overrides_strategy_default(
+@pytest.mark.parametrize("strategy_exit_signal_enabled", [True, False])
+@pytest.mark.parametrize("legacy_exit_signal_setting", [True, False])
+async def test_legacy_exit_signal_setting_does_not_override_strategy(
     tmp_path,
     monkeypatch,
-    exit_signal_enabled,
+    strategy_exit_signal_enabled,
+    legacy_exit_signal_setting,
 ) -> None:
-    _strategy_directory(tmp_path, monkeypatch)
+    _strategy_directory(
+        tmp_path, monkeypatch, use_exit_signal=strategy_exit_signal_enabled
+    )
     client = FakeOandaClient(_candles("long"))
     client.open_trades = [
         {
@@ -1535,7 +1540,7 @@ async def test_approved_exit_signal_setting_overrides_strategy_default(
     executor = _executor(client)
     executor.risk_configs["EUR/USD"]["takeProfit"] = None
     executor.setup["pair_approved_revisions"]["EUR_USD"]["hyperopt"] = {
-        "useExitSignal": exit_signal_enabled,
+        "useExitSignal": legacy_exit_signal_setting,
         "optimizeRoi": False,
     }
     monkeypatch.setattr(
@@ -1546,12 +1551,12 @@ async def test_approved_exit_signal_setting_overrides_strategy_default(
     await executor.run_cycle()
 
     assert client.closed_trade_ids == (
-        ["trade-exit-signal"] if exit_signal_enabled else []
+        ["trade-exit-signal"] if strategy_exit_signal_enabled else []
     )
 
 
 @pytest.mark.asyncio
-async def test_disabled_exit_signals_do_not_close_automated_trade_on_reversal(
+async def test_legacy_disabled_exit_signals_do_not_prevent_strategy_reversal_exit(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1580,8 +1585,9 @@ async def test_disabled_exit_signals_do_not_close_automated_trade_on_reversal(
 
     await executor.run_cycle()
 
-    assert client.closed_trade_ids == []
-    assert client.orders == []
+    assert client.closed_trade_ids == ["trade-reversal"]
+    assert len(client.orders) == 1
+    assert client.orders[0][0][1] < 0
 
 
 @pytest.mark.asyncio

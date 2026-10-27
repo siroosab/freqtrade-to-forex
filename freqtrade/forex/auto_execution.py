@@ -353,11 +353,6 @@ class OandaAutoStrategyExecutor:
                 if isinstance(parameters.get("optimizeRoi"), bool)
                 else None
             ),
-            use_exit_signal=(
-                parameters.get("useExitSignal")
-                if isinstance(parameters.get("useExitSignal"), bool)
-                else None
-            ),
         )
         informative_candles: dict[str, pd.DataFrame] = {}
         for informative_timeframe in strategy_required_informative_timeframes(

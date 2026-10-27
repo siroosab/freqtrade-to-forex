@@ -1161,7 +1161,8 @@ def test_hyperopt_approval_flows_into_chart_strategy(
 
     database_path = tmp_path / "hyperopt-approval.sqlite"
     optimize_roi = history_mode == "days"
-    use_exit_signal = optimize_roi
+    legacy_use_exit_signal = not optimize_roi
+    strategy_exit_signal = True
     candle_requests = []
     hyperopt_options = {}
 
@@ -1299,7 +1300,7 @@ def test_hyperopt_approval_flows_into_chart_strategy(
 
         @property
         def use_exit_signal(self):
-            return use_exit_signal
+            return strategy_exit_signal
 
         def signal(self, candles):
             signal = (
@@ -1335,7 +1336,7 @@ def test_hyperopt_approval_flows_into_chart_strategy(
                 "minimal_roi": {"0": 0.01} if kwargs.get("optimize_roi", True) else {},
                 "roi_parameters": {},
                 "optimizeRoi": kwargs.get("optimize_roi", True),
-                "useExitSignal": kwargs.get("use_exit_signal", True),
+                "useExitSignal": True,
                 "objective": "1.0",
                 "trainNetPl": "0.5",
                 "trainDrawdown": "0.1",
@@ -1390,18 +1391,13 @@ def test_hyperopt_approval_flows_into_chart_strategy(
                 "stopLossValue": "1.25",
                 "trailingStopLoss": trailing_stop_loss_enabled,
                 "analyzePerEpoch": analyze_per_epoch,
-                **(
-                    {}
-                    if optimize_roi and use_exit_signal
-                    else {
-                        "optimizeRoi": optimize_roi,
-                        "useExitSignal": use_exit_signal,
-                    }
-                ),
+                "optimizeRoi": optimize_roi,
+                "useExitSignal": legacy_use_exit_signal,
             },
         )
         assert started.status_code == 200, started.text
         assert hyperopt_options["analyze_per_epoch"] is analyze_per_epoch
+        assert "use_exit_signal" not in hyperopt_options
 
         status_url = (
             "/api/v1/hyperopt/status?pair=EUR%2FUSD"
@@ -1435,7 +1431,7 @@ def test_hyperopt_approval_flows_into_chart_strategy(
         assert status["report"]["stopLoss"] == expected_stop_loss
         assert status["report"]["trailingStopLoss"] is trailing_stop_loss_enabled
         assert status["report"]["optimizeRoi"] is optimize_roi
-        assert status["report"]["useExitSignal"] is use_exit_signal
+        assert status["report"]["useExitSignal"] is True
         assert all(
             candidate["stopLoss"] == expected_stop_loss
             for candidate in status["report"]["candidates"]
@@ -1537,7 +1533,7 @@ def test_hyperopt_approval_flows_into_chart_strategy(
             assert automatic_status["report"]["runSettings"]["analyzePerEpoch"] is analyze_per_epoch
             assert hyperopt_options["analyze_per_epoch"] is analyze_per_epoch
             assert automatic_status["report"]["optimizeRoi"] is optimize_roi
-            assert automatic_status["report"]["useExitSignal"] is use_exit_signal
+            assert automatic_status["report"]["useExitSignal"] is True
             automatic_review = scoped_client.get(
                 "/api/v1/strategy/review"
                 "?pair=EUR%2FUSD&timeframe=M15&strategy_class=ForexMasterStrategy"
@@ -1628,7 +1624,7 @@ def test_hyperopt_approval_flows_into_chart_strategy(
         {"0": 0.01} if optimize_roi else {}
     )
     assert approved.json()["approvedRevision"]["hyperopt"]["optimizeRoi"] is optimize_roi
-    assert approved.json()["approvedRevision"]["hyperopt"]["useExitSignal"] is use_exit_signal
+    assert "useExitSignal" not in approved.json()["approvedRevision"]["hyperopt"]
     assert approved.json()["approvedRevision"]["hyperopt"]["stopLoss"] == expected_stop_loss
     assert (
         approved.json()["approvedRevision"]["hyperopt"]["trailingStopLoss"]
@@ -1639,7 +1635,7 @@ def test_hyperopt_approval_flows_into_chart_strategy(
     assert approved_settings["analyzePerEpoch"] is analyze_per_epoch
     assert approved_settings["stopDistanceMode"] == stop_distance_mode
     assert approved_settings["optimizeRoi"] is optimize_roi
-    assert approved_settings["useExitSignal"] is use_exit_signal
+    assert "useExitSignal" not in approved_settings
     assert approved_settings["spread"] == "0.0002"
     assert schedule_response.status_code == 200, schedule_response.text
     saved_schedule = schedule_response.json()
@@ -1659,7 +1655,7 @@ def test_hyperopt_approval_flows_into_chart_strategy(
     assert saved_schedule["availablePairs"][0]["settings"]["analyzePerEpoch"] is analyze_per_epoch
     assert saved_schedule["availablePairs"][0]["settings"]["stopDistanceMode"] == stop_distance_mode
     assert saved_schedule["availablePairs"][0]["settings"]["optimizeRoi"] is optimize_roi
-    assert saved_schedule["availablePairs"][0]["settings"]["useExitSignal"] is use_exit_signal
+    assert "useExitSignal" not in saved_schedule["availablePairs"][0]["settings"]
     assert saved_schedule["scheduler"]["serverNow"]
     assert saved_schedule["scheduler"]["serverTimezone"]
     assert saved_schedule["scheduler"]["nextRunAt"]
@@ -1682,7 +1678,7 @@ def test_hyperopt_approval_flows_into_chart_strategy(
     assert hyperopt_options["stop_loss_value"] == Decimal("1.25")
     assert hyperopt_options["trailing_stop_loss"] is trailing_stop_loss_enabled
     assert hyperopt_options["optimize_roi"] is optimize_roi
-    assert hyperopt_options["use_exit_signal"] is use_exit_signal
+    assert "use_exit_signal" not in hyperopt_options
     assert hyperopt_options["workers"] == 1
     assert all(
         "stopLoss" not in candidate["parameters"]
@@ -1802,11 +1798,11 @@ def test_hyperopt_rejects_invalid_cost_settings(tmp_path):
     assert invalid_trailing_stop.status_code == 400
     assert "trailingStopLoss must be a boolean" in invalid_trailing_stop.json()["detail"]
     assert invalid_roi_toggle.status_code == 400
-    assert "optimizeRoi, analyzePerEpoch, and useExitSignal must be booleans" in (
+    assert "optimizeRoi and analyzePerEpoch must be booleans" in (
         invalid_roi_toggle.json()["detail"]
     )
     assert invalid_analyze_per_epoch.status_code == 400
-    assert "optimizeRoi, analyzePerEpoch, and useExitSignal must be booleans" in (
+    assert "optimizeRoi and analyzePerEpoch must be booleans" in (
         invalid_analyze_per_epoch.json()["detail"]
     )
     assert invalid_ema_toggle.status_code == 400
@@ -2418,7 +2414,7 @@ def test_backtest_run_uses_requested_candles(monkeypatch, tmp_path):
     assert approved_trailing_payload["execution"]["configSource"] == "approved-hyperopt"
     assert approved_trailing_payload["minimalRoi"] == {}
     assert approved_trailing_payload["execution"]["useRoi"] is False
-    assert approved_trailing_payload["execution"]["useExitSignal"] is False
+    assert approved_trailing_payload["execution"]["useExitSignal"] is True
 
     disabled_config = json.loads(approved_config_path.read_text(encoding="utf-8"))
     disabled_config["pair_approved_revisions"]["EUR_USD"]["hyperopt"]["trailingStopLoss"] = False

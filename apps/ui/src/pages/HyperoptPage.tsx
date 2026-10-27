@@ -160,7 +160,6 @@ export function HyperoptPage() {
   const [trailingStopLoss, setTrailingStopLoss] = useState(true)
   const [optimizeRoi, setOptimizeRoi] = useState(false)
   const [analyzePerEpoch, setAnalyzePerEpoch] = useState(false)
-  const [useExitSignal, setUseExitSignal] = useState(true)
   const [emaTrendEnabled, setEmaTrendEnabled] = useState(true)
   const [emaTrendTimeframe, setEmaTrendTimeframe] = useState<(typeof EMA_TREND_TIMEFRAMES)[number]>('1h')
   const [emaTrendTimeperiod, setEmaTrendTimeperiod] = useState(7)
@@ -519,7 +518,6 @@ export function HyperoptPage() {
     trailingStopLoss,
     optimizeRoi,
     analyzePerEpoch,
-    useExitSignal,
     optimizeEmaTrendTimeperiod: emaTrendEnabled && emaTrendTimeperiodMode === 'automatic',
     emaTrendCondition,
     stopLossMode: stopDistanceMode === 'automatic' ? 'pips' : stopLossMode,
@@ -971,10 +969,10 @@ export function HyperoptPage() {
               )}
               {backtest.execution && (
                 <div>
-                  <span>Approved exit behavior</span>
+                  <span>Applied exit behavior</span>
                   <strong>
                     ROI {backtest.execution.useRoi ? 'enabled' : 'disabled'} · strategy exit signals {backtest.execution.useExitSignal ? 'enabled' : 'disabled'}
-                    {backtest.execution.configSource === 'approved-hyperopt' ? ' · approved Hyperopt' : ''}
+                    {backtest.execution.configSource === 'approved-hyperopt' ? ' · approved ROI' : ''}
                   </strong>
                 </div>
               )}
@@ -1118,8 +1116,8 @@ export function HyperoptPage() {
               <div className="hyperopt-exit-options-heading">
                 <span aria-hidden="true">🎛️</span>
                 <div>
-                  <h4 id="hyperopt-exit-options-title">Exit strategy &amp; objective</h4>
-                  <p>Choose which exit behavior and scoring goal Hyperopt should evaluate.</p>
+                  <h4 id="hyperopt-exit-options-title">Exit behavior &amp; objective</h4>
+                  <p>Choose the ROI and scoring settings. Strategy exit signals follow the strategy definition.</p>
                 </div>
               </div>
               <div className="hyperopt-exit-options-fields">
@@ -1145,18 +1143,6 @@ export function HyperoptPage() {
                   />
                   <small>
                     When enabled, Hyperopt searches ROI targets and includes the approved ROI schedule in Backtest and live trading. Disabled means ROI exits are off, regardless of the strategy default.
-                  </small>
-                </label>
-                <label className="field-block hyperopt-exit-option hyperopt-exit-option--signals">
-                  <span>🚪 Use strategy exit signals</span>
-                  <input
-                    className="trailing-stop-checkbox"
-                    type="checkbox"
-                    checked={useExitSignal}
-                    onChange={(event) => setUseExitSignal(event.target.checked)}
-                  />
-                  <small>
-                    When enabled, signal-based and explicit strategy exits are evaluated. The approved setting overrides the strategy default in Backtest and live trading.
                   </small>
                 </label>
                 <label className="field-block hyperopt-exit-option hyperopt-exit-option--objective">
@@ -1473,7 +1459,7 @@ export function HyperoptPage() {
                         <div><span>Stop loss</span><strong>{result.stopLoss.value} {result.stopLoss.unit} · {result.stopLoss.optimized ? 'optimized' : 'static'}</strong></div>
                       )}
                       <div><span>Trailing stop</span><strong>{result.trailingStopLoss ? 'Enabled' : 'Disabled'}</strong></div>
-                      <div><span>ROI / exit signals</span><strong>ROI {result.optimizeRoi === false ? 'disabled' : 'enabled'} · exit signals {result.useExitSignal === false ? 'disabled' : 'enabled'}</strong></div>
+                      <div><span>ROI / strategy exit signals</span><strong>ROI {result.optimizeRoi === false ? 'disabled' : 'enabled'} · exit signals {result.useExitSignal === false ? 'disabled' : 'enabled'}</strong></div>
                       <div><span>Best parameters by candidate</span><strong>{result.candidates.slice(0, 3).map((candidate) => `#${candidate.rank}: ${Object.entries(candidate.parameters).map(([key, value]) => `${key}=${value}`).join(', ')}`).join(' · ') || 'No candidate details'}</strong></div>
                       {result.emaTrendCondition?.enabled && (
                         <div>
