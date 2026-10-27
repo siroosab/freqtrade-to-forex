@@ -112,11 +112,13 @@ class ForexEmaCrossStrategy(IStrategy):
         dataframe["enter_long"] = (
         (dataframe["count_low"] == 0)
         & (dataframe["count_low"].shift(1)>0)
+        &(dataframe["close"]>dataframe["EM_AV"])
         )
 
         dataframe["enter_short"] = (
         (dataframe["count_hi"] == 0)
         & (dataframe["count_hi"].shift(1)>0)
+        &(dataframe["close"]<dataframe["EM_AV"])
         )
 
         return dataframe
