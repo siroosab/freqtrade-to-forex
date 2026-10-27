@@ -111,6 +111,13 @@ def _is_trailing_recovery_improving(
     return current_pnl > initial_pnl and current_pnl > minute_ago_pnl
 
 
+def _trailing_recovery_should_close_at_decision(
+    current_pnl: Decimal,
+    clearly_improving: bool,
+) -> bool:
+    return current_pnl > 0 or not clearly_improving
+
+
 def _trailing_recovery_next_distance(
     side: str,
     entry_price: Decimal,
@@ -4245,7 +4252,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             current_pnl,
                             minute_ago,
                         )
-                        if not clearly_improving:
+                        if _trailing_recovery_should_close_at_decision(
+                            current_pnl,
+                            clearly_improving,
+                        ):
+                            profitable_exit = current_pnl > 0
                             close_result = await client.close_trade(trade_id)
                             fill = close_result.get("orderFillTransaction") or {}
                             if not fill:
@@ -4261,8 +4272,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 {
                                     "status": "closed",
                                     "message": (
-                                        "No clear improvement after 10 active market minutes; "
-                                        "position closed."
+                                        "Position closed in profit after 10 active market "
+                                        "minutes."
+                                        if profitable_exit
+                                        else (
+                                            "No clear improvement after 10 active market "
+                                            "minutes; position closed."
+                                        )
                                     ),
                                     "closedAt": now.isoformat(),
                                     "fillPrice": fill.get("price"),
@@ -4289,7 +4305,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 "positions.trailing_recovery.close",
                                 details={
                                     "tradeId": trade_id,
-                                    "reason": "no_clear_improvement_after_10_minutes",
+                                    "reason": (
+                                        "profit_after_10_minutes"
+                                        if profitable_exit
+                                        else "no_clear_improvement_after_10_minutes"
+                                    ),
                                     "fillPrice": fill.get("price"),
                                 },
                                 username="system",

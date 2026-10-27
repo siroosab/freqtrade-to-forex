@@ -18,6 +18,7 @@ from freqtrade.forex.api import (
     _parse_hyperopt_workers,
     _trailing_recovery_next_distance,
     _trailing_recovery_price_result,
+    _trailing_recovery_should_close_at_decision,
     app,
     create_app,
     format_hyperopt_report,
@@ -43,6 +44,25 @@ def test_trailing_recovery_requires_improvement_from_start_and_recent_rise(
         Decimal("-1.50"),
         Decimal(current_pnl),
         Decimal(minute_ago_pnl),
+    ) is expected
+
+
+@pytest.mark.parametrize(
+    ("current_pnl", "clearly_improving", "expected"),
+    [
+        ("0.01", True, True),
+        ("0.01", False, True),
+        ("-0.01", True, False),
+        ("-0.01", False, True),
+        ("0.00", True, False),
+    ],
+)
+def test_trailing_recovery_closes_at_ten_minutes_when_profitable(
+    current_pnl, clearly_improving, expected
+):
+    assert _trailing_recovery_should_close_at_decision(
+        Decimal(current_pnl),
+        clearly_improving,
     ) is expected
 
 
