@@ -39,7 +39,7 @@ class ForexEmaCrossStrategy(IStrategy):
     #    space="buy",
     #)
     entry_ema_timeperiod = CategoricalParameter(  #ema_timeperiod
-        list(range(2, 5)),
+        list(range(2, 14)),
         default=5,
         space="buy",
     )
@@ -110,14 +110,14 @@ class ForexEmaCrossStrategy(IStrategy):
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         dataframe["enter_long"] = (
-        (dataframe["count_low"] == 0)
-        & (dataframe["count_low"].shift(1)>0)
+        (dataframe["count_hi"] < 25)
+        & (dataframe["count_hi"].shift(1)>=25)
         &(dataframe["close"]>dataframe["EM_AV"])
         )
 
         dataframe["enter_short"] = (
-        (dataframe["count_hi"] == 0)
-        & (dataframe["count_hi"].shift(1)>0)
+        (dataframe["count_low"] < 25)
+        & (dataframe["count_low"].shift(1)>=25)
         &(dataframe["close"]<dataframe["EM_AV"])
         )
 
@@ -127,6 +127,6 @@ class ForexEmaCrossStrategy(IStrategy):
         fast_ema = dataframe[f"exit_ema_x_{self.exit_fast_ema_index.value}"]
         slow_ema = dataframe[f"exit_ema_x_{self.exit_slow_ema_index.value}"]
 
-        dataframe["exit_long"] = qtpylib.crossed_below(fast_ema, slow_ema).fillna(False)
-        dataframe["exit_short"] = qtpylib.crossed_above(fast_ema, slow_ema).fillna(False)
+        dataframe["exit_long"] = (qtpylib.crossed_below(fast_ema, slow_ema).fillna(False)&(False))
+        dataframe["exit_short"] = (qtpylib.crossed_above(fast_ema, slow_ema).fillna(False)&(False))
         return dataframe
