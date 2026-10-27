@@ -26,7 +26,7 @@ class ForexEmaCrossStrategy(IStrategy):
     }
     stoploss = -0.50
     process_only_new_candles = True
-    use_exit_signal = True
+    use_exit_signal = False
     #Entry
     #entry_fast_ema_index = CategoricalParameter(
     #    list(range(5, 7)),
@@ -43,7 +43,7 @@ class ForexEmaCrossStrategy(IStrategy):
         default=5,
         space="buy",
     )
-    count_reset_threshold = IntParameter(1, 29, default=4, space="buy")
+    count_reset_threshold = IntParameter(7, 15, default=9, space="buy")
    # rolling_mean = CategoricalParameter(
    #     list(range(0, 7)),
    #     default=0,
@@ -55,16 +55,19 @@ class ForexEmaCrossStrategy(IStrategy):
         list(range(3, 5)),
         default=4,
         space="sell",
+        optimize=False,
     )
     exit_slow_ema_index = CategoricalParameter(
         list(range(7, 9)),
         default=8,
         space="sell",
+        optimize=False,
     )
     exit_ema_timeperiod = CategoricalParameter(  #ema_timeperiod
         list(range(4, 6)),
         default=5,
         space="sell",
+        optimize=False,
     )
 
     def __init__(self, config: dict | None = None) -> None:
