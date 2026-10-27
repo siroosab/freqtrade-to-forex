@@ -50,11 +50,13 @@ from freqtrade.forex.config import (
 )
 from freqtrade.forex.email_notifications import (
     EMAIL_EVENT_TYPES,
+    GMAIL_SMTP_HOST,
+    GMAIL_SMTP_PORT,
     EmailNotificationError,
     default_email_notification_settings,
     load_email_notification_settings,
     save_email_notification_settings,
-    send_resend_email,
+    send_gmail_email,
     validate_email_notification_settings,
 )
 from freqtrade.forex.health import OandaHealthCheck
@@ -546,7 +548,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     )
     email_notification_settings_path = Path(
         os.environ.get(
-            "RESEND_NOTIFICATION_SETTINGS_PATH",
+            "EMAIL_NOTIFICATION_SETTINGS_PATH",
             str(ledger_path.parent / "email-notifications.json"),
         )
     )
@@ -656,8 +658,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         return {
             "enabled": email_notification_settings.get("enabled") is True,
             "recipientEmail": str(email_notification_settings.get("recipientEmail", "")),
-            "fromEmail": str(email_notification_settings.get("fromEmail", "onboarding@resend.dev")),
-            "apiKeyConfigured": bool(email_notification_settings.get("apiKey")),
+            "smtpUsername": str(email_notification_settings.get("smtpUsername", "")),
+            "smtpHost": GMAIL_SMTP_HOST,
+            "smtpPort": GMAIL_SMTP_PORT,
+            "appPasswordConfigured": bool(email_notification_settings.get("smtpAppPassword")),
             "events": {
                 event_type: (
                     isinstance(events, dict) and events.get(event_type) is True
@@ -678,10 +682,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             or events.get(event_type) is not True
         ):
             return
-        api_key = email_notification_settings.get("apiKey")
+        smtp_username = email_notification_settings.get("smtpUsername")
+        app_password = email_notification_settings.get("smtpAppPassword")
         recipient = email_notification_settings.get("recipientEmail")
-        sender = email_notification_settings.get("fromEmail")
-        if not all(isinstance(value, str) and value for value in (api_key, recipient, sender)):
+        if (
+            not isinstance(smtp_username, str)
+            or not smtp_username
+            or not isinstance(app_password, str)
+            or not app_password
+            or not isinstance(recipient, str)
+            or not recipient
+        ):
             logger.error(
                 "Email notification %s is enabled but its configuration is incomplete",
                 event_type,
@@ -703,9 +714,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         )
         try:
             await asyncio.to_thread(
-                send_resend_email,
-                api_key,
-                sender,
+                send_gmail_email,
+                smtp_username,
+                app_password,
                 recipient,
                 f"FX Control · {title}",
                 message,
@@ -4673,7 +4684,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "enabled": updated_settings["enabled"],
                 "recipientEmail": updated_settings["recipientEmail"],
                 "events": updated_settings["events"],
-                "apiKeyConfigured": bool(updated_settings["apiKey"]),
+                "appPasswordConfigured": bool(updated_settings["smtpAppPassword"]),
             },
             role=user_role,
             allowed=True,
@@ -4698,30 +4709,30 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     "recipientEmail": payload.get(
                         "recipientEmail", email_notification_settings.get("recipientEmail", "")
                     ),
-                    "fromEmail": payload.get(
-                        "fromEmail", email_notification_settings.get("fromEmail", "")
+                    "smtpUsername": payload.get(
+                        "smtpUsername", email_notification_settings.get("smtpUsername", "")
                     ),
-                    "apiKey": payload.get("apiKey", ""),
+                    "appPassword": payload.get("appPassword", ""),
                     "events": events,
                 },
                 email_notification_settings,
             )
         except EmailNotificationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if not test_settings["apiKey"]:
+        if not test_settings["smtpAppPassword"]:
             raise HTTPException(
-                status_code=400, detail="Enter a Resend API key before testing"
+                status_code=400, detail="Enter a Gmail App Password before testing"
             )
         try:
-            email_id = await asyncio.to_thread(
-                send_resend_email,
-                str(test_settings["apiKey"]),
-                str(test_settings["fromEmail"]),
+            await asyncio.to_thread(
+                send_gmail_email,
+                str(test_settings["smtpUsername"]),
+                str(test_settings["smtpAppPassword"]),
                 str(test_settings["recipientEmail"]),
-                "FX Control · Resend connection test",
+                "FX Control · Gmail SMTP connection test",
                 (
                     "<div style=\"font-family:Arial,sans-serif\">"
-                    "<h2>✅ Resend connection successful</h2>"
+                    "<h2>✅ Gmail SMTP connection successful</h2>"
                     "<p>Your FX Control email notification settings can send messages.</p>"
                     "</div>"
                 ),
@@ -4730,11 +4741,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         record_audit_event(
             "notifications.email_test_sent",
-            details={"recipientEmail": test_settings["recipientEmail"]},
+            details={
+                "recipientEmail": test_settings["recipientEmail"],
+                "smtpUsername": test_settings["smtpUsername"],
+            },
             role=user_role,
             allowed=True,
         )
-        return {"sent": True, "emailId": email_id}
+        return {"sent": True, "message": "Test email sent using Gmail SMTP"}
 
     @app.get("/api/v1/settings")
     async def settings() -> dict:

@@ -7,7 +7,7 @@ import {
   getServerExecutionStatus,
   getSettings,
   saveEmailNotificationSettings,
-  sendResendTestEmail,
+  sendGmailSmtpTestEmail,
   type EmailNotificationEvent,
 } from '../api/mockApi'
 import { useUiStore } from '../store/useUiStore'
@@ -91,8 +91,9 @@ export function SettingsPage() {
   const initialEmailForm = {
     enabled: emailSettingsQuery.data?.enabled ?? false,
     recipientEmail: emailSettingsQuery.data?.recipientEmail ?? '',
-    fromEmail: emailSettingsQuery.data?.fromEmail ?? 'onboarding@resend.dev',
-    apiKey: '',
+    smtpUsername: emailSettingsQuery.data?.smtpUsername ?? '',
+    appPassword: '',
+    clearAppPassword: false,
     events: emailSettingsQuery.data?.events ?? emptyEmailEvents(),
   }
   const [emailForm, setEmailForm] = useState<Partial<typeof initialEmailForm> | null>(null)
@@ -108,14 +109,15 @@ export function SettingsPage() {
         ...current,
         enabled: settings.enabled,
         recipientEmail: settings.recipientEmail,
-        fromEmail: settings.fromEmail,
-        apiKey: '',
+        smtpUsername: settings.smtpUsername,
+        appPassword: '',
+        clearAppPassword: false,
         events: settings.events,
       }))
       queryClient.setQueryData(['email-notification-settings'], settings)
     },
   })
-  const testEmailMutation = useMutation({ mutationFn: sendResendTestEmail })
+  const testEmailMutation = useMutation({ mutationFn: sendGmailSmtpTestEmail })
 
   const saveEmailSettings = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -208,15 +210,15 @@ export function SettingsPage() {
       <section className="panel page-panel email-notification-panel">
         <div className="settings-section-heading">
           <div>
-            <p className="eyebrow">📬 RESEND EMAIL</p>
+            <p className="eyebrow">📬 GMAIL SMTP</p>
             <h3>Email delivery settings</h3>
-            <p className="settings-intro">Connect Resend and send selected Forex events to your inbox.</p>
+            <p className="settings-intro">Connect Gmail securely and choose which Forex events arrive in your inbox.</p>
           </div>
-          <span className={`pill ${emailSettingsQuery.data?.apiKeyConfigured ? 'positive' : 'neutral'}`}>
+          <span className={`pill ${emailSettingsQuery.data?.appPasswordConfigured ? 'positive' : 'neutral'}`}>
             {emailSettingsQuery.isLoading
               ? 'Loading'
-              : emailSettingsQuery.data?.apiKeyConfigured
-                ? '🔐 API key saved'
+              : emailSettingsQuery.data?.appPasswordConfigured
+                ? '🔐 App Password saved'
                 : '⚪ Not connected'}
           </span>
         </div>
@@ -240,34 +242,60 @@ export function SettingsPage() {
               <small>Notifications are delivered to this address.</small>
             </label>
             <label className="field-block">
-              <span>✉️ Sender email</span>
+              <span>📧 Gmail account</span>
               <input
                 autoComplete="off"
-                onChange={(event) => setEmailForm((current) => ({ ...current, fromEmail: event.target.value }))}
-                placeholder="alerts@yourdomain.com"
+                onChange={(event) => setEmailForm((current) => ({ ...current, smtpUsername: event.target.value }))}
+                placeholder="your-account@gmail.com"
                 required
                 type="email"
-                value={form.fromEmail}
+                value={form.smtpUsername}
               />
-              <small>Use a sender verified in Resend. The onboarding sender is for testing.</small>
+              <small>This Gmail address signs in to Gmail SMTP and appears as the sender.</small>
             </label>
           </div>
 
-          <label className="field-block email-api-key">
-            <span>🔑 Resend API key</span>
+          <div className="email-smtp-summary" aria-label="Gmail SMTP connection details">
+            <div>
+              <span>🌐 SMTP server</span>
+              <strong>{emailSettingsQuery.data?.smtpHost ?? 'smtp.gmail.com'}</strong>
+            </div>
+            <div>
+              <span>🔒 Port and encryption</span>
+              <strong>{emailSettingsQuery.data?.smtpPort ?? 587} · STARTTLS</strong>
+            </div>
+          </div>
+
+          <label className="field-block email-app-password">
+            <span>🔑 Gmail App Password</span>
             <input
               autoComplete="new-password"
-              onChange={(event) => setEmailForm((current) => ({ ...current, apiKey: event.target.value }))}
-              placeholder={emailSettingsQuery.data?.apiKeyConfigured ? 'Saved securely — enter a new key to rotate it' : 're_••••••••••••••••'}
+              onChange={(event) => setEmailForm((current) => ({ ...current, appPassword: event.target.value, clearAppPassword: false }))}
+              placeholder={emailSettingsQuery.data?.appPasswordConfigured ? 'Saved securely — enter a new App Password to replace it' : '16-character App Password'}
               type="password"
-              value={form.apiKey}
+              value={form.appPassword}
             />
             <small>
-              {emailSettingsQuery.data?.apiKeyConfigured
-                ? 'The saved key is never shown again. Leave blank to keep using it.'
-                : 'Create an API key in Resend, then paste it here. It is stored on the server and never sent back to this page.'}
+              {emailSettingsQuery.data?.appPasswordConfigured
+                ? 'The saved App Password is never shown again. Leave blank to keep using it.'
+                : 'Create a Google App Password and paste it here. It is stored on the server and never sent back to this page.'}
             </small>
           </label>
+          {emailSettingsQuery.data?.appPasswordConfigured && (
+            <button
+              className="email-remove-password"
+              disabled={saveEmailMutation.isPending}
+              onClick={() => saveEmailMutation.mutate({
+                ...form,
+                enabled: false,
+                appPassword: '',
+                clearAppPassword: true,
+              })}
+              type="button"
+            >
+              🗑️ Remove saved App Password and disable email
+            </button>
+          )}
 
           <label className="email-enable-toggle">
             <input
@@ -287,15 +315,15 @@ export function SettingsPage() {
           <div className="email-action-row">
             <button
               className="secondary-action"
-              disabled={testEmailMutation.isPending || !form.recipientEmail || !form.fromEmail}
+              disabled={testEmailMutation.isPending || !form.recipientEmail || !form.smtpUsername}
               onClick={() => testEmailMutation.mutate({
                 recipientEmail: form.recipientEmail,
-                fromEmail: form.fromEmail,
-                apiKey: form.apiKey,
+                smtpUsername: form.smtpUsername,
+                appPassword: form.appPassword,
               })}
               type="button"
             >
-              {testEmailMutation.isPending ? '⏳ Sending test…' : '🧪 Test Resend API'}
+              {testEmailMutation.isPending ? '⏳ Sending test…' : '🧪 Test Gmail SMTP'}
             </button>
             <button className="primary-action" disabled={saveEmailMutation.isPending} type="submit">
               {saveEmailMutation.isPending ? '⏳ Saving…' : '💾 Save notification settings'}
@@ -312,7 +340,7 @@ export function SettingsPage() {
             <p className="email-feedback error" role="alert">{testEmailMutation.error.message}</p>
           )}
           {testEmailMutation.isSuccess && (
-            <p className="email-feedback success" role="status">✅ Test email accepted by Resend (ID: {testEmailMutation.data.emailId}).</p>
+            <p className="email-feedback success" role="status">✅ Test email sent using Gmail SMTP.</p>
           )}
         </form>
 
@@ -352,8 +380,8 @@ export function SettingsPage() {
         <div className="email-provider-note">
           <span aria-hidden="true">🛡️</span>
           <p>
-            Email credentials remain on the server. Resend may require a verified sending domain;
-            <a href="https://resend.com/docs/dashboard/domains/introduction" rel="noreferrer" target="_blank"> learn about sender domains ↗</a>.
+            Gmail SMTP uses encrypted STARTTLS. Your App Password stays on the server;
+            <a href="https://myaccount.google.com/apppasswords" rel="noreferrer" target="_blank"> create or manage a Google App Password ↗</a>.
           </p>
         </div>
       </section>

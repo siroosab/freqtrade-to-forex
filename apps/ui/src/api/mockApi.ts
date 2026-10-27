@@ -67,8 +67,10 @@ export type EmailNotificationEvent = (typeof EMAIL_NOTIFICATION_EVENT_KEYS)[numb
 export type EmailNotificationSettings = {
   enabled: boolean
   recipientEmail: string
-  fromEmail: string
-  apiKeyConfigured: boolean
+  smtpUsername: string
+  smtpHost: string
+  smtpPort: number
+  appPasswordConfigured: boolean
   events: Record<EmailNotificationEvent, boolean>
 }
 export type MarketStatus = {
@@ -1108,9 +1110,9 @@ export async function saveEmailNotificationSettings(
   settings: {
     enabled: boolean
     recipientEmail: string
-    fromEmail: string
-    apiKey: string
-    clearApiKey?: boolean
+    smtpUsername: string
+    appPassword: string
+    clearAppPassword?: boolean
     events: Record<EmailNotificationEvent, boolean>
   },
 ): Promise<EmailNotificationSettings> {
@@ -1127,11 +1129,11 @@ export async function saveEmailNotificationSettings(
   return response.json() as Promise<EmailNotificationSettings>
 }
 
-export async function sendResendTestEmail(settings: {
+export async function sendGmailSmtpTestEmail(settings: {
   recipientEmail: string
-  fromEmail: string
-  apiKey: string
-}): Promise<{ sent: boolean; emailId: string }> {
+  smtpUsername: string
+  appPassword: string
+}): Promise<{ sent: boolean; message: string }> {
   const response = await fetch(buildApiUrl('/api/v1/notifications/email/test'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1140,9 +1142,9 @@ export async function sendResendTestEmail(settings: {
   if (!response.ok) {
     let detail = `HTTP ${response.status}`
     try { detail = ((await response.json()) as { detail?: string }).detail ?? detail } catch { /* status is enough */ }
-    throw new Error(`Resend test failed: ${detail}`)
+    throw new Error(`Gmail SMTP test failed: ${detail}`)
   }
-  return response.json() as Promise<{ sent: boolean; emailId: string }>
+  return response.json() as Promise<{ sent: boolean; message: string }>
 }
 
 export type SetupStatus = {

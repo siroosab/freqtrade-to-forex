@@ -106,6 +106,50 @@ python -m uvicorn freqtrade.forex.api:app --host 0.0.0.0 --port 8090
 این API build production رابط React را نیز از همان پورت سرو می‌کند؛ بنابراین
 برای استفاده معمول روی VPS نیازی به اجرای جداگانه Vite یا پورت `5173` نیست.
 
+### ارسال ایمیل با Gmail SMTP
+
+این راهنما ارسال اعلان‌های ایمیلی از سرور Ubuntu با استفاده از Gmail SMTP و
+Python را توضیح می‌دهد.
+
+#### ۱. فعال‌کردن تأیید دومرحله‌ای
+
+وارد تنظیمات امنیتی حساب Google شوید و **2-Step Verification** را فعال کنید:
+
+https://myaccount.google.com/security
+
+#### ۲. ساخت App Password
+
+از صفحه زیر یک App Password بسازید و نامی مثل `Ubuntu Bot` برای آن انتخاب
+کنید:
+
+https://myaccount.google.com/apppasswords
+
+Google یک رمز ۱۶ کاراکتری نمایش می‌دهد. آن را همان زمان در یک password manager
+مطمئن ذخیره کنید؛ App Password را در مخزن، اسکرین‌شات یا پیام عمومی قرار ندهید.
+برای ایجاد App Password، تأیید دومرحله‌ای باید فعال باشد.
+
+#### ۳. پیکربندی اعلان‌ها در پنل
+
+با حساب admin وارد `/login` شوید و از **Settings → Email delivery settings**
+این موارد را وارد کنید:
+
+- **Recipient email**: آدرسی که اعلان‌ها باید به آن ارسال شوند.
+- **Gmail account**: همان آدرس Gmail که App Password برای آن ساخته شده است.
+- **Gmail App Password**: رمز ۱۶ کاراکتری مرحلهٔ قبل. فاصله‌های بین گروه‌های
+  رمز هنگام ارسال حذف می‌شوند.
+- رویدادهایی که می‌خواهید اعلان آن‌ها را دریافت کنید.
+
+روی **Test Gmail SMTP** بزنید تا یک ایمیل واقعی آزمایشی ارسال شود؛ سپس تنظیمات
+را ذخیره و اعلان‌ها را فعال کنید. رمز در سرور ذخیره می‌شود و دوباره در رابط
+نمایش داده نمی‌شود. ارتباط با `smtp.gmail.com:587` و رمزنگاری STARTTLS انجام
+می‌شود. برای حذف App Password ذخیره‌شده، **Remove saved App Password and
+disable email** را انتخاب کنید.
+
+فایل تنظیمات ایمیل به‌صورت پیش‌فرض در
+`user_data/oanda/email-notifications.json` ذخیره می‌شود. در صورت نیاز می‌توانید
+مسیر آن را با متغیر محیطی `EMAIL_NOTIFICATION_SETTINGS_PATH` تغییر دهید. فایل
+را در Git commit یا در اختیار دیگران قرار ندهید.
+
 ### احراز هویت رابط و API
 
 نصب اولیهٔ پروژه این دو حساب را در `user_data/config.json` اضافه می‌کند؛ اگر

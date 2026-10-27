@@ -1,16 +1,19 @@
-"""Resend-backed email notifications for Forex operations."""
+"""Gmail SMTP email notifications for Forex operations."""
 
 from __future__ import annotations
 
+import email.message
 import json
 import os
 import re
+import smtplib
+import ssl
 import tempfile
 from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 
 
+GMAIL_SMTP_HOST = "smtp.gmail.com"
+GMAIL_SMTP_PORT = 587
 EMAIL_EVENT_TYPES = (
     "auto_trade_opened",
     "auto_trade_closed",
@@ -25,15 +28,15 @@ EMAIL_EVENT_TYPES = (
 
 
 class EmailNotificationError(ValueError):
-    """Raised when notification settings or Resend delivery is invalid."""
+    """Raised when notification settings or Gmail SMTP delivery is invalid."""
 
 
 def default_email_notification_settings() -> dict[str, object]:
     return {
         "enabled": False,
         "recipientEmail": "",
-        "fromEmail": "onboarding@resend.dev",
-        "apiKey": "",
+        "smtpUsername": "",
+        "smtpAppPassword": "",
         "events": {event_type: False for event_type in EMAIL_EVENT_TYPES},
     }
 
@@ -50,15 +53,27 @@ def load_email_notification_settings(path: Path) -> dict[str, object]:
         ) from exc
     if not isinstance(saved, dict):
         raise EmailNotificationError("Email notification settings must be an object")
+
+    expected_settings = {
+        "enabled",
+        "recipientEmail",
+        "smtpUsername",
+        "smtpAppPassword",
+        "events",
+    }
+    legacy_format_found = bool(set(saved) - expected_settings)
     events = saved.get("events")
     if isinstance(events, dict):
         settings["events"] = {
             event_type: events.get(event_type) is True
             for event_type in EMAIL_EVENT_TYPES
         }
-    for key in ("enabled", "recipientEmail", "fromEmail", "apiKey"):
+    for key in ("enabled", "recipientEmail", "smtpUsername", "smtpAppPassword"):
         if key in saved:
             settings[key] = saved[key]
+    if legacy_format_found:
+        settings["enabled"] = False
+        save_email_notification_settings(path, settings)
     return settings
 
 
@@ -71,59 +86,58 @@ def validate_email_notification_settings(
         raise EmailNotificationError("enabled must be a boolean")
 
     recipient = _validated_email(payload.get("recipientEmail"), "recipientEmail")
-    sender = _validated_email(payload.get("fromEmail"), "fromEmail")
-    api_key = _resolve_api_key(payload, existing)
+    username = _validated_email(payload.get("smtpUsername"), "smtpUsername")
+    app_password = _resolve_app_password(payload, existing)
     normalized_events = _validated_events(payload.get("events"))
 
-    if enabled and not api_key:
-        raise EmailNotificationError("A Resend API key is required to enable notifications")
+    if enabled and not app_password:
+        raise EmailNotificationError("A Gmail App Password is required to enable notifications")
     if enabled and not any(normalized_events.values()):
         raise EmailNotificationError("Select at least one event before enabling notifications")
 
     return {
         "enabled": enabled,
         "recipientEmail": recipient,
-        "fromEmail": sender,
-        "apiKey": api_key,
+        "smtpUsername": username,
+        "smtpAppPassword": app_password,
         "events": normalized_events,
     }
 
 
-def _resolve_api_key(
+def _resolve_app_password(
     payload: dict[str, object],
     existing: dict[str, object],
 ) -> str:
-    api_key = existing.get("apiKey", "")
-    if payload.get("clearApiKey") is True:
-        api_key = ""
-    elif "apiKey" in payload:
-        submitted_key = payload["apiKey"]
-        if not isinstance(submitted_key, str):
-            raise EmailNotificationError("apiKey must be a string")
-        if submitted_key.strip():
-            api_key = submitted_key.strip()
-    if not isinstance(api_key, str):
-        raise EmailNotificationError("Saved Resend API key is invalid")
-    if len(api_key) > 512:
-        raise EmailNotificationError("apiKey is too long")
-    return api_key
+    app_password = existing.get("smtpAppPassword", "")
+    if payload.get("clearAppPassword") is True:
+        app_password = ""
+    elif "appPassword" in payload:
+        submitted_password = payload["appPassword"]
+        if not isinstance(submitted_password, str):
+            raise EmailNotificationError("appPassword must be a string")
+        if submitted_password.strip():
+            app_password = re.sub(r"\s+", "", submitted_password)
+    if not isinstance(app_password, str):
+        raise EmailNotificationError("Saved Gmail App Password is invalid")
+    if app_password and not re.fullmatch(r"[A-Za-z0-9]{16}", app_password):
+        raise EmailNotificationError("Gmail App Password must contain 16 letters or digits")
+    return app_password
 
 
 def _validated_events(value: object) -> dict[str, bool]:
-    events = value
-    if not isinstance(events, dict):
+    if not isinstance(value, dict):
         raise EmailNotificationError("events must be an object")
-    unknown_events = set(events) - set(EMAIL_EVENT_TYPES)
+    unknown_events = set(value) - set(EMAIL_EVENT_TYPES)
     if unknown_events:
         raise EmailNotificationError(
             f"Unsupported notification event: {min(unknown_events)}"
         )
     normalized_events: dict[str, bool] = {}
     for event_type in EMAIL_EVENT_TYPES:
-        value = events.get(event_type, False)
-        if not isinstance(value, bool):
+        event_enabled = value.get(event_type, False)
+        if not isinstance(event_enabled, bool):
             raise EmailNotificationError(f"events.{event_type} must be a boolean")
-        normalized_events[event_type] = value
+        normalized_events[event_type] = event_enabled
     return normalized_events
 
 
@@ -155,49 +169,51 @@ def save_email_notification_settings(path: Path, settings: dict[str, object]) ->
         ) from exc
 
 
-def send_resend_email(
-    api_key: str,
-    sender: str,
+def send_gmail_email(
+    username: str,
+    app_password: str,
     recipient: str,
     subject: str,
     html: str,
-) -> str:
-    request = Request(
-        "https://api.resend.com/emails",
-        data=json.dumps(
-            {"from": sender, "to": [recipient], "subject": subject, "html": html}
-        ).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
+) -> None:
+    message = email.message.EmailMessage()
+    message["From"] = username
+    message["To"] = recipient
+    message["Subject"] = subject
+    message.set_content("This message contains an HTML notification from FX Control.")
+    message.add_alternative(html, subtype="html")
+
     try:
-        # The URL is fixed to Resend's HTTPS API; callers cannot supply a URL.
-        with urlopen(request, timeout=15) as response:  # noqa: S310
-            result = json.loads(response.read().decode("utf-8"))
-    except HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        with smtplib.SMTP(GMAIL_SMTP_HOST, GMAIL_SMTP_PORT, timeout=15) as server:
+            server.ehlo()
+            server.starttls(context=ssl.create_default_context())
+            server.ehlo()
+            server.login(username, app_password)
+            refused_recipients = server.send_message(message)
+    except smtplib.SMTPAuthenticationError as exc:
         raise EmailNotificationError(
-            f"Resend rejected the email (HTTP {exc.code}): {detail or exc.reason}"
+            "Gmail SMTP authentication failed. Verify the Gmail address and App Password."
         ) from exc
-    except (TimeoutError, URLError, OSError) as exc:
-        raise EmailNotificationError(f"Could not reach Resend: {exc}") from exc
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise EmailNotificationError("Resend returned an invalid response") from exc
-    if not isinstance(result, dict) or not isinstance(result.get("id"), str):
-        raise EmailNotificationError("Resend did not return an email ID")
-    return result["id"]
+    except smtplib.SMTPRecipientsRefused as exc:
+        raise EmailNotificationError(
+            "Gmail SMTP refused the recipient address. Check the recipient email."
+        ) from exc
+    except (smtplib.SMTPException, OSError, ssl.SSLError) as exc:
+        raise EmailNotificationError(f"Gmail SMTP delivery failed: {exc}") from exc
+
+    if refused_recipients:
+        raise EmailNotificationError(
+            "Gmail SMTP refused the recipient address. Check the recipient email."
+        )
 
 
 def _validated_email(value: object, field: str) -> str:
     if not isinstance(value, str):
         raise EmailNotificationError(f"{field} must be an email address")
-    email = value.strip()
-    if len(email) > 254 or not re.fullmatch(
+    address = value.strip()
+    if len(address) > 254 or not re.fullmatch(
         r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+",
-        email,
+        address,
     ):
         raise EmailNotificationError(f"{field} must be a valid email address")
-    return email
+    return address

@@ -7979,10 +7979,57 @@
   color: #64748b;
 }
 
+.email-smtp-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.email-smtp-summary > div {
+  display: grid;
+  gap: 6px;
+  padding: 11px 13px;
+  border: 1px solid rgba(125, 211, 252, 0.14);
+  border-radius: 11px;
+  background: rgba(14, 165, 233, 0.055);
+}
+
+.email-smtp-summary span {
+  color: #8fa0b4;
+  font-size: 0.67rem;
+}
+
+.email-smtp-summary strong {
+  color: #dbeafe;
+  font-size: 0.78rem;
+}
+
 .email-settings-form .field-block small {
   color: #8495aa;
   font-size: 0.7rem;
   line-height: 1.45;
+}
+
+.email-remove-password {
+  justify-self: start;
+  margin-top: -12px;
+  padding: 7px 10px;
+  border: 1px solid rgba(248, 113, 113, 0.2);
+  border-radius: 9px;
+  color: #fca5a5;
+  background: rgba(127, 29, 29, 0.12);
+  font-size: 0.7rem;
+  cursor: pointer;
+}
+
+.email-remove-password:hover {
+  border-color: rgba(248, 113, 113, 0.42);
+  background: rgba(127, 29, 29, 0.2);
+}
+
+.email-remove-password:disabled {
+  cursor: not-allowed;
+  opacity: 0.56;
 }
 
 .email-enable-toggle {
@@ -8198,7 +8245,8 @@
 
 @media (max-width: 760px) {
   .email-connection-grid,
-  .email-event-grid {
+  .email-event-grid,
+  .email-smtp-summary {
     grid-template-columns: minmax(0, 1fr);
   }
 }

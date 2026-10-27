@@ -55,14 +55,15 @@ python -m uvicorn freqtrade.forex.api:app --host 0.0.0.0 --port 8090
 The API serves the production React build from the same port, so a separate
 Vite process is not required on the VPS.
 
-### Email event notifications
+### Gmail SMTP email event notifications
 
-An administrator can configure Resend from **Settings → Email delivery
-settings**. Enter the recipient address, a sender address verified by Resend,
-and a Resend API key. Use **Test Resend API** to send a real test email before
-enabling event notifications. The default `onboarding@resend.dev` sender is
-intended for testing; production delivery generally requires a verified
-domain.
+An administrator can configure Gmail SMTP from **Settings → Email delivery
+settings**. Enable 2-Step Verification for the Google account, create a
+16-character App Password at
+<https://myaccount.google.com/apppasswords>, then enter the recipient address,
+the Gmail account used to authenticate, and the App Password. Use
+**Test Gmail SMTP** to send a real test email before enabling event
+notifications. The Gmail account address is also used as the sender.
 
 Event subscriptions include automatic trade fills, automatic trade closes,
 blocked or unfilled automatic trades (with the reason), automatic execution
@@ -70,12 +71,14 @@ errors, and the start and finish of scheduled automatic Hyperopt queues.
 Dashboard market/limit order submissions, broker-rejected orders (with the
 reason), and manually closed positions are also available. Email delivery runs
 in the background so a slow email provider does not block trading operations.
-The API key is stored server-side and is never included in the settings response.
-Settings are saved to
+The App Password is stored server-side and is never included in the settings
+response. SMTP uses `smtp.gmail.com:587` with STARTTLS. Settings are saved to
 `user_data/oanda/email-notifications.json` by default; set
-`RESEND_NOTIFICATION_SETTINGS_PATH` to use a different path. File permissions
+`EMAIL_NOTIFICATION_SETTINGS_PATH` to use a different path. File permissions
 are restricted to the current user on platforms that support Unix file modes.
 Saving and testing settings require an authenticated administrator session.
+Settings from the previous email provider are discarded and notifications are
+disabled until a Gmail App Password is configured.
 
 Open `http://SERVER_IP:8090/setup` in a browser. Choose Practice or Live and
 enter the token for that environment. Account discovery uses GET requests only;
