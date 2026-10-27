@@ -741,7 +741,7 @@ class OandaClient:
         if not order_id:
             raise ValueError("order_id is required")
         payload = await self._request(
-            "DELETE", f"/v3/accounts/{self.account_id}/orders/{order_id}"
+            "PUT", f"/v3/accounts/{self.account_id}/orders/{order_id}/cancel"
         )
         return OandaOrderActionResult.from_payload(payload)
 

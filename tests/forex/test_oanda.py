@@ -4305,7 +4305,7 @@ async def test_oanda_client_supports_stop_take_profit_modify_and_cancel_orders()
 
     async def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        if request.method == "DELETE":
+        if request.method == "PUT" and request.url.path.endswith("/cancel"):
             return httpx.Response(
                 200,
                 json={
@@ -4347,7 +4347,8 @@ async def test_oanda_client_supports_stop_take_profit_modify_and_cancel_orders()
     assert target.order_id == "take_profit-1"
     assert modified.transaction_id == "modify-tx"
     assert canceled.order_id == "stop-1"
-    assert [request.method for request in requests] == ["POST", "POST", "PUT", "DELETE"]
+    assert [request.method for request in requests] == ["POST", "POST", "PUT", "PUT"]
+    assert requests[3].url.path.endswith("/orders/stop-1/cancel")
     assert '"type":"STOP"' in requests[0].content.decode()
     assert '"timeInForce":"GTC"' in requests[1].content.decode()
 
