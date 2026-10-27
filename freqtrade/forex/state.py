@@ -15,6 +15,7 @@ class OandaAccountState:
     unrealized_pl: Decimal
     margin_rate: Decimal | None = None
     margin_used: Decimal | None = None
+    realized_pl: Decimal = Decimal("0")
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "OandaAccountState":
@@ -34,6 +35,7 @@ class OandaAccountState:
                 if account.get("marginUsed") is not None
                 else None
             ),
+            realized_pl=Decimal(account["pl"]),
         )
 
 

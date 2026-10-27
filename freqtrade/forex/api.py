@@ -2355,6 +2355,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "equity": f"{nav:,.2f} {currency}",
             "balance": f"{balance:,.2f} {currency}",
             "netPnl": f"{(nav - balance):+,.2f} {currency}",
+            "realizedPnl": f"{account.realized_pl:+,.2f} {currency}",
             "marginAvailable": f"{margin_available:,.2f} {currency}",
             "marginUsed": f"{margin_used:,.2f} {currency}",
             "marginUsedPercent": f"{margin_used_percent:.1f}%",

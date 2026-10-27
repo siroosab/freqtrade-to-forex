@@ -332,6 +332,7 @@ def _install_live_oanda_health(monkeypatch, *, fail=False):
                 nav=Decimal("1012.50"),
                 margin_available=Decimal("900.00"),
                 margin_used=Decimal("112.50"),
+                realized_pl=Decimal("42.75"),
             )
 
     async def fake_run(self, instruments):
@@ -372,6 +373,7 @@ def test_account_summary_uses_live_oanda_values(monkeypatch):
     assert payload["equity"] == "1,012.50 GBP"
     assert payload["balance"] == "1,000.00 GBP"
     assert payload["netPnl"] == "+12.50 GBP"
+    assert payload["realizedPnl"] == "+42.75 GBP"
     assert payload["marginUsed"] == "112.50 GBP"
     assert payload["marginUsedPercent"] == "11.1%"
     assert payload["marginAvailable"] == "900.00 GBP"

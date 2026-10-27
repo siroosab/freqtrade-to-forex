@@ -723,6 +723,12 @@ export function DashboardPage() {
                           <span className={netPnlValue < 0 ? 'account-pnl-fill negative' : 'account-pnl-fill positive'} style={{ width: `${netPnlBarWidth}%` }} />
                         </div>
                         <small>{account ? `${netPnlPercent >= 0 ? '+' : ''}${netPnlPercent.toFixed(2)}% vs balance · centered zero line` : 'Live account comparison unavailable'}</small>
+                        <div className="account-net-pnl-heading">
+                          <span>Realized P/L</span>
+                          <strong className={!account || account.realizedPnl == null ? 'muted-cell' : parseAmountValue(account.realizedPnl) < 0 ? 'negative' : 'positive'}>
+                            {account?.realizedPnl ?? '—'}
+                          </strong>
+                        </div>
                       </div>
                     </section>
 

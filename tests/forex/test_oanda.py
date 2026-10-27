@@ -4603,6 +4603,7 @@ async def test_oanda_client_reads_account_and_open_positions() -> None:
                         "marginUsed": "1100.00",
                         "marginAvailable": "9000.00",
                         "unrealizedPL": "100.00",
+                        "pl": "42.75",
                     }
                 },
             )
@@ -4631,6 +4632,7 @@ async def test_oanda_client_reads_account_and_open_positions() -> None:
 
     assert account.margin_available == Decimal("9000.00")
     assert account.margin_used == Decimal("1100.00")
+    assert account.realized_pl == Decimal("42.75")
     assert positions[0].net_units == Decimal("750")
     assert positions[0].long_units == Decimal("1000")
     assert positions[0].margin_used == Decimal("82.50")

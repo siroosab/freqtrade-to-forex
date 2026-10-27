@@ -41,6 +41,7 @@ export type AlertItem = {
 export type AccountSummary = {
   equity: string
   netPnl: string
+  realizedPnl?: string
   marginUsed: string
   balance?: string
   marginAvailable?: string
