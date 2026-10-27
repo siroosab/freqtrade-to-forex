@@ -3970,6 +3970,58 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "transactionId": result.transaction_id,
         }
 
+    @app.delete("/api/v1/orders/{order_id}")
+    async def cancel_pending_order(
+        order_id: str,
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict:
+        validate_write_access(user_role, csrf_token, session_token)
+        try:
+            settings = OandaSettings.from_environment()
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=503, detail=f"OANDA account unavailable: {exc}"
+            ) from exc
+        try:
+            async with OandaClient(
+                settings.token, settings.account_id, settings.environment
+            ) as client:
+                pending_order = next(
+                    (
+                        item
+                        for item in await client.get_pending_orders()
+                        if str(item.get("id")) == order_id
+                    ),
+                    None,
+                )
+                if pending_order is None:
+                    raise HTTPException(status_code=404, detail="Pending broker order not found")
+                result = await client.cancel_order(order_id)
+        except HTTPException:
+            raise
+        except OandaAPIError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        record_audit_event(
+            "orders.pending.cancel",
+            details={
+                "orderId": order_id,
+                "instrument": pending_order.get("instrument"),
+                "clientOrderId": (pending_order.get("clientExtensions") or {}).get("id"),
+            },
+            username=(resolve_session_user(session_token) or {}).get("username", "anonymous"),
+            role=user_role,
+            allowed=True,
+        )
+        return {
+            "status": "cancelled",
+            "orderId": result.order_id,
+            "transactionId": result.transaction_id,
+        }
+
     @app.post("/api/v1/positions/{trade_id}/close")
     async def close_manual_position(
         trade_id: str,

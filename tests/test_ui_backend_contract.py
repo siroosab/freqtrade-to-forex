@@ -2783,8 +2783,9 @@ def test_modify_endpoint_updates_manual_trade_protection_only(monkeypatch):
     assert len(modified) == 2
 
 
-def test_pending_orders_are_broker_sourced_and_manual_modification_keeps_side(monkeypatch):
+def test_pending_orders_support_manual_modification_and_broker_cancellation(monkeypatch):
     modified = []
+    cancelled = []
 
     class FakeClient:
         def __init__(self, token, account_id, environment):
@@ -2819,6 +2820,10 @@ def test_pending_orders_are_broker_sourced_and_manual_modification_keeps_side(mo
             modified.append((order_id, price, units))
             return type("Result", (), {"order_id": order_id, "transaction_id": "modify-order-tx"})()
 
+        async def cancel_order(self, order_id):
+            cancelled.append(order_id)
+            return type("Result", (), {"order_id": order_id, "transaction_id": "cancel-order-tx"})()
+
     monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
     settings = type(
         "Settings",
@@ -2843,13 +2848,29 @@ def test_pending_orders_are_broker_sourced_and_manual_modification_keeps_side(mo
         json={"price": "1.0750", "units": "900"},
         headers=headers,
     )
+    cancelled_strategy_order = client.delete(
+        "/api/v1/orders/pending-strategy",
+        headers=headers,
+    )
+    cancelled_missing_order = client.delete(
+        "/api/v1/orders/already-filled",
+        headers=headers,
+    )
 
     assert response.status_code == 200, response.text
     assert response.json()[0]["side"] == "SELL"
     assert response.json()[0]["manual"] is True
     assert changed.status_code == 200, changed.text
     assert denied.status_code == 403
+    assert cancelled_strategy_order.status_code == 200, cancelled_strategy_order.text
+    assert cancelled_strategy_order.json() == {
+        "status": "cancelled",
+        "orderId": "pending-strategy",
+        "transactionId": "cancel-order-tx",
+    }
+    assert cancelled_missing_order.status_code == 404
     assert modified == [("pending-1", "1.0750", -900)]
+    assert cancelled == ["pending-strategy"]
 
 
 def test_limit_order_endpoint_creates_manual_practice_order(monkeypatch):

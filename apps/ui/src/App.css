@@ -1530,6 +1530,53 @@
   font-size: 0.72rem;
 }
 
+.cancel-pending-order-button {
+  border: 1px solid rgba(251, 113, 133, 0.38);
+  border-radius: 4px;
+  padding: 5px 9px;
+  background: rgba(251, 113, 133, 0.1);
+  color: #fda4af;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.cancel-pending-order-button:hover {
+  background: rgba(251, 113, 133, 0.2);
+}
+
+.cancel-pending-order-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.cancel-order-modal {
+  border-color: rgba(251, 113, 133, 0.28);
+}
+
+.cancel-order-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 16px 0;
+  padding: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 12px;
+  background: rgba(2, 6, 23, 0.35);
+}
+
+.cancel-order-summary span {
+  display: grid;
+  gap: 5px;
+  color: #94a3b8;
+  font-size: 0.7rem;
+}
+
+.cancel-order-summary strong {
+  overflow-wrap: anywhere;
+  color: #e2e8f0;
+  font-size: 0.78rem;
+}
+
 .dom-panel {
   padding: 12px;
   border: 1px solid rgba(148, 163, 184, 0.14);

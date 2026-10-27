@@ -1041,6 +1041,18 @@ export async function modifyPendingOrder(
   return response.json() as Promise<{ status: string; orderId: string; transactionId?: string }>
 }
 
+export async function cancelPendingOrder(orderId: string) {
+  const response = await fetch(buildApiUrl(`/api/v1/orders/${encodeURIComponent(orderId)}`), {
+    method: 'DELETE',
+  })
+  if (!response.ok) {
+    let detail = 'Pending order cancellation rejected by broker'
+    try { detail = ((await response.json()) as { detail?: string }).detail ?? detail } catch { /* keep default detail */ }
+    throw new Error(detail)
+  }
+  return response.json() as Promise<{ status: string; orderId: string; transactionId?: string }>
+}
+
 export type OrderHistoryStatus = 'all' | 'open' | 'closed' | 'filled' | 'pending' | 'cancelled' | 'rejected'
 export type OrderHistory = {
   orders: Order[]

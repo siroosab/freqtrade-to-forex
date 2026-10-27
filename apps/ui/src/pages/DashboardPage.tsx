@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
+import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
 import { convertTrailingStopPipsToDistance, validateTrailingStopInput } from '../utils/trailingStopLoss'
 import { useForexSocket } from '../hooks/useForexSocket'
 import { useUiStore } from '../store/useUiStore'
@@ -122,6 +122,9 @@ export function DashboardPage() {
   const [closeError, setCloseError] = useState<string | null>(null)
   const [modifyPositionTarget, setModifyPositionTarget] = useState<BrokerTrade | null>(null)
   const [modifyPendingTarget, setModifyPendingTarget] = useState<BrokerPendingOrder | null>(null)
+  const [cancelPendingTarget, setCancelPendingTarget] = useState<BrokerPendingOrder | null>(null)
+  const [isCancellingPending, setIsCancellingPending] = useState(false)
+  const [cancelPendingError, setCancelPendingError] = useState<string | null>(null)
   const [modifyStopLoss, setModifyStopLoss] = useState('')
   const [modifyTakeProfit, setModifyTakeProfit] = useState('')
   const [modifyTrailingStopPips, setModifyTrailingStopPips] = useState('')
@@ -398,6 +401,24 @@ export function DashboardPage() {
       setCloseError(error instanceof Error ? error.message : 'Position close rejected by broker')
     } finally {
       setIsClosing(false)
+    }
+  }
+
+  const handlePendingOrderCancel = async () => {
+    if (!cancelPendingTarget || userRole === 'viewer') return
+    setIsCancellingPending(true)
+    setCancelPendingError(null)
+    try {
+      await cancelPendingOrder(cancelPendingTarget.id)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['broker-pending-orders'] }),
+        queryClient.invalidateQueries({ queryKey: ['orders'] }),
+      ])
+      setCancelPendingTarget(null)
+    } catch (error) {
+      setCancelPendingError(error instanceof Error ? error.message : 'Pending order cancellation rejected by broker')
+    } finally {
+      setIsCancellingPending(false)
     }
   }
 
@@ -900,7 +921,15 @@ export function DashboardPage() {
                     <tr key={order.id}>
                       <td>{order.id}</td><td>{order.symbol}</td><td className={order.side === 'BUY' ? 'long' : 'short'}>{order.side}</td>
                       <td>{Number(order.volume).toLocaleString()}</td><td>{order.price}</td>
-                      <td>{order.manual && userRole !== 'viewer' ? <button className="modify-position-button" type="button" onClick={() => { setModifyError(null); setModifyPendingPrice(order.price); setModifyPendingUnits(order.volume); setModifyPendingTarget(order) }}>Modify</button> : <span className="muted-cell">Broker-managed</span>}</td>
+                      <td>                      {userRole === 'viewer'
+                        ? <span className="muted-cell">🔒 Read only</span>
+                        : (
+                          <div className="trade-actions">
+                            {order.manual && <button className="modify-position-button" type="button" onClick={() => { setModifyError(null); setModifyPendingPrice(order.price); setModifyPendingUnits(order.volume); setModifyPendingTarget(order) }}>✏️ Modify</button>}
+                            <button className="cancel-pending-order-button" type="button" onClick={() => { setCancelPendingError(null); setCancelPendingTarget(order) }}>✖️ Cancel</button>
+                            {!order.manual && <span className="muted-cell">Broker-managed</span>}
+                          </div>
+                        )}</td>
                     </tr>
                   ))}
                   {!pendingOrdersQuery.isLoading && !pendingOrdersQuery.isError && (pendingOrdersQuery.data?.length ?? 0) === 0 && <tr><td className="empty-cell" colSpan={6}>No broker pending orders.</td></tr>}
@@ -1413,6 +1442,26 @@ export function DashboardPage() {
             <div className="modal-actions">
               <button className="secondary-action" disabled={isClosing} onClick={() => setCloseTarget(null)}>Cancel</button>
               <button className={Number(closeTarget.pnl) < 0 && closeFollowEnabled ? 'primary-action' : 'danger-action'} disabled={isClosing} onClick={handlePositionClose}>{isClosing ? (closeFollowEnabled && Number(closeTarget.pnl) < 0 ? 'Starting trailing…' : 'Closing…') : closeFollowEnabled && Number(closeTarget.pnl) < 0 ? 'Start trailing recovery' : 'Confirm close'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {cancelPendingTarget && (
+        <div className="modal-backdrop" onClick={() => { if (!isCancellingPending) setCancelPendingTarget(null) }}>
+          <div className="confirm-modal cancel-order-modal" onClick={(event) => event.stopPropagation()}>
+            <p className="eyebrow">🧾 Broker order · Pending</p>
+            <h3>Cancel {cancelPendingTarget.symbol} {cancelPendingTarget.side}?</h3>
+            <div className="cancel-order-summary">
+              <span>Order ID<strong>{cancelPendingTarget.id}</strong></span>
+              <span>Units<strong>{Number(cancelPendingTarget.volume).toLocaleString()}</strong></span>
+              <span>Limit price<strong>{cancelPendingTarget.price}</strong></span>
+            </div>
+            <p>🚫 This will send a cancellation request to OANDA. If the order has already filled, it cannot be cancelled.</p>
+            {cancelPendingError && <p className="inline-error" role="alert">{cancelPendingError}</p>}
+            <div className="modal-actions">
+              <button className="secondary-action" disabled={isCancellingPending} onClick={() => setCancelPendingTarget(null)}>Keep order</button>
+              <button className="danger-action" disabled={isCancellingPending} onClick={handlePendingOrderCancel}>{isCancellingPending ? 'Cancelling…' : '✖️ Confirm cancellation'}</button>
             </div>
           </div>
         </div>
