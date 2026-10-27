@@ -2,6 +2,7 @@ import json
 import os
 import smtplib
 import ssl
+import threading
 from email.message import EmailMessage
 
 import pytest
@@ -19,6 +20,7 @@ from freqtrade.forex.email_notifications import (
     send_gmail_email,
     validate_email_notification_settings,
 )
+from freqtrade.forex.models import OandaOrderResult
 
 
 def test_email_settings_are_validated_and_app_password_is_persisted(tmp_path):
@@ -39,6 +41,22 @@ def test_email_settings_are_validated_and_app_password_is_persisted(tmp_path):
     assert load_email_notification_settings(path) == validated
     if os.name != "nt":
         assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_filled_order_result_includes_opened_trade_id():
+    result = OandaOrderResult.from_payload(
+        {
+            "lastTransactionID": "11",
+            "orderCreateTransaction": {"id": "10", "units": "1000"},
+            "orderFillTransaction": {
+                "price": "1.10012",
+                "units": "1000",
+                "tradeOpened": {"tradeID": "trade-10"},
+            },
+        }
+    )
+
+    assert result.trade_id == "trade-10"
 
 
 def test_email_notifications_require_app_password_and_an_event():
@@ -263,3 +281,125 @@ def test_email_notification_api_saves_app_password_without_returning_it(monkeypa
     assert app_password not in client.get(
         "/api/v1/notifications/email", headers=headers
     ).text
+
+
+@pytest.mark.parametrize(
+    ("trade_id", "client_order_id", "tag", "event_type", "title"),
+    [
+        (
+            "manual-trade-1",
+            "manual-ui-order-1",
+            "manual",
+            "manual_trade_closed",
+            "Manual trade closed",
+        ),
+        (
+            "auto-trade-1",
+            "auto-order-1",
+            "auto",
+            "auto_trade_closed",
+            "Automatic trade closed",
+        ),
+    ],
+)
+def test_broker_closed_trade_sends_one_close_notification(
+    monkeypatch, tmp_path, trade_id, client_order_id, tag, event_type, title
+):
+    settings_path = tmp_path / "email-notifications.json"
+    settings = default_email_notification_settings()
+    settings.update(
+        validate_email_notification_settings(
+            {
+                "enabled": True,
+                "recipientEmail": "trader@example.com",
+                "smtpUsername": "bot@gmail.com",
+                "appPassword": "abcdefghijklmnop",
+                "events": {
+                    event: event == event_type for event in EMAIL_EVENT_TYPES
+                },
+            },
+            settings,
+        )
+    )
+    save_email_notification_settings(settings_path, settings)
+    monkeypatch.setenv("EMAIL_NOTIFICATION_SETTINGS_PATH", str(settings_path))
+    monkeypatch.setenv("OANDA_TOKEN", "test-token")
+    monkeypatch.setenv("OANDA_ACCOUNT_ID", "test-account")
+    monkeypatch.setenv("OANDA_ENVIRONMENT", "practice")
+    monkeypatch.setenv("OANDA_EXECUTION_MODE", "practice")
+    monkeypatch.setattr(
+        forex_api, "EMAIL_TRADE_CLOSE_MONITOR_INTERVAL_SECONDS", 0.01
+    )
+
+    notifications = []
+    notification_sent = threading.Event()
+    reconciliation_finished = threading.Event()
+
+    def fake_send_email(*args):
+        notifications.append(args)
+        notification_sent.set()
+
+    class FakeClient:
+        poll_count = 0
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get_open_trades(self):
+            type(self).poll_count += 1
+            if type(self).poll_count >= 4:
+                reconciliation_finished.set()
+            if type(self).poll_count == 1:
+                return [
+                    {
+                        "id": trade_id,
+                        "instrument": "EUR_USD",
+                        "tradeClientExtensions": {
+                            "id": client_order_id,
+                            "tag": tag,
+                        },
+                    }
+                ]
+            return []
+
+        async def get_closed_trades(self, *, count):
+            assert count == 500
+            if type(self).poll_count >= 2:
+                return [
+                    {
+                        "id": trade_id,
+                        "instrument": "EUR_USD",
+                        "tradeClientExtensions": {
+                            "id": client_order_id,
+                            "tag": tag,
+                        },
+                        "averageClosePrice": "1.0950",
+                        "realizedPL": "-5.00",
+                        "closeTime": "2026-01-02T03:04:05Z",
+                        "closingTransactionIDs": ["close-1"],
+                    }
+                ]
+            return []
+
+    monkeypatch.setattr(forex_api, "send_gmail_email", fake_send_email)
+    monkeypatch.setattr(forex_api, "OandaClient", FakeClient)
+    app = forex_api.create_app(tmp_path / "paper.sqlite")
+
+    with TestClient(app):
+        assert notification_sent.wait(timeout=2)
+        assert reconciliation_finished.wait(timeout=2)
+
+    assert len(notifications) == 1
+    assert notifications[0][3] == f"FX Control · {title}"
+    assert trade_id in notifications[0][4]
+    monitor_state = json.loads(
+        app.state.email_trade_close_monitor_state_path.read_text(encoding="utf-8")
+    )
+    assert trade_id in monitor_state["notifiedTradeIds"]
+    assert trade_id not in monitor_state["trackedTrades"]

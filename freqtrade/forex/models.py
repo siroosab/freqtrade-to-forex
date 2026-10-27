@@ -373,6 +373,7 @@ class OandaOrderResult:
     fill_price: Decimal | None
     units: Decimal
     cancel_reason: str | None = None
+    trade_id: str | None = None
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "OandaOrderResult":
@@ -387,6 +388,11 @@ class OandaOrderResult:
                 filled.get("units", created["units"]) if filled else created["units"]
             ),
             cancel_reason=(canceled or {}).get("reason") if canceled else None,
+            trade_id=(
+                (filled.get("tradeOpened") or {}).get("tradeID")
+                if filled
+                else None
+            ),
         )
 
 

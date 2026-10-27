@@ -21,7 +21,7 @@ const emailEventDetails: Record<EmailNotificationEvent, { icon: string; title: s
   auto_trade_closed: {
     icon: '🏁',
     title: 'Automatic trade closed',
-    description: 'Strategy exits confirmed by the broker.',
+    description: 'Strategy exits and OANDA stop-loss, take-profit, or manual closures.',
   },
   auto_trade_failed: {
     icon: '⚠️',
@@ -56,7 +56,7 @@ const emailEventDetails: Record<EmailNotificationEvent, { icon: string; title: s
   manual_trade_closed: {
     icon: '🔒',
     title: 'Manual trade closed',
-    description: 'Dashboard position closures confirmed by the broker.',
+    description: 'Dashboard or OANDA manual closes and broker-side stop-loss or take-profit closures.',
   },
 }
 

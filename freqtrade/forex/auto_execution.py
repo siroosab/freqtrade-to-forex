@@ -620,6 +620,7 @@ class OandaAutoStrategyExecutor:
             "status": "filled",
             "orderId": result.order_id,
             "transactionId": result.transaction_id,
+            "tradeId": result.trade_id,
             "fillPrice": str(result.fill_price),
             "units": _reported_units(result.units),
             "clientOrderId": client_order_id,

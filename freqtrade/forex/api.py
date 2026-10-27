@@ -96,6 +96,7 @@ logger = logging.getLogger(__name__)
 
 SYSTEMD_SERVICE_NAME = "freqtrade-forex"
 STRATEGY_EXECUTION_PENDING_CHECK_INTERVAL = 15
+EMAIL_TRADE_CLOSE_MONITOR_INTERVAL_SECONDS = 15
 TRAILING_RECOVERY_DECISION_SECONDS = 600
 TRAILING_RECOVERY_MAX_SECONDS = 900
 TRAILING_RECOVERY_SAMPLE_INTERVAL_SECONDS = 3
@@ -556,6 +557,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             str(ledger_path.parent / "email-notifications.json"),
         )
     )
+    email_trade_close_monitor_state_path = email_notification_settings_path.with_name(
+        "email-trade-close-monitor.json"
+    )
     try:
         email_notification_settings = load_email_notification_settings(
             email_notification_settings_path
@@ -564,6 +568,40 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         logger.exception("Email notification settings could not be loaded")
         email_notification_settings = default_email_notification_settings()
     app.state.email_notification_settings_path = email_notification_settings_path
+    app.state.email_trade_close_monitor_task = None
+    email_trade_close_monitor_state: dict[str, object] = {
+        "initialized": False,
+        "trackedTrades": {},
+        "notifiedTradeIds": [],
+    }
+    if email_trade_close_monitor_state_path.exists():
+        try:
+            saved_close_state = json.loads(
+                email_trade_close_monitor_state_path.read_text(encoding="utf-8")
+            )
+        except (OSError, json.JSONDecodeError):
+            logger.exception("Could not read persisted email trade-close monitor state")
+        else:
+            if isinstance(saved_close_state, dict):
+                tracked_trades = saved_close_state.get("trackedTrades", {})
+                notified_trade_ids = saved_close_state.get("notifiedTradeIds", [])
+                if isinstance(tracked_trades, dict) and isinstance(notified_trade_ids, list):
+                    email_trade_close_monitor_state.update(
+                        {
+                            "initialized": saved_close_state.get("initialized") is True,
+                            "trackedTrades": tracked_trades,
+                            "notifiedTradeIds": [
+                                str(trade_id)
+                                for trade_id in notified_trade_ids
+                                if isinstance(trade_id, (str, int))
+                            ][-1000:],
+                        }
+                    )
+                else:
+                    logger.error("Persisted email trade-close monitor state has invalid fields")
+            else:
+                logger.error("Persisted email trade-close monitor state must be a JSON object")
+    app.state.email_trade_close_monitor_state_path = email_trade_close_monitor_state_path
     risk_config_state_loaded = False
     ui_index = Path(__file__).resolve().parents[2] / "apps" / "ui" / "dist" / "index.html"
     app.state.ui_assets_available = _ui_assets_available(ui_index)
@@ -745,6 +783,66 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         task = asyncio.create_task(notify_email_event(event_type, title, details))
         app.state.email_notification_tasks.add(task)
         task.add_done_callback(app.state.email_notification_tasks.discard)
+
+    def persist_email_trade_close_monitor_state() -> None:
+        email_trade_close_monitor_state_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path = email_trade_close_monitor_state_path.with_suffix(".tmp")
+        temporary_path.write_text(
+            json.dumps(email_trade_close_monitor_state, indent=2, default=str) + "\n",
+            encoding="utf-8",
+        )
+        temporary_path.replace(email_trade_close_monitor_state_path)
+
+    def email_close_event_for_trade(trade: dict[str, object]) -> str | None:
+        extensions = trade.get("tradeClientExtensions") or trade.get("clientExtensions") or {}
+        if not isinstance(extensions, dict):
+            return None
+        client_order_id = str(extensions.get("id", ""))
+        if extensions.get("tag") == "auto" and client_order_id.startswith("auto-"):
+            return "auto_trade_closed"
+        if client_order_id.startswith("manual-ui-"):
+            return "manual_trade_closed"
+        return None
+
+    def track_trade_for_close_notifications(
+        trade_id: str | None,
+        event_type: str,
+        instrument: str,
+    ) -> None:
+        if not trade_id:
+            return
+        tracked_trades = email_trade_close_monitor_state["trackedTrades"]
+        if not isinstance(tracked_trades, dict):
+            raise RuntimeError("Email trade-close monitor state is invalid")
+        tracked_trades.setdefault(
+            trade_id,
+            {"eventType": event_type, "instrument": instrument},
+        )
+        try:
+            persist_email_trade_close_monitor_state()
+        except OSError:
+            logger.exception("Could not track trade %s for close notifications", trade_id)
+
+    def notify_trade_closed(
+        trade_id: str,
+        event_type: str,
+        title: str,
+        details: dict[str, object],
+    ) -> None:
+        notified_ids = email_trade_close_monitor_state["notifiedTradeIds"]
+        tracked_trades = email_trade_close_monitor_state["trackedTrades"]
+        if not isinstance(notified_ids, list) or not isinstance(tracked_trades, dict):
+            raise RuntimeError("Email trade-close monitor state is invalid")
+        if trade_id in notified_ids:
+            return
+        notified_ids.append(trade_id)
+        email_trade_close_monitor_state["notifiedTradeIds"] = notified_ids[-1000:]
+        tracked_trades.pop(trade_id, None)
+        try:
+            persist_email_trade_close_monitor_state()
+        except OSError:
+            logger.exception("Could not persist email close notification for trade %s", trade_id)
+        queue_email_notification(event_type, title, details)
 
     def create_session_token() -> str:
         return secrets.token_urlsafe(32)
@@ -1512,6 +1610,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 for result in results:
                     status = result.get("status")
                     if status == "filled":
+                        track_trade_for_close_notifications(
+                            str(result["tradeId"]) if result.get("tradeId") else None,
+                            "auto_trade_closed",
+                            str(result.get("pair", "—")).replace("/", "_"),
+                        )
                         queue_email_notification(
                             "auto_trade_opened",
                             "Automatic trade opened",
@@ -1523,17 +1626,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     "fillPrice", result.get("entryPrice", "—")
                                 ),
                                 "Order ID": result.get("orderId", "—"),
-                                "Time": state["lastCycleAt"],
-                            },
-                        )
-                    elif status == "closed":
-                        queue_email_notification(
-                            "auto_trade_closed",
-                            "Automatic trade closed",
-                            {
-                                "Pair": result.get("pair", "—"),
-                                "Side": result.get("signal", "—"),
-                                "Transaction ID": result.get("transactionId", "—"),
                                 "Time": state["lastCycleAt"],
                             },
                         )
@@ -3608,6 +3700,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 if cancel_reason
                 else "queued"
             )
+            if final_status == "filled":
+                track_trade_for_close_notifications(
+                    getattr(result, "trade_id", None),
+                    "manual_trade_closed",
+                    instrument,
+                )
             order = {
                 "status": final_status,
                 "symbol": symbol,
@@ -3753,6 +3851,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "comment": "Manual dashboard ticket",
                     },
                 )
+                if result.fill_price is not None:
+                    track_trade_for_close_notifications(
+                        getattr(result, "trade_id", None),
+                        "manual_trade_closed",
+                        symbol.replace("/", "_"),
+                    )
         except OandaAPIError as exc:
             queue_email_notification(
                 "manual_order_failed",
@@ -3928,14 +4032,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     status_code=409,
                     detail=f"Broker did not confirm trade close: {reason}",
                 )
-            queue_email_notification(
-                "auto_trade_closed" if is_automated else "manual_trade_closed",
+            close_event = "auto_trade_closed" if is_automated else "manual_trade_closed"
+            notify_trade_closed(
+                trade_id,
+                close_event,
                 "Automatic trade closed" if is_automated else "Manual trade closed",
                 {
                     "Pair": trade.get("instrument", "—"),
                     "Trade ID": trade_id,
                     "Fill price": fill.get("price", "—"),
                     "Transaction ID": fill.get("id", "—"),
+                    "Close reason": "Closed from the dashboard.",
                     "Time": datetime.now(UTC).isoformat(),
                 },
             )
@@ -4161,6 +4268,23 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     "fillPrice": fill.get("price"),
                                 }
                             )
+                            close_event = email_close_event_for_trade(trade)
+                            if close_event is not None:
+                                notify_trade_closed(
+                                    trade_id,
+                                    close_event,
+                                    "Automatic trade closed"
+                                    if close_event == "auto_trade_closed"
+                                    else "Manual trade closed",
+                                    {
+                                        "Pair": instrument,
+                                        "Trade ID": trade_id,
+                                        "Fill price": fill.get("price", "—"),
+                                        "Transaction ID": fill.get("id", "—"),
+                                        "Close reason": "Closed by trailing recovery.",
+                                        "Time": now.isoformat(),
+                                    },
+                                )
                             record_audit_event(
                                 "positions.trailing_recovery.close",
                                 details={
@@ -8405,10 +8529,144 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         exc_info=True,
                     )
 
+        async def email_trade_close_monitor_loop() -> None:
+            configuration_warning_logged = False
+            first_iteration = True
+            while True:
+                if not first_iteration:
+                    await asyncio.sleep(EMAIL_TRADE_CLOSE_MONITOR_INTERVAL_SECONDS)
+                first_iteration = False
+                events = email_notification_settings.get("events", {})
+                if (
+                    email_notification_settings.get("enabled") is not True
+                    or not isinstance(events, dict)
+                    or not (
+                        events.get("auto_trade_closed") is True
+                        or events.get("manual_trade_closed") is True
+                    )
+                ):
+                    continue
+                try:
+                    settings = OandaSettings.from_environment()
+                except ValueError as exc:
+                    if str(exc) not in {
+                        "OANDA token is required",
+                        "OANDA account ID is required",
+                    }:
+                        raise
+                    if not configuration_warning_logged:
+                        logger.warning(
+                            "Email trade-close monitoring is paused: %s. Configure OANDA "
+                            "credentials at /setup or set OANDA_TOKEN and OANDA_ACCOUNT_ID.",
+                            exc,
+                        )
+                        configuration_warning_logged = True
+                    continue
+                configuration_warning_logged = False
+                try:
+                    async with OandaClient(
+                        settings.token, settings.account_id, environment=settings.environment
+                    ) as client:
+                        open_trades = await client.get_open_trades()
+                        closed_trades = await client.get_closed_trades(count=500)
+                except (OandaAPIError, ValueError):
+                    logger.warning(
+                        "Could not reconcile OANDA trade closures for email notifications",
+                        exc_info=True,
+                    )
+                    continue
+
+                tracked_trades = email_trade_close_monitor_state["trackedTrades"]
+                notified_ids = email_trade_close_monitor_state["notifiedTradeIds"]
+                if not isinstance(tracked_trades, dict) or not isinstance(notified_ids, list):
+                    raise RuntimeError("Email trade-close monitor state is invalid")
+
+                if email_trade_close_monitor_state.get("initialized") is not True:
+                    for trade in open_trades:
+                        event_type = email_close_event_for_trade(trade)
+                        trade_id = str(trade.get("id", ""))
+                        if event_type and trade_id:
+                            tracked_trades[trade_id] = {
+                                "eventType": event_type,
+                                "instrument": trade.get("instrument", "—"),
+                            }
+                    for trade in closed_trades:
+                        if trade.get("id") is None:
+                            continue
+                        closed_trade_id = str(trade["id"])
+                        if closed_trade_id not in tracked_trades:
+                            notified_ids.append(closed_trade_id)
+                    email_trade_close_monitor_state["notifiedTradeIds"] = list(
+                        dict.fromkeys(notified_ids)
+                    )[-1000:]
+                    email_trade_close_monitor_state["initialized"] = True
+                    try:
+                        persist_email_trade_close_monitor_state()
+                    except OSError:
+                        logger.exception("Could not initialize email trade-close monitor state")
+                    continue
+
+                state_changed = False
+                for trade in open_trades:
+                    event_type = email_close_event_for_trade(trade)
+                    trade_id = str(trade.get("id", ""))
+                    if event_type and trade_id and trade_id not in tracked_trades:
+                        tracked_trades[trade_id] = {
+                            "eventType": event_type,
+                            "instrument": trade.get("instrument", "—"),
+                        }
+                        state_changed = True
+
+                for trade in closed_trades:
+                    trade_id = str(trade.get("id", ""))
+                    tracked = tracked_trades.get(trade_id)
+                    if not trade_id or not isinstance(tracked, dict):
+                        continue
+                    event_type = tracked.get("eventType")
+                    if event_type not in {"auto_trade_closed", "manual_trade_closed"}:
+                        continue
+                    instrument = trade.get("instrument") or tracked.get("instrument") or "—"
+                    close_time = trade.get("closeTime") or datetime.now(UTC).isoformat()
+                    close_price = trade.get("averageClosePrice", "—")
+                    close_transactions = trade.get("closingTransactionIDs", [])
+                    notify_trade_closed(
+                        trade_id,
+                        str(event_type),
+                        "Automatic trade closed"
+                        if event_type == "auto_trade_closed"
+                        else "Manual trade closed",
+                        {
+                            "Pair": instrument,
+                            "Trade ID": trade_id,
+                            "Fill price": close_price,
+                            "Realized P/L": trade.get("realizedPL", "—"),
+                            "Closing transaction IDs": ", ".join(
+                                str(transaction_id)
+                                for transaction_id in close_transactions
+                            )
+                            if isinstance(close_transactions, list)
+                            else close_transactions,
+                            "Close reason": trade.get("closeReason")
+                            or trade.get("closeTransactionReason")
+                            or "Closed by OANDA (strategy, dashboard, stop-loss, or take-profit).",
+                            "Time": close_time,
+                        },
+                    )
+                    state_changed = True
+
+                if state_changed:
+                    try:
+                        persist_email_trade_close_monitor_state()
+                    except OSError:
+                        logger.exception("Could not persist email trade-close monitor state")
+
         app.state.auto_hyperopt_scheduler_task = asyncio.create_task(
             auto_hyperopt_scheduler_loop()
         )
         app.state.average_order_cleanup_task = asyncio.create_task(average_order_cleanup_loop())
+        app.state.email_trade_close_monitor_task = asyncio.create_task(
+            email_trade_close_monitor_loop()
+        )
         try:
             strategy_execution_state = read_strategy_execution_state()
         except HTTPException:
@@ -8433,6 +8691,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         for task_name in (
             "auto_hyperopt_scheduler_task",
             "average_order_cleanup_task",
+            "email_trade_close_monitor_task",
             "strategy_execution_task",
         ):
             task = getattr(app.state, task_name, None)
