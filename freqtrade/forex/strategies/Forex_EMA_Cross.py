@@ -39,7 +39,7 @@ class ForexEmaCrossStrategy(IStrategy):
     #    space="buy",
     #)
     entry_ema_timeperiod = CategoricalParameter(  #ema_timeperiod
-        list(range(2, 14)),
+        list(range(2, 21)),
         default=5,
         space="buy",
     )
@@ -110,14 +110,14 @@ class ForexEmaCrossStrategy(IStrategy):
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         dataframe["enter_long"] = (
-        (dataframe["count_hi"] < 25)
-        & (dataframe["count_hi"].shift(1)>=25)
+        (dataframe["count_hi"] < 20)
+        & (dataframe["count_hi"].shift(1)>=20)
         &(dataframe["close"]>dataframe["EM_AV"])
         )
 
         dataframe["enter_short"] = (
-        (dataframe["count_low"] < 25)
-        & (dataframe["count_low"].shift(1)>=25)
+        (dataframe["count_low"] < 20)
+        & (dataframe["count_low"].shift(1)>=20)
         &(dataframe["close"]<dataframe["EM_AV"])
         )
 
