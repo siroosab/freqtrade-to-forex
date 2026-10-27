@@ -110,14 +110,14 @@ class ForexEmaCrossStrategy(IStrategy):
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         dataframe["enter_long"] = (
-        (dataframe["count_hi"] < 20)
-        & (dataframe["count_hi"].shift(1)>=20)
+        (dataframe["count_hi"] < 25)
+        & (dataframe["count_hi"].shift(1)>=25)
         &(dataframe["close"]>dataframe["EM_AV"])
         )
 
         dataframe["enter_short"] = (
-        (dataframe["count_low"] < 20)
-        & (dataframe["count_low"].shift(1)>=20)
+        (dataframe["count_low"] < 25)
+        & (dataframe["count_low"].shift(1)>=25)
         &(dataframe["close"]<dataframe["EM_AV"])
         )
 
