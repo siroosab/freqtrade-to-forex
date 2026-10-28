@@ -26,7 +26,7 @@ class ForexEmaCrossStrategy(IStrategy):
     }
     stoploss = -0.50
     process_only_new_candles = True
-    use_exit_signal = True
+    use_exit_signal = False
     #Entry
     #entry_fast_ema_index = CategoricalParameter(
     #    list(range(5, 7)),
@@ -98,8 +98,8 @@ class ForexEmaCrossStrategy(IStrategy):
         for index in range(2, 22):
             dataframe[f"exit_ema_x_{index}"] = exit_indicators[f"ema_x_{index}"]
 
-        dataframe["ema_count_low"] = ta.EMA(dataframe["count_low"],timeperiod=7)
-        dataframe["ema_count_hi"] = ta.EMA(dataframe["count_hi"],timeperiod=7)
+        dataframe["ema_count_low"] = ta.EMA(dataframe["count_low"],timeperiod=21)
+        dataframe["ema_count_hi"] = ta.EMA(dataframe["count_hi"],timeperiod=21)
         count_reset_mask_low = dataframe["count_low"].between(
             1, self.count_reset_threshold.value
         )
@@ -145,11 +145,9 @@ class ForexEmaCrossStrategy(IStrategy):
         #dataframe["exit_long"] = (qtpylib.crossed_below(fast_ema, slow_ema).fillna(False)&(False))
         #dataframe["exit_short"] = (qtpylib.crossed_above(fast_ema, slow_ema).fillna(False)&(False))
         dataframe["exit_long"] = (
-        (dataframe["count_low"].shift(1)==29)
-        & (dataframe["count_low"]==28)
+        False
         )
         dataframe["exit_short"] = (
-        (dataframe["count_hi"].shift(1)==29)
-        & (dataframe["count_hi"]==28)
+        False
         )
         return dataframe
