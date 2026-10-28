@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
-import { controlRuntime, controlSystemdService, controlSetupUpdate, discoverSetupAccounts, getAvailableStrategies, getAutoExecutionStatus, getRuntimeStatus, getSetupFileUrl, getSetupInstruments, getSetupStatus, getSetupUpdateStatus, getSystemdServiceStatus, saveSetup, saveSetupInstruments, setAutoExecution, setPortfolioCockpitVisibility, uploadSetupFile, type SetupAccount, type SetupPayload, type SetupStatus, type SetupUpdateStatus, type SystemdServiceAction } from '../api/mockApi'
+import { controlRuntime, controlSystemdService, controlSetupUpdate, discoverSetupAccounts, getAvailableStrategies, getAutoExecutionStatus, getRuntimeStatus, getSetupFileUrl, getSetupHyperoptBackupUrl, getSetupInstruments, getSetupStatus, getSetupUpdateStatus, getSystemdServiceStatus, restoreSetupHyperoptBackup, saveSetup, saveSetupInstruments, setAutoExecution, setPortfolioCockpitVisibility, uploadSetupFile, type SetupAccount, type SetupPayload, type SetupStatus, type SetupUpdateStatus, type SystemdServiceAction } from '../api/mockApi'
 import { useUiStore } from '../store/useUiStore'
 
 function normalizeSetupInstrument(instrument: string) {
@@ -35,6 +35,7 @@ export function SetupPage() {
   const [selectedAccountId, setSelectedAccountId] = useState('')
   const [strategyUploadMessage, setStrategyUploadMessage] = useState<string | null>(null)
   const [configUploadMessage, setConfigUploadMessage] = useState<string | null>(null)
+  const [hyperoptBackupMessage, setHyperoptBackupMessage] = useState<string | null>(null)
   const [instrumentSearch, setInstrumentSearch] = useState('')
   const setupBaselineLoaded = useRef(false)
   const mutation = useMutation({ mutationFn: saveSetup })
@@ -82,6 +83,16 @@ export function SetupPage() {
     onSuccess: (result) => {
       updateQuery.refetch()
       queryClient.setQueryData<SetupUpdateStatus>(['setup-update'], result)
+    },
+  })
+  const hyperoptBackupMutation = useMutation({
+    mutationFn: restoreSetupHyperoptBackup,
+    onSuccess: (result) => {
+      setHyperoptBackupMessage(
+        `✅ Restored ${result.restoredEntries} result entries. ${result.skippedDuplicates} duplicates and ${result.skippedMissingStrategies} missing-strategy entries were skipped. Active strategies require approval again.`,
+      )
+      void savedSetupQuery.refetch()
+      void queryClient.invalidateQueries({ queryKey: ['hyperopt-reports'] })
     },
   })
   const uploadMutation = useMutation({
@@ -304,6 +315,14 @@ export function SetupPage() {
   const handleFile = (kind: 'config' | 'strategy', event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (file) uploadMutation.mutate({ kind, file })
+    event.target.value = ''
+  }
+  const handleHyperoptBackupRestore = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (file) {
+      setHyperoptBackupMessage(null)
+      hyperoptBackupMutation.mutate(file)
+    }
     event.target.value = ''
   }
   const handleStrategyFiles = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -620,6 +639,19 @@ export function SetupPage() {
                 {uploadMutation.isError && uploadMutation.variables?.kind === 'config' && <small className="field-error" role="alert">⚠️ {uploadMutation.error.message}</small>}
                 {savedSetupQuery.isError && <small className="field-error" role="alert">⚠️ Active configuration status could not be loaded: {savedSetupQuery.error.message}</small>}
                 <small className="setup-config-note">🔒 Live approval is never imported from a file. Confirm Live mode in Setup before trading.</small>
+              </section>
+              <section className="setup-file-card config-file-card" aria-labelledby="hyperopt-backup-title">
+                <div className="setup-file-heading">
+                  <span className="setup-file-icon config" aria-hidden="true">🗂️</span>
+                  <div><strong id="hyperopt-backup-title">Hyperopt backup</strong><small>Download Hyperopt reports or merge a validated backup into the current database.</small></div>
+                </div>
+                <div className="setup-file-actions">
+                  <label className="secondary-action">{hyperoptBackupMutation.isPending ? 'Restoring…' : '⬆️ Restore backup'}<input type="file" accept="application/json,.json" disabled={hyperoptBackupMutation.isPending} onChange={handleHyperoptBackupRestore} /></label>
+                  <a className="secondary-action" href={getSetupHyperoptBackupUrl()} download="hyperopt-backup.json">⬇️ Download backup</a>
+                </div>
+                {hyperoptBackupMessage && <small className="setup-file-status" role="status">{hyperoptBackupMessage}</small>}
+                {hyperoptBackupMutation.isError && <small className="field-error" role="alert">⚠️ {hyperoptBackupMutation.error.message}</small>}
+                <small className="setup-config-note">🔒 Restore never overwrites existing results. Missing strategies are skipped, and all restored active approvals require fresh approval.</small>
               </section>
             </div>
             <div className="runtime-control-card">

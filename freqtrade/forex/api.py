@@ -6227,6 +6227,322 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "results": state.get("results", []),
         }
 
+    @app.get("/api/v1/setup/hyperopt-backup")
+    async def download_hyperopt_backup() -> Response:
+        config_path, _ = resolve_setup_paths()
+        setup_config = load_forex_config(config_path)
+        active_scopes: list[str] = []
+        for pair_key, revision in dict(
+            setup_config.get("pair_approved_revisions") or {}
+        ).items():
+            if not isinstance(revision, dict):
+                continue
+            pair = normalize_pair(str(revision.get("pair") or pair_key.replace("_", "/")))
+            timeframe = str(revision.get("timeframe") or "M15").upper()
+            strategy_class = str(revision.get("strategyClass") or "ForexMasterStrategy")
+            active_scopes.append(hyperopt_scope(pair, strategy_class, timeframe))
+        with AUTO_HYPEROPT_DB_LOCK:
+            report_rows = revision_db.execute(
+                "SELECT scope, completed_at, report_json FROM strategy_hyperopt_reports"
+            ).fetchall()
+            history_rows = revision_db.execute(
+                "SELECT scope, data_revision, completed_at, report_json "
+                "FROM strategy_hyperopt_history"
+            ).fetchall()
+            revision_rows = revision_db.execute(
+                "SELECT scope, config_json, review_json FROM strategy_scope_revisions"
+            ).fetchall()
+        for scope, _config_json, review_json in revision_rows:
+            try:
+                review = json.loads(review_json)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(review, dict) or review.get("status") != "approved":
+                continue
+            parts = scope.split("|")
+            if len(parts) >= 3:
+                pair = normalize_pair(parts[0].replace("_", "/"))
+                timeframe = str(review.get("timeframe") or parts[1]).upper()
+                strategy_class = str(review.get("strategyClass") or parts[2])
+                active_scopes.append(hyperopt_scope(pair, strategy_class, timeframe))
+        payload = {
+            "schemaVersion": 1,
+            "kind": "freqtrade-to-forex-hyperopt-backup",
+            "exportedAt": datetime.now(UTC).isoformat(),
+            "activeScopes": sorted(set(active_scopes)),
+            "reports": [
+                {"scope": scope, "completedAt": completed_at, "report": json.loads(report_json)}
+                for scope, completed_at, report_json in report_rows
+            ],
+            "history": [
+                {
+                    "scope": scope,
+                    "dataRevision": data_revision,
+                    "completedAt": completed_at,
+                    "report": json.loads(report_json),
+                }
+                for scope, data_revision, completed_at, report_json in history_rows
+            ],
+            "scopeRevisions": [
+                {
+                    "scope": scope,
+                    "config": json.loads(config_json),
+                    "review": json.loads(review_json),
+                }
+                for scope, config_json, review_json in revision_rows
+            ],
+        }
+        content = json.dumps(payload, indent=2, default=str) + "\n"
+        return Response(
+            content=content,
+            media_type="application/json",
+            headers={"Content-Disposition": 'attachment; filename="hyperopt-backup.json"'},
+        )
+
+    @app.post("/api/v1/setup/hyperopt-backup")
+    async def restore_hyperopt_backup(
+        payload: dict,
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict:
+        validate_write_access(user_role, csrf_token, session_token)
+        content = str(payload.get("content", ""))
+        if not content.strip() or len(content.encode("utf-8")) > 10_000_000:
+            raise HTTPException(status_code=400, detail="Backup is empty or exceeds the 10 MB limit")
+        try:
+            backup = json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=400, detail="Hyperopt backup must contain valid JSON") from exc
+        if not isinstance(backup, dict):
+            raise HTTPException(status_code=400, detail="Hyperopt backup must contain a JSON object")
+        if (
+            backup.get("kind") != "freqtrade-to-forex-hyperopt-backup"
+            or backup.get("schemaVersion") != 1
+        ):
+            raise HTTPException(status_code=400, detail="Unsupported Hyperopt backup format")
+
+        available_strategy_names = {item.name for item in discover_strategy_files()}
+        active_scopes = backup.get("activeScopes")
+        active_scopes = active_scopes if isinstance(active_scopes, list) else []
+
+        config_path, _ = resolve_setup_paths()
+        setup_config = load_forex_config(config_path)
+        approved_revisions = dict(setup_config.get("pair_approved_revisions") or {})
+        pair_strategies = dict(setup_config.get("pair_strategies") or {})
+        pair_timeframes = dict(setup_config.get("pair_timeframes") or {})
+        reset_pairs: set[str] = set()
+        for active_scope in active_scopes:
+            if not isinstance(active_scope, str):
+                continue
+            parts = active_scope.split("|")
+            if len(parts) >= 3:
+                reset_pairs.add(parts[0].replace("/", "_").upper())
+
+        for pair_key in reset_pairs:
+            approved_revisions.pop(pair_key, None)
+            pair_strategies.pop(pair_key, None)
+            pair_timeframes.pop(pair_key, None)
+        setup_config["pair_approved_revisions"] = approved_revisions
+        setup_config["pair_strategies"] = pair_strategies
+        setup_config["pair_timeframes"] = pair_timeframes
+        save_forex_config(setup_config, config_path)
+
+        restored_reports = 0
+        skipped_missing_strategies = 0
+        skipped_duplicates = 0
+        with AUTO_HYPEROPT_DB_LOCK:
+            for active_scope in active_scopes:
+                if not isinstance(active_scope, str):
+                    continue
+                active_parts = active_scope.split("|")
+                if len(active_parts) >= 3:
+                    pair, strategy_class, timeframe = (
+                        active_parts[0],
+                        active_parts[1],
+                        active_parts[2],
+                    )
+                    for scope_key, review in list(STRATEGY_REVIEW_BY_SCOPE.items()):
+                        if (
+                            normalize_pair(scope_key[0]) == normalize_pair(pair)
+                            and scope_key[1].upper() == timeframe.upper()
+                            and scope_key[2] == strategy_class
+                        ):
+                            STRATEGY_REVIEW_BY_SCOPE[scope_key] = {
+                                **review,
+                                "status": "pending",
+                                "approvedRevision": None,
+                                "notes": "Approval required after Hyperopt backup restore.",
+                                "lastUpdated": datetime.now(UTC).isoformat(),
+                            }
+                    revision_db.execute(
+                        "UPDATE strategy_scope_revisions SET review_json = ? "
+                        "WHERE scope IN (?, ?)",
+                        (
+                            json.dumps(
+                                {
+                                    "status": "pending",
+                                    "approvedRevision": None,
+                                    "notes": "Approval required after Hyperopt backup restore.",
+                                    "lastUpdated": datetime.now(UTC).isoformat(),
+                                }
+                            ),
+                            f"{pair}|{strategy_class}|{timeframe}",
+                            f"{pair}|{timeframe}|{strategy_class}",
+                        ),
+                    )
+
+            scope_revisions = backup.get("scopeRevisions")
+            scope_revisions = scope_revisions if isinstance(scope_revisions, list) else []
+            now = datetime.now(UTC).isoformat()
+            for entry in scope_revisions:
+                if not isinstance(entry, dict):
+                    continue
+                scope = str(entry.get("scope") or "")
+                parts = scope.split("|")
+                if len(parts) < 3:
+                    continue
+                pair, second, third = parts[0], parts[1], parts[2]
+                review = entry.get("review")
+                review = review if isinstance(review, dict) else {}
+                review_pair = normalize_pair(str(review.get("pair") or pair.replace("_", "/")))
+                review_strategy = str(review.get("strategyClass") or "")
+                review_timeframe = str(review.get("timeframe") or "")
+                if not review_strategy:
+                    # Scope table format is pair|timeframe|strategy.
+                    review_timeframe, review_strategy = second.upper(), third
+                if not review_timeframe:
+                    review_timeframe = third.upper()
+                if review_strategy not in available_strategy_names:
+                    continue
+                storage_scope = f"{normalize_pair(review_pair)}|{review_timeframe.upper()}|{review_strategy}"
+                if revision_db.execute(
+                    "SELECT 1 FROM strategy_scope_revisions WHERE scope = ?", (storage_scope,)
+                ).fetchone():
+                    continue
+                config = entry.get("config")
+                config = config if isinstance(config, dict) else {}
+                clean_config = {
+                    key: config[key]
+                    for key in ("strategyClass", "timeframe")
+                    if key in config
+                }
+                pending_review = {
+                    "status": "pending",
+                    "pair": normalize_pair(review_pair),
+                    "timeframe": review_timeframe.upper(),
+                    "strategyClass": review_strategy,
+                    "guardrails": ["manual approval required after restore"],
+                    "notes": "Approval required after Hyperopt backup restore.",
+                    "lastUpdated": now,
+                    "approvedRevision": None,
+                }
+                revision_db.execute(
+                    "INSERT INTO strategy_scope_revisions(scope, config_json, review_json) "
+                    "VALUES (?, ?, ?)",
+                    (
+                        storage_scope,
+                        json.dumps(clean_config, default=str),
+                        json.dumps(pending_review, default=str),
+                    ),
+                )
+                STRATEGY_REVIEW_BY_SCOPE[
+                    (normalize_pair(review_pair), review_timeframe.upper(), review_strategy)
+                ] = pending_review
+
+            reports = backup.get("reports")
+            reports = reports if isinstance(reports, list) else []
+            for entry in reports:
+                if not isinstance(entry, dict):
+                    continue
+                scope = str(entry.get("scope") or "")
+                parts = scope.split("|")
+                if len(parts) < 3:
+                    continue
+                strategy_class = parts[1]
+                if strategy_class not in available_strategy_names:
+                    skipped_missing_strategies += 1
+                    continue
+                if revision_db.execute(
+                    "SELECT 1 FROM strategy_hyperopt_reports WHERE scope = ?", (scope,)
+                ).fetchone():
+                    skipped_duplicates += 1
+                    continue
+                completed_at = str(entry.get("completedAt") or "")
+                report = entry.get("report")
+                if not completed_at or not isinstance(report, dict):
+                    continue
+                revision_db.execute(
+                    "INSERT INTO strategy_hyperopt_reports(scope, completed_at, report_json) "
+                    "VALUES (?, ?, ?)",
+                    (scope, completed_at, json.dumps(report, default=str)),
+                )
+                restored_reports += 1
+
+            history = backup.get("history")
+            history = history if isinstance(history, list) else []
+            for entry in history:
+                if not isinstance(entry, dict):
+                    continue
+                scope = str(entry.get("scope") or "")
+                parts = scope.split("|")
+                if len(parts) < 3:
+                    continue
+                strategy_class = parts[1]
+                if strategy_class not in available_strategy_names:
+                    skipped_missing_strategies += 1
+                    continue
+                data_revision = str(entry.get("dataRevision") or "")
+                completed_at = str(entry.get("completedAt") or "")
+                report = entry.get("report")
+                if not data_revision or not completed_at or not isinstance(report, dict):
+                    continue
+                existing = revision_db.execute(
+                    "SELECT 1 FROM strategy_hyperopt_history "
+                    "WHERE scope = ? AND data_revision = ?",
+                    (scope, data_revision),
+                ).fetchone()
+                if existing:
+                    skipped_duplicates += 1
+                    continue
+                revision_db.execute(
+                    "INSERT INTO strategy_hyperopt_history"
+                    "(scope, data_revision, completed_at, report_json) VALUES (?, ?, ?, ?)",
+                    (scope, data_revision, completed_at, json.dumps(report, default=str)),
+                )
+                restored_reports += 1
+            revision_db.commit()
+
+        HYPEROPT_REPORTS.clear()
+        with AUTO_HYPEROPT_DB_LOCK:
+            for report_scope, completed_at, report_json in revision_db.execute(
+                "SELECT scope, completed_at, report_json FROM strategy_hyperopt_reports"
+            ):
+                HYPEROPT_REPORTS[report_scope] = {
+                    "completedAt": completed_at,
+                    "report": json.loads(report_json),
+                }
+        auto_execution_stopped = await stop_strategy_execution()
+        record_audit_event(
+            "hyperopt.backup_restored",
+            details={
+                "restoredEntries": restored_reports,
+                "skippedMissingStrategies": skipped_missing_strategies,
+                "skippedDuplicates": skipped_duplicates,
+                "resetActiveScopes": len(reset_pairs),
+            },
+            allowed=True,
+        )
+        return {
+            "restored": True,
+            "restoredEntries": restored_reports,
+            "skippedMissingStrategies": skipped_missing_strategies,
+            "skippedDuplicates": skipped_duplicates,
+            "activeScopesRequiringApproval": sorted(reset_pairs),
+            "reloadRequired": True,
+            "autoExecutionStopped": auto_execution_stopped,
+        }
+
     @app.get("/api/v1/setup/files/{file_kind}")
     async def download_setup_file(file_kind: str, strategy_name: str | None = None) -> Response:
         config_path, strategy_path = resolve_setup_paths()
@@ -6331,6 +6647,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 )
             approval_was_active = load_forex_config(path).get("live_trading_approved") is True
             config_payload["live_trading_approved"] = False
+            # Strategy approvals are runtime activation decisions, not portable config data.
+            config_payload["pair_approved_revisions"] = {}
             content = json.dumps(config_payload, indent=2) + "\n"
         else:
             file_name = str(payload.get("fileName") or strategy_path.name)

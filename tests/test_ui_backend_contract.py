@@ -198,6 +198,115 @@ def test_auto_hyperopt_preserves_trigger_for_queue_started_today(tmp_path):
     assert restored_state["queue"]["startedAt"] == now.isoformat()
 
 
+def test_hyperopt_backup_restore_merges_without_overwrite_and_resets_approvals(
+    tmp_path, monkeypatch
+):
+    database_path = tmp_path / "hyperopt-backup.sqlite"
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "pair_strategies": {"EUR_USD": "ForexMasterStrategy"},
+                "pair_timeframes": {"EUR_USD": "5m"},
+                "pair_approved_revisions": {
+                    "EUR_USD": {
+                        "pair": "EUR/USD",
+                        "timeframe": "M15",
+                        "strategyClass": "ForexMasterStrategy",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_CONFIG_PATH", str(config_path))
+    restored_app = create_app(database_path)
+    existing_report = {"dataRevision": "existing", "status": "completed"}
+    scope = "EUR/USD|ForexMasterStrategy|M15"
+    missing_scope = "GBP/USD|DeletedStrategy|H1"
+    with sqlite3.connect(database_path) as database:
+        database.execute(
+            "INSERT INTO strategy_hyperopt_reports(scope, completed_at, report_json) "
+            "VALUES (?, ?, ?)",
+            (scope, "2026-10-23T12:00:00+00:00", json.dumps(existing_report)),
+        )
+
+    with TestClient(restored_app) as test_client:
+        headers = _auth_headers(test_client)
+        backup = {
+            "schemaVersion": 1,
+            "kind": "freqtrade-to-forex-hyperopt-backup",
+            "activeScopes": [scope],
+            "reports": [
+                {"scope": scope, "completedAt": "2020-01-01T00:00:00+00:00",
+                 "report": {"dataRevision": "backup-overlap"}},
+                {"scope": missing_scope, "completedAt": "2020-01-01T00:00:00+00:00",
+                 "report": {"dataRevision": "missing"}},
+            ],
+            "history": [],
+            "scopeRevisions": [],
+        }
+        response = test_client.post(
+            "/api/v1/setup/hyperopt-backup",
+            json={"content": json.dumps(backup)},
+            headers=headers,
+        )
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["skippedDuplicates"] >= 1
+        assert result["skippedMissingStrategies"] == 1
+
+    imported = json.loads(config_path.read_text(encoding="utf-8"))
+    assert imported["pair_approved_revisions"] == {}
+    assert imported["pair_strategies"] == {}
+    assert imported["pair_timeframes"] == {}
+    with sqlite3.connect(database_path) as database:
+        current = database.execute(
+            "SELECT report_json FROM strategy_hyperopt_reports WHERE scope = ?", (scope,)
+        ).fetchone()
+        missing = database.execute(
+            "SELECT 1 FROM strategy_hyperopt_reports WHERE scope = ?", (missing_scope,)
+        ).fetchone()
+    assert json.loads(current[0])["dataRevision"] == "existing"
+    assert missing is None
+
+
+def test_hyperopt_backup_download_contains_reports_and_active_scopes(tmp_path, monkeypatch):
+    database_path = tmp_path / "hyperopt-backup-download.sqlite"
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "pair_approved_revisions": {
+                    "EUR_USD": {
+                        "pair": "EUR/USD",
+                        "timeframe": "M15",
+                        "strategyClass": "ForexMasterStrategy",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_CONFIG_PATH", str(config_path))
+    app_instance = create_app(database_path)
+    with sqlite3.connect(database_path) as database:
+        database.execute(
+            "INSERT INTO strategy_hyperopt_reports(scope, completed_at, report_json) "
+            "VALUES (?, ?, ?)",
+            ("EUR/USD|ForexMasterStrategy|M15", "2026-10-23T12:00:00+00:00",
+             json.dumps({"dataRevision": "revision-1"})),
+        )
+    with TestClient(app_instance) as test_client:
+        response = test_client.get("/api/v1/setup/hyperopt-backup")
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["kind"] == "freqtrade-to-forex-hyperopt-backup"
+        assert payload["schemaVersion"] == 1
+        assert payload["activeScopes"] == ["EUR/USD|ForexMasterStrategy|M15"]
+        assert len(payload["reports"]) == 1
+
+
 def test_hyperopt_report_deletion_persists_and_removes_current_report(tmp_path):
     database_path = tmp_path / "hyperopt-report-deletion.sqlite"
     create_app(database_path)

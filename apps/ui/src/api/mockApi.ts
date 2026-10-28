@@ -1450,6 +1450,40 @@ export async function uploadSetupFile(fileKind: 'config' | 'strategy', file: Fil
   return response.json() as Promise<{ uploaded: boolean; reloadRequired: boolean; strategyNames?: string[]; autoExecutionStopped?: boolean; liveTradingApprovalRevoked?: boolean }>
 }
 
+export function getSetupHyperoptBackupUrl(): string {
+  return buildApiUrl('/api/v1/setup/hyperopt-backup')
+}
+
+export async function restoreSetupHyperoptBackup(file: File): Promise<{
+  restored: boolean
+  restoredEntries: number
+  skippedMissingStrategies: number
+  skippedDuplicates: number
+  activeScopesRequiringApproval: string[]
+  reloadRequired: boolean
+  autoExecutionStopped: boolean
+}> {
+  const content = await file.text()
+  const response = await fetch(buildApiUrl('/api/v1/setup/hyperopt-backup'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content, fileName: file.name }),
+  })
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => ({}))) as { detail?: string }
+    throw new Error(detail.detail ?? 'Hyperopt backup restore was rejected')
+  }
+  return response.json() as Promise<{
+    restored: boolean
+    restoredEntries: number
+    skippedMissingStrategies: number
+    skippedDuplicates: number
+    activeScopesRequiringApproval: string[]
+    reloadRequired: boolean
+    autoExecutionStopped: boolean
+  }>
+}
+
 export type StrategyOption = { name: string; fileName: string; builtin: boolean }
 
 export async function getAvailableStrategies(): Promise<StrategyOption[]> {
