@@ -8487,3 +8487,28 @@
 .table-empty { min-height:100px; }
 @media(max-width:1100px){ .hyperopt-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.hyperopt-filters .quiet-button{width:max-content}.hyperopt-analytics-grid{grid-template-columns:1fr}.hyperopt-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr));} }
 @media(max-width:640px){ .hyperopt-kpi-grid,.hyperopt-filters{grid-template-columns:1fr}.hyperopt-chart-panel{min-height:330px}.hyperopt-bar-chart{gap:4px;padding-inline:5px}.hyperopt-bar-column{min-width:34px}.hyperopt-win-main small{max-width:150px}.hyperopt-filter-heading{align-items:flex-start}.hyperopt-dashboard-topbar{align-items:flex-start;flex-direction:column;} }
+
+/* Hyperopt dashboard ranking details */
+.hyperopt-results-table tbody tr:nth-child(odd) { background:rgba(30,41,59,.34); }
+.hyperopt-results-table tbody tr:nth-child(even) { background:rgba(15,23,42,.52); }
+.hyperopt-results-table tbody tr { border-bottom:1px solid rgba(148,163,184,.08); }
+.hyperopt-results-table tbody tr:hover { background:rgba(56,189,248,.08); }
+.hyperopt-pair-cell { font-size:.86rem; font-weight:900; letter-spacing:.01em; }
+.hyperopt-strategy-cell { display:inline-flex; align-items:center; gap:5px; padding:5px 8px; border:1px solid currentColor; border-radius:9px; background:rgba(15,23,42,.46); font-weight:800; font-size:.78rem; }
+.ema-filter-badge { display:inline-block; padding:5px 8px; border-radius:999px; font-weight:800; font-size:.68rem; }
+.ema-filter-badge.ema-on { border:1px solid rgba(74,222,128,.28); background:rgba(22,101,52,.22); color:#86efac; }
+.ema-filter-badge.ema-off { border:1px solid rgba(251,113,133,.28); background:rgba(127,29,29,.2); color:#fca5a5; }
+.hyperopt-pl-value { font-size:.86rem; font-variant-numeric:tabular-nums; }
+.hyperopt-pl-value.positive { color:#4ade80; }
+.hyperopt-pl-value.negative { color:#fb7185; }
+.hyperopt-win-badge { display:inline-grid; min-width:68px; place-items:center; padding:5px 8px; border-radius:999px; font-weight:900; font-size:.72rem; }
+.hyperopt-win-badge.positive { border:1px solid rgba(74,222,128,.24); background:rgba(22,101,52,.18); color:#86efac; }
+.hyperopt-win-badge.negative { border:1px solid rgba(251,113,133,.24); background:rgba(127,29,29,.18); color:#fca5a5; }
+.hyperopt-leader-strategy { display:inline-block; font-weight:900; font-size:.82rem; }
+.hyperopt-win-main strong { font-size:.9rem; }
+.hyperopt-win-main small { max-width:230px; line-height:1.35; }
+.hyperopt-win-main b.win-positive { color:#86efac; }
+.hyperopt-win-main b.win-negative { color:#fca5a5; }
+.hyperopt-chart-strategy { font-weight:900; font-size:.62rem !important; }
+.hyperopt-chart-objective { max-width:120px; color:#ddd6fe !important; font-size:.58rem !important; line-height:1.25; }
+.hyperopt-bar-value { font-weight:800; }

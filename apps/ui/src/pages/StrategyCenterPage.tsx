@@ -3,12 +3,23 @@ import { useQuery } from '@tanstack/react-query'
 import {
   getAvailableStrategies,
   getHyperoptReport,
+  getStrategyReview,
   type HyperoptReport,
 } from '../api/mockApi'
 import { useUiStore } from '../store/useUiStore'
 
 const TIMEFRAMES = ['M15', 'M30', 'H1', 'H4']
 const DEFAULT_PAIRS = ['AUD/USD', 'USD/JPY', 'EUR/USD', 'GBP/USD']
+const PAIR_COLORS = ['#38bdf8', '#fbbf24', '#4ade80', '#c084fc', '#fb7185', '#22d3ee', '#a3e635', '#f97316']
+const STRATEGY_COLORS = ['#c4b5fd', '#67e8f9', '#86efac', '#fde68a', '#fda4af', '#93c5fd', '#d8b4fe', '#6ee7b7']
+
+function hashValue(value: string): number {
+  return Array.from(value).reduce((hash, character) => ((hash << 5) - hash + character.charCodeAt(0)) | 0, 0)
+}
+
+function paletteColor(value: string, palette: string[]): string {
+  return palette[Math.abs(hashValue(value)) % palette.length]
+}
 
 function numberValue(value: string | number | undefined): number {
   const parsed = Number(value)
@@ -16,7 +27,9 @@ function numberValue(value: string | number | undefined): number {
 }
 
 function objectiveLabel(value: string): string {
-  return value.replace(/HyperOptLoss$/, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').trim() || value
+  const cleaned = value.replace(/HyperOptLoss$/i, '').replace(/[_-]+/g, ' ').trim()
+  const spaced = cleaned.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+  return spaced.trim().replace(/\bPl\b/gi, 'P/L').replace(/\bP L\b/gi, 'P/L') || value
 }
 
 function emaLabel(report: HyperoptReport): string {
@@ -41,14 +54,20 @@ export function StrategyCenterPage() {
     queryFn: async () => {
       const scopes = pairs.flatMap((pair) => TIMEFRAMES.flatMap((timeframe) =>
         strategies.map((strategyClass) => ({ pair, timeframe, strategyClass }))))
-      const responses = await Promise.all(scopes.map((scope) =>
-        getHyperoptReport(scope.pair, scope.strategyClass, scope.timeframe).catch(() => ({
-          pair: scope.pair,
-          available: false as const,
-        }))
-      ))
-      return responses.flatMap((response, index) =>
-        response.available && response.report ? [{ ...response.report, scopeIndex: index }] : [])
+      const responses = await Promise.all(scopes.map(async (scope, scopeIndex) => {
+        const [reportResponse, reviewResponse] = await Promise.all([
+          getHyperoptReport(scope.pair, scope.strategyClass, scope.timeframe).catch(() => ({
+            pair: scope.pair,
+            available: false as const,
+          })),
+          getStrategyReview(scope.pair, scope.timeframe, scope.strategyClass).catch(() => null),
+        ])
+        return { reportResponse, reviewResponse, scopeIndex }
+      }))
+      return responses.flatMap(({ reportResponse, reviewResponse, scopeIndex }) =>
+        reportResponse.available && reportResponse.report
+          ? [{ ...reportResponse.report, scopeIndex, active: reviewResponse?.status === 'approved' }]
+          : [])
     },
   })
 
@@ -81,7 +100,7 @@ export function StrategyCenterPage() {
           <p className="eyebrow">Hyperopt Intelligence</p>
           <h2>Strategy performance dashboard</h2>
         </div>
-        <span className="pill success"><span className="status-dot" />Saved optimization results</span>
+        <span className="pill success"><span className="status-dot" />Saved optimization results · 🟢 Active</span>
       </header>
 
       <section className="panel hyperopt-filter-panel">
@@ -93,7 +112,7 @@ export function StrategyCenterPage() {
           <label>Pair<select value={pairFilter} onChange={(event) => setPairFilter(event.target.value)}>{availablePairs.map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Timeframe<select value={timeframeFilter} onChange={(event) => setTimeframeFilter(event.target.value)}>{['All', ...TIMEFRAMES].map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Strategy<select value={strategyFilter} onChange={(event) => setStrategyFilter(event.target.value)}>{availableStrategies.map((value) => <option key={value}>{value}</option>)}</select></label>
-          <label>Objective<select value={objectiveFilter} onChange={(event) => setObjectiveFilter(event.target.value)}>{availableObjectives.map((value) => <option key={value}>{value}</option>)}</select></label>
+          <label>🏆 Objective<select value={objectiveFilter} onChange={(event) => setObjectiveFilter(event.target.value)}>{availableObjectives.map((value) => <option key={value} value={value}>{value === 'All' ? value : `🏆 ${value}`}</option>)}</select></label>
           <button className="quiet-button" onClick={() => { setPairFilter('All'); setTimeframeFilter('All'); setStrategyFilter('All'); setObjectiveFilter('All') }}>Reset filters</button>
         </div>
       </section>
@@ -117,10 +136,13 @@ export function StrategyCenterPage() {
                   {chartValues.map((item) => {
                     const value = numberValue(item.validation.netPl)
                     const height = Math.max(4, Math.abs(value) / chartMax * 100)
+                    const strategyName = item.strategyClass ?? item.strategy
                     return <div className="hyperopt-bar-column" key={`${item.pair}-${item.timeframe}-${item.strategyClass}-${item.scopeIndex}`}>
-                      <span className="hyperopt-bar-value">{value.toFixed(2)}</span>
+                      <span className="hyperopt-bar-value">{value >= 0 ? '+' : ''}{value.toFixed(2)}</span>
                       <div className={`hyperopt-bar ${value >= 0 ? 'positive' : 'negative'}`} style={{ height: `${height}%` }} />
-                      <small>{item.pair.replace('/USD', '')}/{item.timeframe}</small>
+                      <small><b>{item.active ? '🟢 ' : ''}{item.pair}</b> · {item.timeframe}</small>
+                      <small className="hyperopt-chart-strategy" style={{ color: paletteColor(strategyName, STRATEGY_COLORS) }}>{strategyName}</small>
+                      <small className="hyperopt-chart-objective">🏆 {objectiveLabel(item.objective || item.hyperoptLoss)}</small>
                     </div>
                   })}
                 </div>
@@ -132,8 +154,9 @@ export function StrategyCenterPage() {
               <div className="hyperopt-win-list">
                 {winBars.map((item, index) => {
                   const winRate = numberValue(item.validation.winRate)
+                  const strategyName = item.strategyClass ?? item.strategy
                   return <div className="hyperopt-win-row" key={`${item.pair}-${item.timeframe}-${item.strategyClass}-${item.scopeIndex}`}>
-                    <span className="rank-badge">{index + 1}</span><div className="hyperopt-win-main"><div><strong>{item.pair}</strong><small>{item.timeframe} · {item.strategyClass ?? item.strategy}</small></div><b>{winRate.toFixed(2)}%</b><div className="hyperopt-win-track"><i style={{ width: `${Math.min(100, winRate)}%` }} /></div></div>
+                    <span className="rank-badge">{index + 1}</span><div className="hyperopt-win-main"><div><strong style={{ color: paletteColor(item.pair, PAIR_COLORS) }}>{item.active ? '🟢 ' : ''}{item.pair}</strong><small><span className="hyperopt-leader-strategy" style={{ color: paletteColor(strategyName, STRATEGY_COLORS) }}>{item.active ? '🟢 ' : ''}{strategyName}</span> · {item.timeframe}</small></div><b className={winRate >= 50 ? 'win-positive' : 'win-negative'}>{winRate.toFixed(2)}%</b><div className="hyperopt-win-track"><i style={{ width: `${Math.min(100, winRate)}%` }} /></div></div>
                   </div>
                 })}
                 {!winBars.length && <div className="hyperopt-empty">No win-rate results in this selection</div>}
@@ -147,18 +170,21 @@ export function StrategyCenterPage() {
               <table className="positions-table hyperopt-results-table">
                 <thead><tr><th>Rank</th><th>Pair · timeframe</th><th>Strategy</th><th>Objective</th><th>EMA filter</th><th>Validation P/L</th><th>Win rate</th><th>Trades</th></tr></thead>
                 <tbody>
-                  {ranked.map((item, index) => (
-                    <tr key={`${item.pair}-${item.timeframe}-${item.strategyClass}-${item.scopeIndex}`}>
+                  {ranked.map((item, index) => {
+                    const strategyName = item.strategyClass ?? item.strategy
+                    const netPl = numberValue(item.validation.netPl)
+                    const winRate = numberValue(item.validation.winRate)
+                    return <tr key={`${item.pair}-${item.timeframe}-${item.strategyClass}-${item.scopeIndex}`}>
                       <td><span className={`hyperopt-rank ${index === 0 ? 'best' : ''}`}>{index === 0 ? '🏆' : index + 1}</span></td>
-                      <td><strong>{item.pair}</strong><small className="table-subvalue">{item.timeframe}</small></td>
-                      <td>{item.strategyClass ?? item.strategy}</td>
-                      <td><span className="objective-pill">{objectiveLabel(item.objective || item.hyperoptLoss)}</span></td>
-                      <td>{item.emaTrendCondition?.enabled ? `📈 ${emaLabel(item)}` : '📉 EMA Off'}</td>
-                      <td><strong className={numberValue(item.validation.netPl) >= 0 ? 'success-text' : 'error-text'}>{numberValue(item.validation.netPl).toFixed(2)}</strong></td>
-                      <td>{numberValue(item.validation.winRate).toFixed(2)}%</td>
+                      <td><strong className="hyperopt-pair-cell" style={{ color: paletteColor(item.pair, PAIR_COLORS) }}>{item.active ? '🟢 ' : ''}{item.pair}</strong><small className="table-subvalue">{item.timeframe}</small></td>
+                      <td><span className="hyperopt-strategy-cell" style={{ color: paletteColor(strategyName, STRATEGY_COLORS) }}>{item.active ? '🟢 ' : ''}{strategyName}</span></td>
+                      <td><span className="objective-pill">🏆 {objectiveLabel(item.objective || item.hyperoptLoss)}</span></td>
+                      <td><span className={`ema-filter-badge ${item.emaTrendCondition?.enabled ? 'ema-on' : 'ema-off'}`}>{item.emaTrendCondition?.enabled ? `📈 ${emaLabel(item)}` : '📉 EMA Off'}</span></td>
+                      <td><strong className={`hyperopt-pl-value ${netPl >= 0 ? 'positive' : 'negative'}`}>{netPl >= 0 ? '+' : '-'}{Math.abs(netPl).toFixed(2)}</strong></td>
+                      <td><span className={`hyperopt-win-badge ${winRate >= 50 ? 'positive' : 'negative'}`}>{winRate.toFixed(2)}%</span></td>
                       <td>{item.validation.trades}</td>
                     </tr>
-                  ))}
+                  })}
                 </tbody>
               </table>
               {!ranked.length && <div className="hyperopt-empty table-empty">No saved Hyperopt report matches these filters.</div>}
