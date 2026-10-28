@@ -45,6 +45,7 @@ function formatExecutionResultStatus(status: string): { label: string; icon: str
     close_not_filled: { label: 'Close not filled', icon: '⏳', tone: 'warning' },
     trailing_update_failed: { label: 'Trailing stop update failed', icon: '⚠️', tone: 'error' },
     pre_close_protection: { label: 'Pre-close protection active', icon: '🛡️', tone: 'warning' },
+    market_open_cooldown: { label: 'Market-open pause active', icon: '🌅', tone: 'warning' },
     already_processed: { label: 'Already processed', icon: '🔁', tone: 'neutral' },
     no_entry: { label: 'No entry signal', icon: '⏸️', tone: 'neutral' },
   }
@@ -146,6 +147,7 @@ export function DashboardPage() {
   const [orderStatus, setOrderStatus] = useState<{ status: string; orderId?: string; transactionId?: string; fillPrice?: string | null; environment?: string; reason?: string | null; cancelReason?: string | null } | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [preCloseProtectionSelected, setPreCloseProtectionSelected] = useState<boolean | null>(null)
+  const [marketOpenProtectionSelected, setMarketOpenProtectionSelected] = useState<boolean | null>(null)
   const [clockNow, setClockNow] = useState(() => Date.now())
   const [signalQuoteChecks, setSignalQuoteChecks] = useState<Record<string, {
     signal?: string
@@ -185,15 +187,17 @@ export function DashboardPage() {
   const userRole = useUiStore((state) => state.userRole)
   const setOrdersFeed = useUiStore((state) => state.setOrdersFeed)
   const autoExecutionMutation = useMutation({
-    mutationFn: (change: { enabled: boolean; preCloseProtectionEnabled: boolean }) => (
-      setAutoExecution(change.enabled, false, change.preCloseProtectionEnabled)
+    mutationFn: (change: { enabled: boolean; preCloseProtectionEnabled: boolean; marketOpenProtectionEnabled: boolean }) => (
+      setAutoExecution(change.enabled, false, change.preCloseProtectionEnabled, change.marketOpenProtectionEnabled)
     ),
     onSuccess: async (status) => {
       setPreCloseProtectionSelected(status.preCloseProtectionEnabled)
+      setMarketOpenProtectionSelected(status.marketOpenProtectionEnabled)
       await queryClient.invalidateQueries({ queryKey: ['strategy-auto-execution'] })
     },
     onError: () => {
       setPreCloseProtectionSelected(null)
+      setMarketOpenProtectionSelected(null)
       void queryClient.invalidateQueries({ queryKey: ['strategy-auto-execution'] })
     },
   })
@@ -221,6 +225,9 @@ export function DashboardPage() {
       preCloseProtectionEnabled: autoExecution?.enabled
         ? autoExecution.preCloseProtectionEnabled
         : preCloseProtectionSelected ?? autoExecution?.preCloseProtectionEnabled ?? false,
+      marketOpenProtectionEnabled: autoExecution?.enabled
+        ? autoExecution.marketOpenProtectionEnabled
+        : marketOpenProtectionSelected ?? autoExecution?.marketOpenProtectionEnabled ?? false,
     })
   }
 
@@ -229,6 +236,7 @@ export function DashboardPage() {
     autoExecutionMutation.mutate({
       enabled: autoExecution?.enabled === true,
       preCloseProtectionEnabled: enabled,
+      marketOpenProtectionEnabled: marketOpenProtectionSelected ?? autoExecution?.marketOpenProtectionEnabled ?? false,
     })
   }
 
@@ -601,6 +609,10 @@ export function DashboardPage() {
     && marketTransitionMs >= 0
     && marketTransitionMs <= 60 * 60 * 1000
   const showPortfolioCockpit = setupQuery.data?.showPortfolioCockpit === true
+  const marketOpenCooldown = autoExecution?.marketOpenCooldown
+  const marketOpenCountdown = marketOpenCooldown?.active && marketOpenCooldown.cooldownUntil
+    ? formatMarketCountdown(marketOpenCooldown.cooldownUntil, clockNow)
+    : null
   const strategyStatus = autoExecutionQuery.isError
     ? { label: '⚠️ Status unavailable', tone: 'error' }
     : autoExecutionQuery.isLoading && !autoExecution
@@ -960,6 +972,18 @@ export function DashboardPage() {
                   broker tradeability, and available depth are checked before entry.
                 </p>
               </div>
+              {(marketOpenProtectionSelected
+                ?? autoExecution?.marketOpenProtectionEnabled
+                ?? false) && (
+                <div className="pre-close-protection-banner" role="status" aria-live="polite">
+                  <strong>🌅 MARKET-OPEN PAUSE ON</strong>
+                  <span>
+                    Automatic entries pause for the first hour after the weekly FX market opens,
+                    to reduce reopening volatility and avoid stale candles from market holidays.
+                    {marketOpenCountdown ? ` Entries resume in approximately ${marketOpenCountdown}.` : ' The timer activates at Sunday 17:00 New York time.'}
+                  </span>
+                </div>
+              )}
               {(preCloseProtectionSelected
                 ?? autoExecution?.preCloseProtectionEnabled
                 ?? false) && (
@@ -1175,6 +1199,29 @@ export function DashboardPage() {
             </section>
 
             <div className="strategy-control-actions strategy-panel-actions">
+              <label className={`pre-close-protection-toggle ${
+                (marketOpenProtectionSelected
+                  ?? autoExecution?.marketOpenProtectionEnabled
+                  ?? false) ? 'is-enabled' : ''
+              }`}>
+                <input
+                  type="checkbox"
+                  checked={marketOpenProtectionSelected
+                    ?? autoExecution?.marketOpenProtectionEnabled
+                    ?? false}
+                  disabled={userRole === 'viewer' || autoExecutionMutation.isPending}
+                  onChange={(event) => {
+                    const enabled = event.currentTarget.checked
+                    setMarketOpenProtectionSelected(enabled)
+                    autoExecutionMutation.mutate({
+                      enabled: autoExecution?.enabled === true,
+                      preCloseProtectionEnabled: preCloseProtectionSelected ?? autoExecution?.preCloseProtectionEnabled ?? false,
+                      marketOpenProtectionEnabled: enabled,
+                    })
+                  }}
+                />
+                <span>🌅 Pause first hour after open</span>
+              </label>
               <label className={`pre-close-protection-toggle ${
                 (preCloseProtectionSelected
                   ?? autoExecution?.preCloseProtectionEnabled

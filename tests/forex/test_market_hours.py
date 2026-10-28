@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta, timezone
 
-from freqtrade.forex.market_hours import market_schedule
+from freqtrade.forex.market_hours import market_open_cooldown, market_schedule
 
 
 def test_fx_session_is_open_before_friday_close():
@@ -49,3 +49,18 @@ def test_fx_schedule_is_independent_of_input_timezone_and_naive_values_are_utc()
 
     assert market_schedule(tokyo_now) == market_schedule(utc_now)
     assert market_schedule(naive_utc_now) == market_schedule(utc_now)
+
+
+def test_market_open_cooldown_is_active_for_first_hour():
+    status = market_open_cooldown(datetime(2026, 10, 18, 21, 30, tzinfo=UTC))
+
+    assert status["active"] is True
+    assert status["openedAt"] == "2026-10-18T21:00:00+00:00"
+    assert status["cooldownUntil"] == "2026-10-18T22:00:00+00:00"
+
+
+def test_market_open_cooldown_expires_after_first_hour():
+    status = market_open_cooldown(datetime(2026, 10, 18, 22, 0, tzinfo=UTC))
+
+    assert status["active"] is False
+    assert status["cooldownUntil"] is None

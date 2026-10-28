@@ -11,6 +11,32 @@ _MARKET_OPEN = time(17, 0)
 _MARKET_CLOSE = time(17, 0)
 
 
+def market_open_cooldown(now: datetime | None = None) -> dict[str, str | bool | None]:
+    """Return the one-hour protective window after the weekly FX market opens."""
+    current = now or datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    current_utc = current.astimezone(UTC)
+    local_now = current_utc.astimezone(_NEW_YORK)
+
+    days_since_sunday = (local_now.weekday() - 6) % 7
+    most_recent_sunday = local_now.date() - timedelta(days=days_since_sunday)
+    opening_at_local = _NEW_YORK.localize(
+        datetime.combine(most_recent_sunday, _MARKET_OPEN),
+        is_dst=None,
+    )
+    opening_at = opening_at_local.astimezone(UTC)
+    cooldown_until = opening_at + timedelta(hours=1)
+    scheduled_schedule = market_schedule(current_utc)
+    active = bool(scheduled_schedule["scheduledOpen"]) and opening_at <= current_utc < cooldown_until
+
+    return {
+        "active": active,
+        "openedAt": opening_at.isoformat(),
+        "cooldownUntil": cooldown_until.isoformat() if active else None,
+    }
+
+
 def market_schedule(now: datetime | None = None) -> dict[str, str | bool]:
     """Return the next weekly FX transition as UTC, with the schedule shown in London."""
     current = now or datetime.now(UTC)

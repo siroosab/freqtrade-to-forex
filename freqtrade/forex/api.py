@@ -62,7 +62,7 @@ from freqtrade.forex.email_notifications import (
 from freqtrade.forex.health import OandaHealthCheck
 from freqtrade.forex.historical import HistoricalCandleStore
 from freqtrade.forex.ledger import PaperLedger
-from freqtrade.forex.market_hours import market_schedule
+from freqtrade.forex.market_hours import market_open_cooldown, market_schedule
 from freqtrade.forex.models import OandaEnvironment, OandaInstrument
 from freqtrade.forex.oanda import (
     ORDER_REJECTION_TRANSACTION_TYPES,
@@ -1336,6 +1336,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         payload.setdefault("lastProcessed", {})
         payload.setdefault("results", [])
         payload.setdefault("preCloseProtectionEnabled", False)
+        payload.setdefault("marketOpenProtectionEnabled", False)
         return payload
 
     def write_strategy_execution_state(state: dict[str, object]) -> None:
@@ -1423,6 +1424,18 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         ),
                     }
                     return [result]
+            if (
+                state.get("marketOpenProtectionEnabled") is True
+                and market_open_cooldown()["active"] is True
+            ):
+                cooldown = market_open_cooldown()
+                return [{
+                    "pair": "ALL",
+                    "timeframe": "—",
+                    "status": "market_open_cooldown",
+                    "reason": "Automatic entries are paused for the first hour after weekly FX market open to avoid reopening volatility and stale holiday candles.",
+                    "cooldownUntil": cooldown["cooldownUntil"],
+                }]
             if not instruments:
                 return []
             executor = OandaAutoStrategyExecutor(
@@ -5561,6 +5574,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         return {
             "enabled": state.get("enabled") is True,
             "preCloseProtectionEnabled": state.get("preCloseProtectionEnabled") is True,
+            "marketOpenProtectionEnabled": state.get("marketOpenProtectionEnabled") is True,
+            "marketOpenCooldown": market_open_cooldown(),
             "pendingStart": state.get("pendingStart") is True,
             "workerRunning": worker_running,
             "environment": environment,
@@ -5646,7 +5661,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 status_code=400,
                 detail="preCloseProtectionEnabled must be a boolean",
             )
+        market_open_protection_enabled = payload.get(
+            "marketOpenProtectionEnabled",
+            state.get("marketOpenProtectionEnabled", False),
+        )
+        if not isinstance(market_open_protection_enabled, bool):
+            raise HTTPException(
+                status_code=400,
+                detail="marketOpenProtectionEnabled must be a boolean",
+            )
         state["preCloseProtectionEnabled"] = pre_close_protection_enabled
+        state["marketOpenProtectionEnabled"] = market_open_protection_enabled
         settings: OandaSettings | None = None
         if enabled:
             try:
@@ -5722,6 +5747,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             details={
                 "enabled": state["enabled"],
                 "preCloseProtectionEnabled": state["preCloseProtectionEnabled"],
+                "marketOpenProtectionEnabled": state["marketOpenProtectionEnabled"],
                 "pendingStart": state.get("pendingStart") is True,
                 "environment": settings.environment.value if enabled and settings else None,
             },
@@ -5732,6 +5758,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         return {
             "enabled": state["enabled"] is True,
             "preCloseProtectionEnabled": state["preCloseProtectionEnabled"] is True,
+            "marketOpenProtectionEnabled": state["marketOpenProtectionEnabled"] is True,
+            "marketOpenCooldown": market_open_cooldown(),
             "pendingStart": state.get("pendingStart") is True,
             "workerRunning": (
                 app.state.strategy_execution_task is not None

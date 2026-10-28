@@ -1892,7 +1892,11 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
         gbp_after_save = client.get("/api/v1/account/risk/config?pair=GBP%2FUSD")
         enable = client.post(
             "/api/v1/strategy/auto-execution",
-            json={"enabled": True, "preCloseProtectionEnabled": True},
+            json={
+                "enabled": True,
+                "preCloseProtectionEnabled": True,
+                "marketOpenProtectionEnabled": True,
+            },
             headers=_auth_headers(client),
         )
         deferred_enable = client.post(
@@ -1902,6 +1906,7 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
         )
         deferred_status = client.get("/api/v1/strategy/auto-execution")
         assert deferred_status.json()["preCloseProtectionEnabled"] is True
+        assert deferred_status.json()["marketOpenProtectionEnabled"] is True
 
         ready_setup = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
         ready_setup["pair_strategies"] = {"EUR_USD": "ForexMasterStrategy"}
@@ -1925,11 +1930,16 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
 
         update_protection = client.post(
             "/api/v1/strategy/auto-execution",
-            json={"enabled": True, "preCloseProtectionEnabled": True},
+            json={
+                "enabled": True,
+                "preCloseProtectionEnabled": True,
+                "marketOpenProtectionEnabled": True,
+            },
             headers=_auth_headers(client),
         )
         assert update_protection.status_code == 200, update_protection.text
         assert update_protection.json()["preCloseProtectionEnabled"] is True
+        assert update_protection.json()["marketOpenProtectionEnabled"] is True
         assert update_protection.json()["enabled"] is True
 
         disable_deferred = client.post(
