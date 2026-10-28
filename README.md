@@ -224,23 +224,34 @@ chmod +x setup.sh
 
 ### اگر سایت گفته تغییرات local وجود دارد
 
-اگر پنل `Software update` تغییرات local را نشان داد، قبل از update باید آن‌ها را مشخص کنید:
+قبل از آپدیت، تغییرات local را بررسی کنید:
 
 ```bash
 cd ~/forex_bot
 git status --short
 ```
 
-وقتی تغییراتی که لازم ندارید مشخص شدند، می‌توانید آن‌ها را نگه دارید و از طریق Git commit کنید،
-یا تغییرات ناخواسته را حذف کنید:
+#### اگر فقط این خط را می‌بینید
 
-```bash
-git restore .
-git clean -fd
+```text
+D apps/ui/package-lock.json
 ```
 
-دستورهای بالا فقط روی فایل‌های checkout شده Git اثر می‌گذارند؛ `user_data` معمولاً در Git ذخیره نمی‌شود.
-وقتی تغییرات local باقی نماند، دوباره `Check for updates` را در سایت بزنید.
+فقط فایل package-lock را بدون حذف فایل‌های دیگر به وضعیت Git برگردانید:
+
+```bash
+git restore --source=HEAD -- apps/ui/package-lock.json
+git status --short
+```
+
+بعد از restore، دوباره در سایت روی `Check for updates` کلیک کنید.
+همچنین سایت نسخه جدید‌تر آن را دکمه `Restore package-lock.json only` نمایش می‌دهد
+که همان فرمان بالا را فقط روی این فایل اجرا می‌کند.
+
+اگر تغییرات دیگری هم وجود دارند، آن‌ها را نباید با `git clean` یا `git reset --hard`
+حذف کنید، مگر اینکه مطمئن باشید تغییرات ناخواسته هستند. تغییرات مفید را با Git commit کنید،
+یا فقط فایل‌های اضافی مشخص‌شده را بازیابی کنید. پوشه `user_data` معمولاً در Git دیده نمی‌شود
+و نباید برای رفع local changes پاک شود.
 
 ### دکمه Rollback
 

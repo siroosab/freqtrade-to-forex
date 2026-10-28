@@ -1423,7 +1423,7 @@ export async function getSetupUpdateStatus(): Promise<SetupUpdateStatus> {
   return response.json() as Promise<SetupUpdateStatus>
 }
 
-export async function controlSetupUpdate(action: 'check' | 'apply' | 'rollback'): Promise<SetupUpdateStatus> {
+export async function controlSetupUpdate(action: 'check' | 'apply' | 'rollback' | 'restore-lockfile'): Promise<SetupUpdateStatus> {
   const response = await fetch(buildApiUrl('/api/v1/setup/update'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

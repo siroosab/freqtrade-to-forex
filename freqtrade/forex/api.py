@@ -5732,13 +5732,32 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         session_user = validate_write_access(user_role, csrf_token, session_token)
         validate_service_admin_access(user_role, session_token)
         action = str(payload.get("action", "")).strip().lower()
-        if action not in {"check", "apply", "rollback"}:
-            raise HTTPException(status_code=400, detail="action must be check, apply, or rollback")
+        if action not in {"check", "apply", "rollback", "restore-lockfile"}:
+            raise HTTPException(status_code=400, detail="action must be check, apply, rollback, or restore-lockfile")
         if not UPDATE_COMMAND_LOCK.acquire(blocking=False):
             raise HTTPException(status_code=409, detail="Another Git update operation is already running.")
         try:
             if action == "check":
                 return _check_git_update_status()
+
+            if action == "restore-lockfile":
+                root = _git_update_root()
+                status = _read_git_update_status()
+                if not status["supported"]:
+                    raise HTTPException(status_code=409, detail=str(status["message"]))
+                local_changes = [str(item) for item in status.get("localChanges", [])]
+                if any("apps/ui/package-lock.json" in item for item in local_changes):
+                    _git_result(root, "restore", "--source=HEAD", "--", "apps/ui/package-lock.json", timeout=120)
+                    restored_status = _check_git_update_status()
+                    record_audit_event(
+                        "setup.update",
+                        details={"action": action, "file": "apps/ui/package-lock.json"},
+                        username=session_user["username"],
+                        role=user_role,
+                        allowed=True,
+                    )
+                    return {**restored_status, "applied": False, "message": "apps/ui/package-lock.json was restored from the current Git commit."}
+                return {**status, "applied": False, "message": "apps/ui/package-lock.json has no local change to restore."}
 
             root = _git_update_root()
             status = _read_git_update_status()

@@ -6087,6 +6087,8 @@
 .software-update-warning details { margin-top: 5px; }
 .software-update-warning details code { display: block; max-height: 120px; overflow: auto; white-space: pre-wrap; }
 .software-update-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.software-update-restore-lock { align-self: flex-start; min-height: 36px; margin-top: 3px; border: 1px solid rgba(103, 232, 249, 0.28); border-radius: 7px; background: rgba(8, 145, 178, 0.14); color: #bae6fd; cursor: pointer; }
+.software-update-restore-lock:disabled { opacity: 0.45; cursor: not-allowed; }
 .software-update-actions > button { min-height: 38px; }
 .software-update-apply { border: 1px solid rgba(52, 211, 153, 0.32); border-radius: 7px; background: linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(5, 150, 105, 0.14)); color: #d1fae5; cursor: pointer; }
 .software-update-rollback { border: 1px solid rgba(251, 146, 60, 0.28); border-radius: 7px; background: rgba(154, 52, 18, 0.12); color: #fed7aa; cursor: pointer; }

@@ -666,6 +666,16 @@ export function SetupPage() {
                           {updateQuery.data.localChanges && updateQuery.data.localChanges.length > 0 && (
                             <details><summary>View local changes</summary><code>{updateQuery.data.localChanges.join('\n')}</code></details>
                           )}
+                          {updateQuery.data.localChanges?.some((item) => item.includes('apps/ui/package-lock.json')) && (
+                            <button
+                              type="button"
+                              className="software-update-restore-lock"
+                              disabled={updateMutation.isPending}
+                              onClick={() => {
+                                if (window.confirm('Restore apps/ui/package-lock.json from the current Git commit?')) updateMutation.mutate('restore-lockfile')
+                              }}
+                            >♻️ Restore package-lock.json only</button>
+                          )}
                         </div>
                       )}
 
