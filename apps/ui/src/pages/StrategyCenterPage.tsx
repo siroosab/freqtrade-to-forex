@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import {
+  deleteHyperoptReport,
   getAvailableStrategies,
   getHyperoptLossFunctions,
   getHyperoptReport,
   getStrategyReview,
+  saveStrategyReview,
   type HyperoptReport,
 } from '../api/mockApi'
 import { useUiStore } from '../store/useUiStore'
@@ -79,6 +81,19 @@ export function StrategyCenterPage() {
         )
         return [{ ...reportResponse.report, scopeIndex, active }]
       })
+    },
+  })
+
+  const reviewMutation = useMutation({
+    mutationFn: saveStrategyReview,
+    onSuccess: async () => {
+      await reportsQuery.refetch()
+    },
+  })
+  const deleteReportMutation = useMutation({
+    mutationFn: deleteHyperoptReport,
+    onSuccess: async () => {
+      await reportsQuery.refetch()
     },
   })
 
@@ -226,7 +241,7 @@ export function StrategyCenterPage() {
             <div className="panel-header"><div><p className="eyebrow">Saved Hyperopt rankings</p><h3>📊 Best configurations</h3></div><span className="pill neutral">Sorted by {sortLabel} {tableSort.direction === 'asc' ? '↑' : '↓'}</span></div>
             <div className="strategy-table-wrap">
               <table className="positions-table hyperopt-results-table">
-                <thead><tr><th>{sortHeader('rank', 'Rank')}</th><th>{sortHeader('pair', 'Pair · timeframe')}</th><th>{sortHeader('strategy', 'Strategy')}</th><th>{sortHeader('objective', 'Objective')}</th><th>{sortHeader('ema', 'EMA filter')}</th><th>{sortHeader('pl', 'Validation P/L')}</th><th>{sortHeader('winRate', 'Win rate')}</th><th>{sortHeader('trades', 'Trades')}</th></tr></thead>
+                <thead><tr><th>{sortHeader('rank', 'Rank')}</th><th>{sortHeader('pair', 'Pair · timeframe')}</th><th>{sortHeader('strategy', 'Strategy')}</th><th>{sortHeader('objective', 'Objective')}</th><th>{sortHeader('ema', 'EMA filter')}</th><th>{sortHeader('pl', 'Validation P/L')}</th><th>{sortHeader('winRate', 'Win rate')}</th><th>{sortHeader('trades', 'Trades')}</th><th><span className="hyperopt-sort-header">Actions</span></th></tr></thead>
                 <tbody>
                   {tableRows.map((item) => {
                     const strategyName = item.strategyClass ?? item.strategy
@@ -242,6 +257,46 @@ export function StrategyCenterPage() {
                       <td><strong className={`hyperopt-pl-value ${netPl >= 0 ? 'positive' : 'negative'}`}>{netPl >= 0 ? '+' : '-'}{Math.abs(netPl).toFixed(2)}</strong></td>
                       <td><span className={`hyperopt-win-badge ${winRate >= 50 ? 'positive' : 'negative'}`}>{winRate.toFixed(2)}%</span></td>
                       <td>{item.validation.trades}</td>
+                      <td>
+                        <div className="hyperopt-row-actions">
+                          <button
+                            type="button"
+                            className={`hyperopt-row-action approve ${item.active ? 'active' : ''}`}
+                            onClick={() => reviewMutation.mutate({
+                              status: 'approved',
+                              pair: item.pair,
+                              timeframe: item.timeframe,
+                              strategyClass: strategyName,
+                              requireOptimization: true,
+                              dataRevision: item.dataRevision,
+                              notes: 'Hyperopt result approved for the selected pair, timeframe, and strategy.',
+                            })}
+                            disabled={item.active || !item.dataRevision || reviewMutation.isPending}
+                            aria-label={item.active ? `Active approved result for ${strategyName}, ${item.pair}, ${item.timeframe}` : `Approve result for ${strategyName}, ${item.pair}, ${item.timeframe}`}
+                            title={item.active ? 'Active approved result' : 'Approve this result'}
+                          >
+                            <span aria-hidden="true">{reviewMutation.isPending ? '⏳' : '✅'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="hyperopt-row-action delete"
+                            onClick={() => {
+                              if (!window.confirm('Delete this Hyperopt result from history? This does not change the currently approved strategy.')) return
+                              deleteReportMutation.mutate({
+                                pair: item.pair,
+                                strategyClass: strategyName,
+                                timeframe: item.timeframe,
+                                dataRevision: item.dataRevision,
+                              })
+                            }}
+                            disabled={!item.dataRevision || deleteReportMutation.isPending}
+                            aria-label={`Delete Hyperopt result for ${strategyName}, ${item.pair}, ${item.timeframe}`}
+                            title="Delete result"
+                          >
+                            <span aria-hidden="true">{deleteReportMutation.isPending ? '⏳' : '🗑️'}</span>
+                          </button>
+                        </div>
+                      </td>
                     </tr>
                   })}
                 </tbody>

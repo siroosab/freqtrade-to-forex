@@ -8490,6 +8490,16 @@
 
 /* Hyperopt dashboard ranking details */
 .hyperopt-results-table th { padding-top:14px; padding-bottom:14px; }
+.hyperopt-results-table th:last-child,
+.hyperopt-results-table td:last-child { width:92px; min-width:92px; text-align:center; white-space:nowrap; }
+.hyperopt-row-actions { display:flex; align-items:center; justify-content:center; gap:6px; }
+.hyperopt-row-action { width:38px; height:38px; min-width:38px; display:inline-grid; place-items:center; padding:0; border-radius:10px; font-size:19px; line-height:1; cursor:pointer; transition:transform .15s ease, border-color .15s ease, background .15s ease; }
+.hyperopt-row-action:hover:not(:disabled) { transform:translateY(-1px) scale(1.04); }
+.hyperopt-row-action:focus-visible { outline:2px solid #38bdf8; outline-offset:2px; }
+.hyperopt-row-action.approve { border:1px solid rgba(74,222,128,.32); background:rgba(22,101,52,.22); }
+.hyperopt-row-action.approve.active { border-color:rgba(74,222,128,.8); background:rgba(22,101,52,.42); cursor:default; }
+.hyperopt-row-action.delete { border:1px solid rgba(251,113,133,.28); background:rgba(127,29,29,.18); }
+.hyperopt-row-action:disabled { opacity:.55; cursor:not-allowed; }
 .hyperopt-results-table th { font-size:.82rem; }
 .hyperopt-sort-header { min-height:28px; display:inline-flex; align-items:center; gap:7px; border:0; padding:0; background:transparent; color:#e2e8f0; font-size:.82rem; font-weight:900; letter-spacing:.035em; text-transform:uppercase; cursor:pointer; }
 .hyperopt-sort-header:focus-visible { outline:2px solid #38bdf8; outline-offset:4px; border-radius:4px; }
