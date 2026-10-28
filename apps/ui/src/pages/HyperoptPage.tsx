@@ -100,24 +100,24 @@ function formatHyperoptObjective(value: string): string {
 
 function formatApproxDuration(totalSeconds: number): string {
   const seconds = Math.max(0, Math.round(totalSeconds))
-  if (seconds < 60) return seconds === 0 ? 'کمتر از یک دقیقه' : `حدود ${seconds} ثانیه`
+  if (seconds < 60) return seconds === 0 ? 'less than a minute' : `about ${seconds}s`
 
   const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `حدود ${minutes} دقیقه`
+  if (minutes < 60) return `about ${minutes}m`
 
   const hours = Math.floor(minutes / 60)
   const remainingMinutes = minutes % 60
   if (hours < 24) {
     return remainingMinutes > 0
-      ? `حدود ${hours} ساعت و ${remainingMinutes} دقیقه`
-      : `حدود ${hours} ساعت`
+      ? `about ${hours}h ${remainingMinutes}m`
+      : `about ${hours}h`
   }
 
   const days = Math.floor(hours / 24)
   const remainingHours = hours % 24
   return remainingHours > 0
-    ? `حدود ${days} روز و ${remainingHours} ساعت`
-    : `حدود ${days} روز`
+    ? `about ${days}d ${remainingHours}h`
+    : `about ${days}d`
 }
 
 type AutoObjectiveRun = {
@@ -1299,10 +1299,10 @@ export function HyperoptPage() {
                   <strong>{Math.round(progressPercent)}%</strong>
                 </div>
                 <div className="hyperopt-run-eta" role="status">
-                  <span>⏱️ زمان تقریبی باقی‌مانده</span>
+                  <span>⏱️ Estimated time remaining</span>
                   <strong>
                     {estimatedRemainingSeconds === null
-                      ? '⏳ در حال محاسبه…'
+                      ? '⏳ Calculating…'
                       : `⌛ ${formatApproxDuration(estimatedRemainingSeconds)}`}
                   </strong>
                 </div>
