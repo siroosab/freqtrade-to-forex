@@ -8431,3 +8431,59 @@
 .dashboard-risk-stop-banner strong { color:#cbd5e1; font-size:.78rem; }
 @media(max-width:1100px){ .portfolio-risk-layout{grid-template-columns:1fr}.portfolio-risk-gauges{grid-template-columns:repeat(2,minmax(110px,1fr));} }
 @media(max-width:560px){ .portfolio-risk-gauges{grid-template-columns:repeat(2,minmax(0,1fr))}.portfolio-risk-ring{width:96px;height:96px}.portfolio-risk-stop-banner,.dashboard-risk-stop-banner{flex-direction:column;} }
+
+/* Hyperopt strategy analytics dashboard */
+.hyperopt-dashboard-topbar { align-items: center; }
+.hyperopt-dashboard-topbar .pill.success { border-color: rgba(52,211,153,.28); background: rgba(16,185,129,.09); color: #a7f3d0; }
+.status-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-inline-end: 7px; background: #34d399; box-shadow: 0 0 10px rgba(52,211,153,.75); }
+.hyperopt-filter-panel { margin-bottom: 18px; background: linear-gradient(145deg, rgba(15,27,48,.96), rgba(10,17,31,.92)); }
+.hyperopt-filter-heading { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
+.hyperopt-filter-heading div { display:flex; align-items:center; gap:8px; color:#e2e8f0; }
+.hyperopt-filter-heading small { color:#94a3b8; }
+.hyperopt-filters { display:grid; grid-template-columns:repeat(4,minmax(120px,1fr)) auto; gap:12px; align-items:end; }
+.hyperopt-filters label { display:flex; flex-direction:column; gap:7px; color:#94a3b8; font-size:.72rem; font-weight:700; }
+.hyperopt-filters select { min-height:40px; padding:8px 10px; border:1px solid rgba(148,163,184,.16); border-radius:10px; background:#111827; color:#f8fafc; }
+.hyperopt-filters .quiet-button { height:40px; white-space:nowrap; }
+.hyperopt-kpi-grid { grid-template-columns:repeat(4,minmax(0,1fr)); }
+.hyperopt-kpi { position:relative; overflow:hidden; min-height:125px; }
+.hyperopt-kpi::after { content:''; position:absolute; inset:auto -35px -55px auto; width:110px; height:110px; border-radius:50%; opacity:.12; filter:blur(3px); background:var(--kpi-accent,#38bdf8); }
+.hyperopt-kpi span { color:#cbd5e1; }
+.hyperopt-kpi strong { font-size:clamp(1.55rem,2.5vw,2.15rem); color:var(--kpi-accent,#38bdf8); font-variant-numeric:tabular-nums; }
+.hyperopt-kpi small { display:block; margin-top:7px; color:#94a3b8; }
+.accent-gold { --kpi-accent:#fbbf24; border-color:rgba(251,191,36,.18); background:linear-gradient(145deg,rgba(120,83,7,.22),rgba(15,23,42,.82)); }
+.accent-blue { --kpi-accent:#38bdf8; border-color:rgba(56,189,248,.18); }
+.accent-green { --kpi-accent:#4ade80; border-color:rgba(74,222,128,.18); background:linear-gradient(145deg,rgba(21,128,61,.16),rgba(15,23,42,.82)); }
+.accent-purple { --kpi-accent:#c084fc; border-color:rgba(192,132,252,.18); }
+.hyperopt-analytics-grid { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(350px,.9fr); gap:18px; margin-bottom:18px; }
+.hyperopt-chart-panel { min-height:360px; }
+.chart-legend { color:#94a3b8; font-size:.72rem; }
+.chart-legend i { width:8px; height:8px; border-radius:50%; display:inline-block; margin-inline-end:5px; background:#4ade80; box-shadow:0 0 8px rgba(74,222,128,.55); }
+.chart-legend.win i { background:#38bdf8; box-shadow:0 0 8px rgba(56,189,248,.55); }
+.hyperopt-bar-chart { height:270px; display:flex; align-items:flex-end; gap:10px; padding:24px 12px 8px; border-bottom:1px solid rgba(148,163,184,.12); direction:ltr; }
+.hyperopt-bar-column { flex:1; min-width:44px; height:100%; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; gap:5px; }
+.hyperopt-bar-value { color:#cbd5e1; font-size:.68rem; }
+.hyperopt-bar { width:100%; max-width:48px; min-height:4px; border-radius:7px 7px 3px 3px; transition:height .3s ease; }
+.hyperopt-bar.positive { background:linear-gradient(180deg,#4ade80,#15803d); box-shadow:0 0 16px rgba(74,222,128,.16); }
+.hyperopt-bar.negative { background:linear-gradient(180deg,#fb7185,#be123c); }
+.hyperopt-bar-column small { height:26px; color:#94a3b8; font-size:.62rem; text-align:center; }
+.hyperopt-win-list { display:flex; flex-direction:column; gap:10px; padding-top:3px; max-height:285px; overflow-y:auto; }
+.hyperopt-win-row { display:grid; grid-template-columns:28px minmax(0,1fr); gap:9px; align-items:center; }
+.rank-badge { width:26px; height:26px; display:grid; place-items:center; border-radius:9px; border:1px solid rgba(56,189,248,.18); background:rgba(14,165,233,.08); color:#7dd3fc; font-size:.72rem; font-weight:800; }
+.hyperopt-win-main { min-width:0; }
+.hyperopt-win-main > div:first-child { display:flex; justify-content:space-between; gap:8px; }
+.hyperopt-win-main strong { color:#e2e8f0; font-size:.78rem; }
+.hyperopt-win-main small { color:#94a3b8; font-size:.64rem; text-align:end; }
+.hyperopt-win-main b { float:right; color:#bae6fd; font-size:.72rem; }
+.hyperopt-win-track { clear:both; height:7px; margin-top:5px; border-radius:999px; overflow:hidden; background:rgba(148,163,184,.1); }
+.hyperopt-win-track i { height:100%; display:block; border-radius:999px; background:linear-gradient(90deg,#0284c7,#38bdf8,#a78bfa); box-shadow:0 0 8px rgba(56,189,248,.25); }
+.hyperopt-results-panel { margin-bottom:18px; }
+.hyperopt-results-table th { white-space:nowrap; }
+.hyperopt-results-table td { vertical-align:middle; }
+.table-subvalue { display:block; margin-top:4px; color:#7dd3fc; }
+.hyperopt-rank { min-width:28px; height:28px; display:inline-grid; place-items:center; border-radius:8px; background:rgba(148,163,184,.08); color:#94a3b8; font-weight:800; }
+.hyperopt-rank.best { background:rgba(251,191,36,.1); border:1px solid rgba(251,191,36,.18); }
+.objective-pill { display:inline-block; max-width:180px; padding:5px 8px; border:1px solid rgba(167,139,250,.16); border-radius:999px; background:rgba(139,92,246,.08); color:#ddd6fe; font-size:.68rem; }
+.hyperopt-empty { min-height:180px; display:grid; place-items:center; color:#64748b; text-align:center; }
+.table-empty { min-height:100px; }
+@media(max-width:1100px){ .hyperopt-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.hyperopt-filters .quiet-button{width:max-content}.hyperopt-analytics-grid{grid-template-columns:1fr}.hyperopt-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr));} }
+@media(max-width:640px){ .hyperopt-kpi-grid,.hyperopt-filters{grid-template-columns:1fr}.hyperopt-chart-panel{min-height:330px}.hyperopt-bar-chart{gap:4px;padding-inline:5px}.hyperopt-bar-column{min-width:34px}.hyperopt-win-main small{max-width:150px}.hyperopt-filter-heading{align-items:flex-start}.hyperopt-dashboard-topbar{align-items:flex-start;flex-direction:column;} }
