@@ -7514,6 +7514,26 @@
   font-variant-numeric: tabular-nums;
 }
 
+.hyperopt-run-eta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 1px solid rgba(103, 232, 249, 0.18);
+  border-radius: 12px;
+  background: linear-gradient(90deg, rgba(14, 165, 233, 0.08), rgba(139, 92, 246, 0.08));
+  color: #94a3b8;
+  font-size: 0.76rem;
+}
+
+.hyperopt-run-eta strong {
+  color: #a5b4fc;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
 .hyperopt-auto-objective-status {
   margin: 0;
   color: #cbd5e1;
@@ -7610,6 +7630,19 @@
   .hyperopt-action-buttons > button {
     min-width: 0;
     width: 100%;
+  }
+
+  .hyperopt-run-progress-label,
+  .hyperopt-run-eta {
+    align-items: flex-start;
+  }
+
+  .hyperopt-run-eta {
+    flex-direction: column;
+  }
+
+  .hyperopt-run-eta strong {
+    text-align: right;
   }
 }
 

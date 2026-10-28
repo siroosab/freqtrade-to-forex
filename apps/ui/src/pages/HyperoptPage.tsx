@@ -98,6 +98,28 @@ function formatHyperoptObjective(value: string): string {
   return label || value
 }
 
+function formatApproxDuration(totalSeconds: number): string {
+  const seconds = Math.max(0, Math.round(totalSeconds))
+  if (seconds < 60) return seconds === 0 ? 'کمتر از یک دقیقه' : `حدود ${seconds} ثانیه`
+
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `حدود ${minutes} دقیقه`
+
+  const hours = Math.floor(minutes / 60)
+  const remainingMinutes = minutes % 60
+  if (hours < 24) {
+    return remainingMinutes > 0
+      ? `حدود ${hours} ساعت و ${remainingMinutes} دقیقه`
+      : `حدود ${hours} ساعت`
+  }
+
+  const days = Math.floor(hours / 24)
+  const remainingHours = hours % 24
+  return remainingHours > 0
+    ? `حدود ${days} روز و ${remainingHours} ساعت`
+    : `حدود ${days} روز`
+}
+
 type AutoObjectiveRun = {
   status: 'running' | 'completed' | 'stopped' | 'failed'
   currentObjective: string
@@ -367,6 +389,13 @@ export function HyperoptPage() {
   const progressPercent = totalAttempts > 0
     ? Math.min(100, Math.max(0, completedAttempts / totalAttempts * 100))
     : 0
+  const startedAtMs = statusQuery.data?.startedAt ? new Date(statusQuery.data.startedAt).getTime() : Number.NaN
+  const elapsedSeconds = Number.isFinite(startedAtMs)
+    ? Math.max(0, (Date.now() - startedAtMs) / 1000)
+    : 0
+  const estimatedRemainingSeconds = completedAttempts > 0 && totalAttempts > completedAttempts
+    ? elapsedSeconds / completedAttempts * (totalAttempts - completedAttempts)
+    : null
   const approvedRevision = reviewQuery.data?.approvedRevision
   const approvedHyperopt = approvedRevision?.hyperopt
   const approvedRevisionMatchesScope = Boolean(
@@ -1268,6 +1297,14 @@ export function HyperoptPage() {
                 <div className="hyperopt-run-progress-label">
                   <span>📊 Progress: {completedAttempts} / {totalAttempts} attempts</span>
                   <strong>{Math.round(progressPercent)}%</strong>
+                </div>
+                <div className="hyperopt-run-eta" role="status">
+                  <span>⏱️ زمان تقریبی باقی‌مانده</span>
+                  <strong>
+                    {estimatedRemainingSeconds === null
+                      ? '⏳ در حال محاسبه…'
+                      : `⌛ ${formatApproxDuration(estimatedRemainingSeconds)}`}
+                  </strong>
                 </div>
                 <progress
                   className="hyperopt-progress-bar"
