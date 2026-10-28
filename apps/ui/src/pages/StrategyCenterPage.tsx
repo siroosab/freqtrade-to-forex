@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   getAvailableStrategies,
+  getHyperoptLossFunctions,
   getHyperoptReport,
   getStrategyReview,
   type HyperoptReport,
@@ -45,6 +46,7 @@ export function StrategyCenterPage() {
   const [objectiveFilter, setObjectiveFilter] = useState('All')
 
   const strategyCatalogQuery = useQuery({ queryKey: ['strategy-catalog'], queryFn: getAvailableStrategies })
+  const lossFunctionsQuery = useQuery({ queryKey: ['hyperopt-loss-functions'], queryFn: getHyperoptLossFunctions })
   const pairs = selectedPairs.length ? selectedPairs : DEFAULT_PAIRS
   const strategies = strategyCatalogQuery.data?.map((item) => item.name) ?? []
 
@@ -74,13 +76,13 @@ export function StrategyCenterPage() {
   const reports = reportsQuery.data ?? []
   const availablePairs = ['All', ...Array.from(new Set(reports.map((item) => item.pair))).sort()]
   const availableStrategies = ['All', ...Array.from(new Set(reports.map((item) => item.strategyClass ?? item.strategy))).sort()]
-  const availableObjectives = ['All', ...Array.from(new Set(reports.map((item) => objectiveLabel(item.objective || item.hyperoptLoss)))).sort()]
+  const availableObjectives = ['All', ...(lossFunctionsQuery.data?.options ?? [])]
 
   const filtered = useMemo(() => reports.filter((item) =>
     (pairFilter === 'All' || item.pair === pairFilter)
     && (timeframeFilter === 'All' || item.timeframe === timeframeFilter)
     && (strategyFilter === 'All' || (item.strategyClass ?? item.strategy) === strategyFilter)
-    && (objectiveFilter === 'All' || objectiveLabel(item.objective || item.hyperoptLoss) === objectiveFilter)
+    && (objectiveFilter === 'All' || item.hyperoptLoss === objectiveFilter || item.objective === objectiveFilter)
   ), [reports, pairFilter, timeframeFilter, strategyFilter, objectiveFilter])
 
   const ranked = [...filtered].sort((a, b) => numberValue(b.validation.netPl) - numberValue(a.validation.netPl))
@@ -112,14 +114,14 @@ export function StrategyCenterPage() {
           <label>Pair<select value={pairFilter} onChange={(event) => setPairFilter(event.target.value)}>{availablePairs.map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Timeframe<select value={timeframeFilter} onChange={(event) => setTimeframeFilter(event.target.value)}>{['All', ...TIMEFRAMES].map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Strategy<select value={strategyFilter} onChange={(event) => setStrategyFilter(event.target.value)}>{availableStrategies.map((value) => <option key={value}>{value}</option>)}</select></label>
-          <label>🏆 Objective<select value={objectiveFilter} onChange={(event) => setObjectiveFilter(event.target.value)}>{availableObjectives.map((value) => <option key={value} value={value}>{value === 'All' ? value : `🏆 ${value}`}</option>)}</select></label>
+          <label>🏆 Objective<select value={objectiveFilter} onChange={(event) => setObjectiveFilter(event.target.value)}>{availableObjectives.map((value) => <option key={value} value={value}>{value === 'All' ? value : `🏆 ${objectiveLabel(value)}`}</option>)}</select></label>
           <button className="quiet-button" onClick={() => { setPairFilter('All'); setTimeframeFilter('All'); setStrategyFilter('All'); setObjectiveFilter('All') }}>Reset filters</button>
         </div>
       </section>
 
-      {(reportsQuery.isLoading || strategyCatalogQuery.isLoading) && <div className="panel page-panel"><p>Loading saved Hyperopt results…</p></div>}
+      {(reportsQuery.isLoading || strategyCatalogQuery.isLoading || lossFunctionsQuery.isLoading) && <div className="panel page-panel"><p>Loading saved Hyperopt results…</p></div>}
 
-      {!reportsQuery.isLoading && !strategyCatalogQuery.isLoading && (
+      {!reportsQuery.isLoading && !strategyCatalogQuery.isLoading && !lossFunctionsQuery.isLoading && (
         <>
           <section className="summary-grid hyperopt-kpi-grid">
             <article className="summary-card hyperopt-kpi accent-gold"><span>🏆 Best validation P/L</span><strong>{best ? numberValue(best.validation.netPl).toFixed(2) : '—'}</strong><small>{best ? `${best.pair} · ${best.timeframe}` : 'No saved result'}</small></article>
@@ -136,13 +138,10 @@ export function StrategyCenterPage() {
                   {chartValues.map((item) => {
                     const value = numberValue(item.validation.netPl)
                     const height = Math.max(4, Math.abs(value) / chartMax * 100)
-                    const strategyName = item.strategyClass ?? item.strategy
                     return <div className="hyperopt-bar-column" key={`${item.pair}-${item.timeframe}-${item.strategyClass}-${item.scopeIndex}`}>
-                      <span className="hyperopt-bar-value">{value >= 0 ? '+' : ''}{value.toFixed(2)}</span>
+                      <span className="hyperopt-bar-value">{value.toFixed(2)}</span>
                       <div className={`hyperopt-bar ${value >= 0 ? 'positive' : 'negative'}`} style={{ height: `${height}%` }} />
-                      <small><b>{item.active ? '🟢 ' : ''}{item.pair}</b> · {item.timeframe}</small>
-                      <small className="hyperopt-chart-strategy" style={{ color: paletteColor(strategyName, STRATEGY_COLORS) }}>{strategyName}</small>
-                      <small className="hyperopt-chart-objective">🏆 {objectiveLabel(item.objective || item.hyperoptLoss)}</small>
+                      <small>{item.pair.replace('/USD', '')}/{item.timeframe}</small>
                     </div>
                   })}
                 </div>
