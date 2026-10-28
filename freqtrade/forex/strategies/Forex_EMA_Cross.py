@@ -26,7 +26,7 @@ class ForexEmaCrossStrategy(IStrategy):
     }
     stoploss = -0.50
     process_only_new_candles = True
-    use_exit_signal = False
+    use_exit_signal = True
     #Entry
     #entry_fast_ema_index = CategoricalParameter(
     #    list(range(5, 7)),
@@ -39,12 +39,12 @@ class ForexEmaCrossStrategy(IStrategy):
     #    space="buy",
     #)
     entry_ema_timeperiod = CategoricalParameter(  #ema_timeperiod
-        list(range(2, 21)),
-        default=5,
+        list(range(2, 17)),
+        default=4,
         space="buy",
     )
-    count_reset_threshold = IntParameter(12, 17, default=15, space="buy")
-    count_mx_threshold = IntParameter(18, 29, default=25, space="buy")
+    count_reset_threshold = IntParameter(13, 18, default=16, space="buy")
+    count_mx_threshold = IntParameter(15, 25, default=18, space="buy")
    # rolling_mean = CategoricalParameter(
    #     list(range(0, 7)),
    #     default=0,
@@ -138,9 +138,16 @@ class ForexEmaCrossStrategy(IStrategy):
         return dataframe
 
     def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        fast_ema = dataframe[f"exit_ema_x_{self.exit_fast_ema_index.value}"]
-        slow_ema = dataframe[f"exit_ema_x_{self.exit_slow_ema_index.value}"]
-
-        dataframe["exit_long"] = (qtpylib.crossed_below(fast_ema, slow_ema).fillna(False)&(False))
-        dataframe["exit_short"] = (qtpylib.crossed_above(fast_ema, slow_ema).fillna(False)&(False))
+        #fast_ema = dataframe[f"exit_ema_x_{self.exit_fast_ema_index.value}"]
+        #slow_ema = dataframe[f"exit_ema_x_{self.exit_slow_ema_index.value}"]
+        #dataframe["exit_long"] = (qtpylib.crossed_below(fast_ema, slow_ema).fillna(False)&(False))
+        #dataframe["exit_short"] = (qtpylib.crossed_above(fast_ema, slow_ema).fillna(False)&(False))
+        dataframe["exit_long"] = (
+        (dataframe["count_low"].shift(1)==0)
+        & (dataframe["count_low"]>0)
+        )
+        dataframe["exit_short"] = (
+        (dataframe["count_hi"].shift(1)==0)
+        & (dataframe["count_hi"]>0)
+        )
         return dataframe
