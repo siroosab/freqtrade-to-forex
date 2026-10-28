@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
-import { controlRuntime, controlSystemdService, discoverSetupAccounts, getAvailableStrategies, getAutoExecutionStatus, getRuntimeStatus, getSetupFileUrl, getSetupInstruments, getSetupStatus, getSystemdServiceStatus, saveSetup, saveSetupInstruments, setAutoExecution, setPortfolioCockpitVisibility, uploadSetupFile, type SetupAccount, type SetupPayload, type SetupStatus, type SystemdServiceAction } from '../api/mockApi'
+import { controlRuntime, controlSystemdService, controlSetupUpdate, discoverSetupAccounts, getAvailableStrategies, getAutoExecutionStatus, getRuntimeStatus, getSetupFileUrl, getSetupInstruments, getSetupStatus, getSetupUpdateStatus, getSystemdServiceStatus, saveSetup, saveSetupInstruments, setAutoExecution, setPortfolioCockpitVisibility, uploadSetupFile, type SetupAccount, type SetupPayload, type SetupStatus, type SetupUpdateStatus, type SystemdServiceAction } from '../api/mockApi'
 import { useUiStore } from '../store/useUiStore'
 
 function normalizeSetupInstrument(instrument: string) {
@@ -70,6 +70,19 @@ export function SetupPage() {
   const serviceMutation = useMutation({
     mutationFn: controlSystemdService,
     onSuccess: () => void serviceQuery.refetch(),
+  })
+  const updateQuery = useQuery({
+    queryKey: ['setup-update'],
+    queryFn: getSetupUpdateStatus,
+    enabled: userRole === 'admin',
+    retry: false,
+  })
+  const updateMutation = useMutation({
+    mutationFn: controlSetupUpdate,
+    onSuccess: (result) => {
+      updateQuery.refetch()
+      queryClient.setQueryData<SetupUpdateStatus>(['setup-update'], result)
+    },
   })
   const uploadMutation = useMutation({
     mutationFn: ({ kind, file }: { kind: 'config' | 'strategy'; file: File }) => uploadSetupFile(kind, file),
@@ -612,6 +625,74 @@ export function SetupPage() {
             <div className="runtime-control-card">
               <div><strong>Bot runtime</strong><small>{runtimeQuery.data?.message ?? 'Checking runtime state...'}</small></div>
               <div className="runtime-actions"><button type="button" className="secondary-action" onClick={() => runRuntimeAction('reload')} disabled={runtimeMutation.isPending}>Reload</button>{runtimeQuery.data?.state === 'paused' || runtimeQuery.data?.state === 'stopped' ? <button type="button" className="secondary-action" onClick={() => runRuntimeAction('resume')} disabled={runtimeMutation.isPending}>Resume</button> : <button type="button" className="secondary-action" onClick={() => runRuntimeAction('pause')} disabled={runtimeMutation.isPending}>Pause</button>}<button type="button" className="danger-action" onClick={() => runRuntimeAction('stop')} disabled={runtimeMutation.isPending}>Stop bot</button></div>
+            </div>
+            <div className="software-update-card">
+              <div className="software-update-heading">
+                <div className="software-update-identity">
+                  <span className="software-update-icon" aria-hidden="true">⬆️</span>
+                  <div>
+                    <strong>Software update</strong>
+                    <small>Private GitHub repository · read-only SSH Deploy Key</small>
+                  </div>
+                </div>
+                {userRole === 'admin' && updateQuery.data?.supported && (
+                  <div className={`software-update-badge ${updateQuery.data.updateAvailable ? 'available' : 'current'}`}>
+                    <span aria-hidden="true" />
+                    {updateQuery.data.updateAvailable ? `${updateQuery.data.commitsBehind ?? 0} update(s) available` : 'Up to date'}
+                  </div>
+                )}
+              </div>
+
+              {userRole !== 'admin' ? (
+                <p className="software-update-note">🔒 Administrator role required to check or apply software updates.</p>
+              ) : (
+                <>
+                  {updateQuery.isLoading && <p className="software-update-note">Checking repository status…</p>}
+                  {updateQuery.isError && <p className="software-update-error" role="alert">⚠️ {updateQuery.error.message}</p>}
+                  {updateQuery.data?.supported === false && <p className="software-update-note">ℹ️ {updateQuery.data.message}</p>}
+                  {updateQuery.data?.supported && (
+                    <>
+                      <div className="software-update-overview">
+                        <div><span>Branch</span><strong>{updateQuery.data.branch}</strong></div>
+                        <div><span>Installed</span><strong><code>{updateQuery.data.currentCommit}</code></strong></div>
+                        <div><span>Remote</span><strong><code>{updateQuery.data.remoteCommit ?? 'Not checked'}</code></strong></div>
+                        <div><span>Repository</span><strong>{updateQuery.data.repoRoot}</strong></div>
+                      </div>
+
+                      {updateQuery.data.hasLocalChanges && (
+                        <div className="software-update-warning" role="alert">
+                          <strong>Local changes detected</strong>
+                          <span>Updates are blocked. Commit, stash, or remove local changes before applying an update.</span>
+                          {updateQuery.data.localChanges && updateQuery.data.localChanges.length > 0 && (
+                            <details><summary>View local changes</summary><code>{updateQuery.data.localChanges.join('\n')}</code></details>
+                          )}
+                        </div>
+                      )}
+
+                      <p className="software-update-explanation">
+                        Updates use the server's SSH configuration and a repository-scoped read-only Deploy Key. GitHub credentials are never displayed in or sent from this browser.
+                      </p>
+
+                      <div className="software-update-actions">
+                        <button type="button" className="secondary-action" onClick={() => updateMutation.mutate('check')} disabled={updateMutation.isPending || updateQuery.isFetching}>🔄 {updateMutation.isPending ? 'Working…' : 'Check for updates'}</button>
+                        <button type="button" className="software-update-apply" onClick={() => { if (window.confirm('Apply the available Git update now? The server will rebuild Python and UI dependencies.')) updateMutation.mutate('apply') }} disabled={updateMutation.isPending || !updateQuery.data.updateAvailable || Boolean(updateQuery.data.hasLocalChanges)}>⬇️ Apply update</button>
+                                                <button type="button" className="software-update-rollback" onClick={() => { if (window.confirm('Rollback the installation to the commit saved before the last UI update?')) updateMutation.mutate('rollback') }} disabled={updateMutation.isPending || Boolean(updateQuery.data.hasLocalChanges)}>↩️ Rollback last update</button>
+                      </div>
+                    </>
+                  )}
+
+                  {updateMutation.isError && <p className="software-update-error" role="alert">⚠️ {updateMutation.error.message}</p>}
+                  {updateMutation.isSuccess && updateMutation.data.message && (
+                    <p className="software-update-success" role="status">✅ {updateMutation.data.message}</p>
+                  )}
+                  {updateMutation.isSuccess && updateMutation.data.restartRequired && (
+                    <div className="software-update-restart">
+                      <strong>Restart required</strong>
+                      <span>The files and dependencies were updated successfully. Restart the systemd service from the panel below to load the new Python code and UI build.</span>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
             <div className="systemd-control-card">
               <div className="systemd-control-heading">

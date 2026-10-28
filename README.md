@@ -45,25 +45,47 @@ git clone https://github.com/siroosab/freqtrade-to-forex.git ~/forex_bot
 cd ~/forex_bot
 ```
 
-چون مخزن خصوصی است، GitHub هنگام clone با HTTPS به نام کاربری و Personal
-Access Token نیاز دارد؛ رمز حساب GitHub را وارد نکنید.
+Because the repository is private, this project uses an SSH Deploy Key for
+server-side updates. A Deploy Key is repository-scoped, can be configured as
+read-only, and does not require a Personal Access Token in the browser or API.
+The private key stays only on the VPS; its public key is added as a read-only
+Deploy Key in GitHub.
 
-اگر می‌خواهید از SSH استفاده کنید، کلید باید روی خود VPS ساخته و به حساب
-GitHub اضافه شده باشد:
+On the VPS, create a dedicated key for this repository (do not use an account-wide SSH key):
 
 ```bash
-ssh-keygen -t ed25519 -C "vps-forex-bot"
-cat ~/.ssh/id_ed25519.pub
+mkdir -p ~/.ssh
+chmod 700 ~/.ssh
+ssh-keygen -t ed25519 -C "vps-freqtrade-to-forex-update" -f ~/.ssh/freqtrade_to_forex_deploy
+chmod 600 ~/.ssh/freqtrade_to_forex_deploy
+cat ~/.ssh/freqtrade_to_forex_deploy.pub
 ```
 
-مقدار نمایش‌داده‌شده را در GitHub در مسیر `Settings > SSH and GPG keys` اضافه
-کنید، سپس روی VPS تست کنید:
+In GitHub, open the repository, then `Settings > Deploy keys`, choose `Add deploy key`,
+paste the public-key value, and leave `Allow write access` unchecked. Configure
+SSH to use the key, for example in `~/.ssh/config`:
+
+```sshconfig
+Host github.com-freqtrade-to-forex
+  HostName github.com
+  User git
+  IdentityFile ~/.ssh/freqtrade_to_forex_deploy
+  IdentitiesOnly yes
+  StrictHostKeyChecking accept-new
+```
+
+Clone the repository with the SSH alias and verify access:
 
 ```bash
-ssh -T git@github.com
-git clone git@github.com:siroosab/freqtrade-to-forex.git ~/forex_bot
+ssh -T git@github.com-freqtrade-to-forex || true
+git clone git@github.com-freqtrade-to-forex:siroosab/freqtrade-to-forex.git ~/forex_bot
 cd ~/forex_bot
+git remote set-url origin git@github.com-freqtrade-to-forex:siroosab/freqtrade-to-forex.git
 ```
+
+The final `ssh -T` command is optional but verifies normal GitHub key use. The
+UI update checks and application commands use the server's Git/SSH configuration;
+GitHub credentials are never sent to React or stored by the update API.
 
 ### 3. نصب اولیه یا نصب ناموفق قبلی
 
@@ -105,6 +127,97 @@ python -m uvicorn freqtrade.forex.api:app --host 0.0.0.0 --port 8090
 
 این API build production رابط React را نیز از همان پورت سرو می‌کند؛ بنابراین
 برای استفاده معمول روی VPS نیازی به اجرای جداگانه Vite یا پورت `5173` نیست.
+
+## Private repository updates from the web UI
+
+The Setup page includes an administrator-only **Software update** panel. It is
+designed for installations cloned with Git and a private-key SSH Deploy Key as
+described above.
+
+### How the UI update works
+
+1. **Check for updates** runs `git fetch`, compares `HEAD` with the remote branch,
+   and reports the branch, installed commit, remote commit, and local-change state.
+2. **Apply update** uses `git pull --ff-only`, rebuilding the `.venv` Python
+   dependencies and the React UI. `user_data/`, database files, secrets, and OANDA
+   configuration are not part of the Git update or deleted by it.
+3. Before applying, the API blocks the operation if tracked or untracked local
+   changes are detected. Commit or explicitly remove local changes first.
+4. The API saves the previous full commit ID in
+   `user_data/oanda/update-rollback.json`; **Rollback last update** resets the
+   checkout to that commit and rebuilds Python and UI dependencies.
+5. After a successful apply or rollback, restart the `freqtrade-forex` systemd
+   user service from the UI's **Linux systemd service** panel so the running API
+   process loads the new code. Until restart, the old Python process remains in
+   memory even though files on disk have changed.
+
+### Required Git and server setup
+
+- Use an actual Git checkout. Downloaded archives and container-only images have
+  no UI update support.
+- The server SSH user must own and be able to read the `.venv` environment,
+  repository, and UI build directories.
+- Configure `origin` as SSH, not HTTPS:
+
+```bash
+cd ~/forex_bot
+git remote set-url origin git@github.com-freqtrade-to-forex:siroosab/freqtrade-to-forex.git
+ssh -T git@github.com-freqtrade-to-forex || true
+git remote -v
+```
+
+- Keep `Allow write access` unchecked in GitHub Deploy Keys. The Deploy Key is
+  read-only and update operations never push to GitHub.
+- Protect the private key with `chmod 600`, keep it outside the repository, and
+  do not paste it into environment variables, config files, screenshots, audit
+  logs, or the browser UI.
+- The admin account must be used in the UI; non-admin users cannot view status
+  or execute update operations.
+- Node.js/npm and a writable `.venv` are required because the API rebuilds both
+  Python and React dependencies.
+
+### Security and concurrency guarantees
+
+Update endpoints run with administrator session validation, write/CSRF checks,
+and a server-side operation lock. Git commands use `GIT_TERMINAL_PROMPT=0`, so
+SSH access failures cannot open an interactive credential prompt. Subprocesses
+run with fixed Git arguments, no shell interpolation, bounded timeouts, and
+sanitized user-facing Git errors. The UI never receives or sends an SSH private
+key or GitHub PAT.
+
+The API refuses to continue when:
+
+- the directory is not a Git checkout;
+- the virtual environment is missing;
+- local Git changes would be overwritten;
+- the remote branch cannot be fetched or resolved;
+- npm, Node.js, git, or required Python dependencies are unavailable;
+- another check/update/rollback operation is already running; or
+- a rollback record is missing or invalid.
+
+### Error recovery
+
+- **Deploy Key rejected:** Check `ssh -T`, Deploy Key permissions, repository
+  ownership, key permissions, and `~/.ssh/config`.
+- **Local changes detected:** Inspect the panel's local-change list, then commit
+  or remove unwanted changes. Do not use an automated `git reset --hard` during a
+  normal update; user data and generated files may be unrelated to Git status.
+- **Dependency or UI build failure:** Git remains at the new commit and the
+  saved rollback commit remains available. Fix the server dependency issue, then
+  press **Rollback last update** if the running installation is unusable.
+- **Remote branch unavailable:** Verify that `origin` points at the private
+  repository and that the Deploy Key belongs to that repository.
+- **Restart failure:** Use the systemd service controls and inspect service logs.
+  Common causes include `.venv` package build errors, incorrect systemd working
+  directories, and missing environment variables.
+
+### Docker installations
+
+A Docker image built from a remote `stable` tag is not updated by this Git UI
+workflow. For Docker deployments, keep the repository checkout and update it
+through the normal image/build process, then run `docker compose pull` or rebuild
+and restart the container. Do not mount an SSH private key into a public UI or
+container unless access is strictly needed and read-only.
 
 ### ارسال ایمیل با Gmail SMTP
 

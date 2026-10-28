@@ -1397,6 +1397,45 @@ export async function controlSystemdService(
   }>
 }
 
+export type SetupUpdateStatus = {
+  supported: boolean
+  repoRoot?: string
+  message?: string
+  branch?: string
+  currentCommit?: string
+  remoteCommit?: string
+  remoteUrl?: string
+  hasLocalChanges?: boolean
+  localChanges?: string[]
+  updateAvailable?: boolean
+  commitsBehind?: number
+  commitsAhead?: number
+  applied?: boolean
+  restartRequired?: boolean
+}
+
+export async function getSetupUpdateStatus(): Promise<SetupUpdateStatus> {
+  const response = await fetch(buildApiUrl('/api/v1/setup/update'))
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => ({}))) as { detail?: string }
+    throw new Error(detail.detail ?? 'Update status unavailable')
+  }
+  return response.json() as Promise<SetupUpdateStatus>
+}
+
+export async function controlSetupUpdate(action: 'check' | 'apply' | 'rollback'): Promise<SetupUpdateStatus> {
+  const response = await fetch(buildApiUrl('/api/v1/setup/update'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action }),
+  })
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => ({}))) as { detail?: string }
+    throw new Error(detail.detail ?? 'Update operation was rejected')
+  }
+  return response.json() as Promise<SetupUpdateStatus>
+}
+
 export async function uploadSetupFile(fileKind: 'config' | 'strategy', file: File): Promise<{ uploaded: boolean; reloadRequired: boolean; strategyNames?: string[]; autoExecutionStopped?: boolean; liveTradingApprovalRevoked?: boolean }> {
   const content = await file.text()
   const response = await fetch(buildApiUrl(`/api/v1/setup/files/${fileKind}`), {

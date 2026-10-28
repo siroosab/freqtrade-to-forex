@@ -230,6 +230,110 @@ def _run_systemd_user_command(*arguments: str, timeout: float = 10) -> str:
     return result.stdout
 
 
+UPDATE_COMMAND_LOCK = threading.Lock()
+
+
+def _git_update_root() -> Path:
+    return Path(os.environ.get("FOREX_REPOSITORY_ROOT", ".")).resolve()
+
+
+def _run_git_command(root: Path, *arguments: str, timeout: float = 30) -> subprocess.CompletedProcess[str]:
+    git = shutil.which("git")
+    if git is None:
+        raise HTTPException(status_code=503, detail="git is not installed or is not available on the server PATH.")
+    environment = os.environ.copy()
+    environment["GIT_TERMINAL_PROMPT"] = "0"
+    environment["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
+    try:
+        return subprocess.run(
+            [git, *arguments],
+            cwd=root,
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=timeout,
+            env=environment,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(status_code=504, detail=f"Git command timed out: git {' '.join(arguments[:2])}") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"Could not run git: {exc}") from exc
+
+
+def _git_result(root: Path, *arguments: str, timeout: float = 30) -> str:
+    result = _run_git_command(root, *arguments, timeout=timeout)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        logger.error("Git update command failed: git %s: %s", " ".join(arguments), detail)
+        raise HTTPException(status_code=502, detail=detail[:1500] or f"git exited with status {result.returncode}.")
+    return result.stdout.strip()
+
+
+def _read_git_update_status() -> dict[str, object]:
+    root = _git_update_root()
+    if not (root / ".git").exists():
+        return {
+            "supported": False,
+            "repoRoot": str(root),
+            "message": "This installation is not a Git checkout. UI updates are unavailable.",
+        }
+    branch = _git_result(root, "branch", "--show-current") or "DETACHED"
+    current = _git_result(root, "rev-parse", "HEAD")[:12]
+    remote_url = _git_result(root, "config", "--get", "remote.origin.url") or "Not configured"
+    if "@" in remote_url:
+        remote_url = remote_url.split("@", 1)[-1]
+    elif "://" in remote_url:
+        remote_url = re.sub(r"//[^/@]+@", "//", remote_url)
+    dirty_output = _git_result(root, "status", "--porcelain")
+    return {
+        "supported": True,
+        "repoRoot": str(root),
+        "branch": branch,
+        "currentCommit": current,
+        "remoteUrl": remote_url,
+        "hasLocalChanges": bool(dirty_output),
+        "localChanges": dirty_output.splitlines()[:50],
+    }
+
+
+def _check_git_update_status() -> dict[str, object]:
+    status = _read_git_update_status()
+    if not status["supported"]:
+        return status
+    root = _git_update_root()
+    branch = str(status["branch"])
+    _git_result(root, "fetch", "origin", branch, "--prune", timeout=90)
+    current = _git_result(root, "rev-parse", "HEAD")[:12]
+    remote_ref = f"origin/{branch}"
+    try:
+        remote = _git_result(root, "rev-parse", remote_ref)[:12]
+    except HTTPException:
+        raise HTTPException(status_code=502, detail=f"Remote branch '{branch}' is not available after fetch. Check the repository remote and Deploy Key.")
+    ahead = int(_git_result(root, "rev-list", "--count", "HEAD.." + remote_ref) or "0")
+    behind = int(_git_result(root, "rev-list", "--count", remote_ref + "..HEAD") or "0")
+    status.update({
+        "currentCommit": current,
+        "remoteCommit": remote,
+        "updateAvailable": current != remote and ahead > 0,
+        "commitsBehind": ahead,
+        "commitsAhead": behind,
+    })
+    return status
+
+
+def _run_update_build_step(command: list[str], timeout: float = 900) -> str:
+    try:
+        result = subprocess.run(command, cwd=_git_update_root(), capture_output=True, check=False, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(status_code=504, detail=f"Update step timed out: {' '.join(command)}") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"Could not start update step: {exc}") from exc
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise HTTPException(status_code=502, detail=detail[-1500:] or f"Update step exited with status {result.returncode}.")
+    return result.stdout.strip()
+
+
 def _run_journalctl_user_command() -> str:
     journalctl = shutil.which("journalctl")
     if journalctl is None:
@@ -5602,6 +5706,110 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "environment": environment.value,
             "instruments": instruments,
         }
+
+    @app.get("/api/v1/setup/update")
+    def setup_update_status(
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict:
+        validate_service_admin_access(user_role, session_token)
+        try:
+            with UPDATE_COMMAND_LOCK:
+                return _check_git_update_status()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("Could not check Git updates")
+            raise HTTPException(status_code=502, detail=f"Could not check for updates: {exc}") from exc
+
+    @app.post("/api/v1/setup/update")
+    def control_setup_update(
+        payload: dict,
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict:
+        session_user = validate_write_access(user_role, csrf_token, session_token)
+        validate_service_admin_access(user_role, session_token)
+        action = str(payload.get("action", "")).strip().lower()
+        if action not in {"check", "apply", "rollback"}:
+            raise HTTPException(status_code=400, detail="action must be check, apply, or rollback")
+        if not UPDATE_COMMAND_LOCK.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="Another Git update operation is already running.")
+        try:
+            if action == "check":
+                return _check_git_update_status()
+
+            root = _git_update_root()
+            status = _read_git_update_status()
+            if not status["supported"]:
+                raise HTTPException(status_code=409, detail=str(status["message"]))
+            if action == "rollback":
+                if status["hasLocalChanges"]:
+                    raise HTTPException(status_code=409, detail="Local changes detected. Commit, stash, or remove them before rolling back.")
+                rollback_path = Path("user_data/oanda/update-rollback.json")
+                if not rollback_path.exists():
+                    raise HTTPException(status_code=409, detail="No saved rollback commit is available.")
+                try:
+                    rollback = json.loads(rollback_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    raise HTTPException(status_code=500, detail="The rollback record is damaged or unreadable.") from exc
+                commit = str(rollback.get("commit", "")).strip()
+                if not commit or not re.fullmatch(r"[0-9a-f]{40}", commit):
+                    raise HTTPException(status_code=500, detail="The rollback record contains an invalid commit ID.")
+                _git_result(root, "reset", "--hard", commit, timeout=120)
+                previous_message = "Rollback completed. Python and UI dependencies are now being rebuilt."
+            else:
+                status = _check_git_update_status()
+                if status.get("hasLocalChanges"):
+                    raise HTTPException(status_code=409, detail="Local changes detected. Commit or discard them before applying an update.")
+                if not status.get("updateAvailable"):
+                    return {**status, "applied": False, "message": "The installation is already up to date."}
+                previous_commit = str(_git_result(root, "rev-parse", "HEAD"))
+                branch = str(status["branch"])
+                _git_result(root, "pull", "--ff-only", "origin", branch, timeout=180)
+                rollback_path = Path("user_data/oanda/update-rollback.json")
+                rollback_path.parent.mkdir(parents=True, exist_ok=True)
+                rollback_path.write_text(json.dumps({"commit": previous_commit, "createdAt": datetime.now(UTC).isoformat()}, indent=2) + "\n", encoding="utf-8")
+                commit = previous_commit
+                previous_message = "Update applied. Dependencies are now being rebuilt."
+
+            python = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+            if python.exists():
+                _run_update_build_step([str(python), "-m", "pip", "install", "--upgrade", "pip", "wheel", "setuptools"])
+                _run_update_build_step([str(python), "-m", "pip", "install", "--upgrade", "-r", "requirements.txt"])
+                _run_update_build_step([str(python), "-m", "pip", "install", "--editable", "."])
+            else:
+                raise HTTPException(status_code=409, detail="The .venv environment is missing. Run setup.sh --install-forex before using UI updates.")
+
+            npm = shutil.which("npm")
+            node = shutil.which("node")
+            if not npm or not node:
+                raise HTTPException(status_code=409, detail="npm and Node.js are required to rebuild the UI.")
+            _run_update_build_step([npm, "ci", "--prefix", "apps/ui"])
+            _run_update_build_step([npm, "run", "build", "--prefix", "apps/ui"])
+
+            final_status = _check_git_update_status()
+            record_audit_event(
+                "setup.update",
+                details={"action": action, "rollbackCommit": commit[:12]},
+                username=session_user["username"],
+                role=user_role,
+                allowed=True,
+            )
+            return {
+                **final_status,
+                "applied": True,
+                "message": previous_message,
+                "restartRequired": True,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("Git update operation failed")
+            raise HTTPException(status_code=502, detail=f"Update operation failed: {exc}") from exc
+        finally:
+            UPDATE_COMMAND_LOCK.release()
 
     @app.get("/api/v1/setup/runtime")
     async def setup_runtime_status() -> dict:
