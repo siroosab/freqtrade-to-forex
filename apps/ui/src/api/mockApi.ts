@@ -322,6 +322,8 @@ export type HyperoptReport = {
   runSettings?: {
     analyzePerEpoch?: boolean
     emaTrendTimeperiodMode?: 'fixed' | 'automatic'
+    startDate?: string
+    endDate?: string
   }
   positionSizing?: {
     mode: 'risk' | 'units' | 'account_amount'
