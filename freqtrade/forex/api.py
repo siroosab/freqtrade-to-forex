@@ -7803,7 +7803,18 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         )
         selected_timeframe = timeframe.upper()
         review = strategy_review_for_scope(normalized_pair, selected_timeframe, selected_class)
-        review["approvedRevision"] = approved_runtime_revision(normalized_pair)
+        runtime_revision = approved_runtime_revision(normalized_pair)
+        runtime_matches_scope = bool(
+            runtime_revision
+            and str(runtime_revision.get("pair", "")).replace("_", "/").upper()
+            == normalized_pair.upper()
+            and str(runtime_revision.get("timeframe", "")).upper() == selected_timeframe
+            and str(runtime_revision.get("strategyClass", "")) == selected_class
+        )
+        review["approvedRevision"] = runtime_revision if runtime_matches_scope else None
+        if review.get("status") == "approved" and not runtime_matches_scope:
+            review["status"] = "pending"
+            review["notes"] = "This pair is approved with a different strategy or timeframe."
         return review
 
     @app.post("/api/v1/strategy/review")
@@ -7902,6 +7913,21 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         current_revision = approved_revisions.get(pair_key)
         approved_revision: dict[str, object] | None = None
         if status == "approved":
+            for review_scope, review in list(STRATEGY_REVIEW_BY_SCOPE.items()):
+                review_pair, review_timeframe, review_strategy = review_scope
+                if (
+                    normalize_pair(review_pair) == pair
+                    and (review_timeframe != timeframe or review_strategy != strategy_class)
+                ):
+                    STRATEGY_REVIEW_BY_SCOPE[review_scope] = {
+                        **review,
+                        "status": "pending",
+                        "approvedRevision": None,
+                        "notes": "Approval superseded because this pair must have only one active strategy.",
+                        "lastUpdated": datetime.now(timezone.utc).isoformat(),
+                    }
+                    persist_scope_revision(review_pair, review_timeframe, review_strategy)
+
             approved_revision = {
                 "pair": pair,
                 "timeframe": timeframe,

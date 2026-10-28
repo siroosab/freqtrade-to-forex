@@ -66,10 +66,18 @@ export function StrategyCenterPage() {
         ])
         return { reportResponse, reviewResponse, scopeIndex }
       }))
-      return responses.flatMap(({ reportResponse, reviewResponse, scopeIndex }) =>
-        reportResponse.available && reportResponse.report
-          ? [{ ...reportResponse.report, scopeIndex, active: reviewResponse?.status === 'approved' }]
-          : [])
+      return responses.flatMap(({ reportResponse, reviewResponse, scopeIndex }) => {
+        if (!reportResponse.available || !reportResponse.report) return []
+        const runtimeRevision = reviewResponse?.approvedRevision
+        const active = Boolean(
+          reviewResponse?.status === 'approved'
+          && runtimeRevision
+          && runtimeRevision.pair.replace('_', '/').toUpperCase() === reportResponse.report.pair.replace('_', '/').toUpperCase()
+          && runtimeRevision.timeframe.toUpperCase() === reportResponse.report.timeframe.toUpperCase()
+          && runtimeRevision.strategyClass === (reportResponse.report.strategyClass ?? reportResponse.report.strategy)
+        )
+        return [{ ...reportResponse.report, scopeIndex, active }]
+      })
     },
   })
 
