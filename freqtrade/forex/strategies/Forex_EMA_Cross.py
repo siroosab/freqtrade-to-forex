@@ -39,8 +39,8 @@ class ForexEmaCrossStrategy(IStrategy):
     #    space="buy",
     #)
     entry_ema_timeperiod = CategoricalParameter(  #ema_timeperiod
-        list(range(2, 17)),
-        default=4,
+        list(range(7, 21)),
+        default=14,
         space="buy",
     )
     count_reset_threshold = IntParameter(13, 18, default=16, space="buy")
