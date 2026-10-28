@@ -558,6 +558,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             str(ledger_path.parent / "risk-config.json"),
         )
     )
+    portfolio_risk_state_path = Path(
+        os.environ.get(
+            "OANDA_PORTFOLIO_RISK_CONFIG_PATH",
+            str(ledger_path.parent / "portfolio-risk.json"),
+        )
+    )
     email_notification_settings_path = Path(
         os.environ.get(
             "EMAIL_NOTIFICATION_SETTINGS_PATH",
@@ -1147,6 +1153,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     STRATEGY_CONFIG_BY_PAIR: dict[str, dict[str, object]] = {}
     PENDING_HYPEROPT_RESULTS: dict[str, dict[str, object]] = {}
     RISK_CONFIG_BY_PAIR: dict[str, dict[str, object]] = {}
+    PORTFOLIO_RISK_STATE: dict[str, object] = {}
     HYPEROPT_JOBS: dict[str, dict[str, object]] = {}
     HYPEROPT_REPORTS: dict[str, dict[str, object]] = {}
     AUTO_HYPEROPT_STATE: dict[str, object] = {
@@ -2710,9 +2717,200 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         except (OandaAPIError, ValueError) as exc:
             raise HTTPException(status_code=503, detail=f"Broker quote unavailable: {exc}") from exc
 
+    def portfolio_risk_defaults() -> dict[str, object]:
+        return {
+            "maxOpenTrades": 5,
+            "maxDrawdownPercent": 10.0,
+            "dailyLossLimitPercent": 2.0,
+            "maxMarginUsagePercent": 70.0,
+            "maxAccountExposurePercent": 80.0,
+            "stopped": False,
+            "stopReason": None,
+            "emailSummaryEnabled": True,
+        }
+
+    def load_portfolio_risk_state() -> dict[str, object]:
+        nonlocal portfolio_risk_state_path, PORTFOLIO_RISK_STATE
+        defaults = portfolio_risk_defaults()
+        if not PORTFOLIO_RISK_STATE:
+            loaded: dict[str, object] = {}
+            if portfolio_risk_state_path.exists():
+                try:
+                    loaded = json.loads(portfolio_risk_state_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    logger.exception("Could not read portfolio risk state")
+                    raise HTTPException(status_code=500, detail="Portfolio risk configuration is unavailable") from exc
+            if not isinstance(loaded, dict):
+                loaded = {}
+            PORTFOLIO_RISK_STATE = loaded
+        merged = {**defaults, **PORTFOLIO_RISK_STATE}
+        return merged
+
+    def save_portfolio_risk_state(state: dict[str, object]) -> None:
+        try:
+            portfolio_risk_state_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary_path = portfolio_risk_state_path.with_suffix(".tmp")
+            temporary_path.write_text(json.dumps(state, indent=2, default=str) + "\n", encoding="utf-8")
+            temporary_path.replace(portfolio_risk_state_path)
+        except OSError as exc:
+            logger.exception("Could not persist portfolio risk state")
+            raise HTTPException(status_code=500, detail="Portfolio risk configuration could not be saved") from exc
+        PORTFOLIO_RISK_STATE.clear()
+        PORTFOLIO_RISK_STATE.update(state)
+
+    async def live_portfolio_risk(client: "OandaClient" | None = None) -> dict[str, object]:
+        owns_client = client is None
+        settings = OandaSettings.from_environment() if owns_client else None
+        active_client = client
+        if active_client is None:
+            active_client = OandaClient(settings.token, settings.account_id, settings.environment)
+        try:
+            if owns_client:
+                await active_client.__aenter__()
+            if not hasattr(active_client, "get_account_summary") or not hasattr(active_client, "get_open_positions"):
+                config = load_portfolio_risk_state()
+                now = datetime.now(timezone.utc).isoformat()
+                return {
+                    "dailyLoss": "0.00%", "maxExposure": "0.00%", "marginLevel": "Unlimited",
+                    "killSwitch": bool(config.get("stopped")), "stopped": bool(config.get("stopped")),
+                    "stopReason": str(config.get("stopReason") or None) if config.get("stopped") else None,
+                    "violations": [str(config.get("stopReason"))] if config.get("stopped") else [],
+                    "exposureByPair": [], "maxOpenTrades": int(config["maxOpenTrades"]), "openTrades": 0,
+                    "dailyLossPercent": 0.0, "dailyLossLimitPercent": float(config["dailyLossLimitPercent"]),
+                    "drawdownPercent": 0.0, "maxDrawdownPercent": float(config["maxDrawdownPercent"]),
+                    "marginUsedPercent": 0.0, "maxMarginUsagePercent": float(config["maxMarginUsagePercent"]),
+                    "updatedAt": now, "config": {key: config[key] for key in portfolio_risk_defaults()},
+                }
+            account, positions = await asyncio.gather(
+                active_client.get_account_summary(),
+                active_client.get_open_positions(),
+            )
+        finally:
+            if owns_client:
+                await active_client.__aexit__(None, None, None)
+
+        config = load_portfolio_risk_state()
+        nav = account.nav
+        margin_used = account.margin_used if account.margin_used is not None else max(Decimal("0"), nav - account.margin_available)
+        margin_percent = float(margin_used / nav * Decimal("100") if nav else Decimal("0"))
+        open_trades = sum(1 for position in positions if position.net_units != 0)
+
+        runtime = PORTFOLIO_RISK_STATE
+        today_key = datetime.now(timezone.utc).date().isoformat()
+        if runtime.get("dayKey") != today_key:
+            runtime["dayKey"] = today_key
+            runtime["dayStartNav"] = str(nav)
+        day_start_nav = Decimal(str(runtime.get("dayStartNav", nav)))
+        daily_loss_percent = float(max(Decimal("0"), (day_start_nav - nav) / day_start_nav * Decimal("100"))) if day_start_nav else 0.0
+        peak_nav = Decimal(str(runtime.get("peakNav", nav)))
+        if nav > peak_nav:
+            peak_nav = nav
+        runtime["peakNav"] = str(peak_nav)
+        drawdown_percent = float(max(Decimal("0"), (peak_nav - nav) / peak_nav * Decimal("100"))) if peak_nav else 0.0
+
+        violations: list[str] = []
+        if bool(config.get("stopped")):
+            violations.append(str(config.get("stopReason") or "Portfolio risk gate is manually stopped"))
+        if open_trades > int(config["maxOpenTrades"]):
+            violations.append(f"Maximum open trades exceeded: {open_trades}/{config['maxOpenTrades']}")
+        if drawdown_percent > float(config["maxDrawdownPercent"]):
+            violations.append(f"Maximum drawdown exceeded: {drawdown_percent:.2f}%/{config['maxDrawdownPercent']}%")
+        if daily_loss_percent > float(config["dailyLossLimitPercent"]):
+            violations.append(f"Daily loss exceeded: {daily_loss_percent:.2f}%/{config['dailyLossLimitPercent']}%")
+        if margin_percent > float(config["maxMarginUsagePercent"]):
+            violations.append(f"Margin usage exceeded: {margin_percent:.2f}%/{config['maxMarginUsagePercent']}%")
+
+        exposure = sum(abs(position.margin_used) for position in positions)
+        exposure_percent = float(exposure / nav * Decimal("100") if nav else Decimal("0"))
+        if exposure_percent > float(config["maxAccountExposurePercent"]):
+            violations.append(f"Account exposure exceeded: {exposure_percent:.2f}%/{config['maxAccountExposurePercent']}%")
+
+        save_portfolio_risk_state({key: value for key, value in {**config, **runtime}.items()})
+        exposure_by_pair = [{"pair": position.instrument.replace("_", "/"), "value": f"{position.margin_used:,.2f}"} for position in positions if position.net_units != 0]
+        blocked = bool(violations)
+        return {
+            "dailyLoss": f"{daily_loss_percent:.2f}%",
+            "maxExposure": f"{exposure_percent:.2f}%",
+            "marginLevel": f"{(nav / margin_used * Decimal('100')):.1f}%" if margin_used > 0 else "Unlimited",
+            "killSwitch": blocked,
+            "stopped": bool(config.get("stopped")) or blocked,
+            "stopReason": " · ".join(violations) if violations else None,
+            "violations": violations,
+            "exposureByPair": exposure_by_pair,
+            "maxOpenTrades": int(config["maxOpenTrades"]),
+            "openTrades": open_trades,
+            "dailyLossPercent": round(daily_loss_percent, 2),
+            "dailyLossLimitPercent": float(config["dailyLossLimitPercent"]),
+            "drawdownPercent": round(drawdown_percent, 2),
+            "maxDrawdownPercent": float(config["maxDrawdownPercent"]),
+            "marginUsedPercent": round(margin_percent, 2),
+            "maxMarginUsagePercent": float(config["maxMarginUsagePercent"]),
+            "updatedAt": datetime.now(timezone.utc).isoformat(),
+            "config": {key: config[key] for key in portfolio_risk_defaults()},
+        }
+
+    @app.get("/api/v1/account/risk/portfolio/config")
+    async def portfolio_risk_config_get() -> dict:
+        config = load_portfolio_risk_state()
+        defaults = portfolio_risk_defaults()
+        return {key: config.get(key, defaults[key]) for key in defaults}
+
+    @app.post("/api/v1/account/risk/portfolio/config")
+    async def portfolio_risk_config_save(
+        payload: dict,
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict:
+        validate_write_access(user_role, csrf_token, session_token)
+        current = load_portfolio_risk_state()
+        candidate = {**current}
+        numeric_fields = {
+            "maxOpenTrades": (1, 1000, True),
+            "maxDrawdownPercent": (0.1, 100, False),
+            "dailyLossLimitPercent": (0.1, 100, False),
+            "maxMarginUsagePercent": (1, 100, False),
+            "maxAccountExposurePercent": (1, 1000, False),
+        }
+        for key, (minimum, maximum, integer_only) in numeric_fields.items():
+            if key in payload:
+                try:
+                    value = Decimal(str(payload[key]))
+                except (InvalidOperation, TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=400, detail=f"{key} must be a number") from exc
+                if not value.is_finite() or value < Decimal(str(minimum)) or value > Decimal(str(maximum)):
+                    raise HTTPException(status_code=400, detail=f"{key} is outside the allowed range")
+                candidate[key] = int(value) if integer_only else float(value)
+        candidate["stopped"] = bool(payload.get("stopped", current.get("stopped", False)))
+        if candidate["stopped"]:
+            candidate["stopReason"] = str(payload.get("stopReason") or "Manually stopped from the risk control panel")
+        else:
+            candidate["stopReason"] = None
+        candidate["emailSummaryEnabled"] = bool(payload.get("emailSummaryEnabled", current.get("emailSummaryEnabled", True)))
+        save_portfolio_risk_state(candidate)
+        if candidate["emailSummaryEnabled"] and candidate["stopped"]:
+            queue_email_notification(
+                "auto_trade_failed",
+                "Portfolio risk status: trading stopped",
+                {"Status": "STOPPED", "Reason": str(candidate.get("stopReason") or "Manual portfolio stop"), "Limits": "Account-wide risk limits are active"},
+            )
+        record_audit_event("risk.portfolio.update", details={"source": "operator-config"}, username=user_role)
+        defaults = portfolio_risk_defaults()
+        return {key: candidate.get(key, defaults[key]) for key in defaults}
+
+    @app.get("/api/v1/account/risk/portfolio")
+    async def portfolio_risk_summary() -> dict:
+        try:
+            return await live_portfolio_risk()
+        except (OandaAPIError, ValueError, InvalidOperation) as exc:
+            raise HTTPException(status_code=503, detail=f"Live portfolio risk unavailable: {exc}") from exc
+
     @app.get("/api/v1/account/risk")
     async def account_risk() -> dict:
-        return fallback_risk_summary()
+        try:
+            return await live_portfolio_risk()
+        except (OandaAPIError, ValueError, InvalidOperation) as exc:
+            raise HTTPException(status_code=503, detail=f"Live portfolio risk unavailable: {exc}") from exc
 
     @app.get("/api/v1/account/risk/config")
     async def risk_config(pair: str = "EUR/USD") -> dict:
@@ -3606,6 +3804,18 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         )
         return {"loggedOut": True}
 
+    async def enforce_live_portfolio_risk(client: "OandaClient") -> dict[str, object]:
+        summary = await live_portfolio_risk(client)
+        if summary["stopped"] or summary["killSwitch"]:
+            reason = str(summary.get("stopReason") or "Portfolio risk policy violated")
+            queue_email_notification(
+                "auto_trade_failed",
+                "New trade blocked by portfolio risk",
+                {"Reason": reason, "Updated": str(summary.get("updatedAt") or datetime.now(timezone.utc).isoformat())},
+            )
+            raise HTTPException(status_code=403, detail=f"New trade blocked by portfolio risk: {reason}")
+        return summary
+
     @app.post("/api/v1/orders/market")
     async def submit_market_order(
         payload: dict,
@@ -3666,6 +3876,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     settings_obj.account_id,
                     settings_obj.environment,
                 ) as client:
+                    await enforce_live_portfolio_risk(client)
                     trade_extensions = (
                         {
                             "id": client_order_id,
@@ -3851,6 +4062,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             async with OandaClient(
                 settings.token, settings.account_id, settings.environment
             ) as client:
+                await enforce_live_portfolio_risk(client)
                 result = await client.create_limit_order(
                     symbol.replace("/", "_"),
                     signed_units,

@@ -12,6 +12,8 @@ import type {
 import type { ForexChartData } from '../components/ForexChart'
 
 export type RiskConfig = { pair: string; leverage: string; maxExposure: string; maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'; side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE'; stopLoss: string | null; stopLossMode: 'percent' | 'price' | 'pips'; stopLossOverride?: boolean; stopLossSource?: string; stopLossIssue?: string; takeProfit: string | null; takeProfitMode: 'percent' | 'price' | 'pips'; averageEntry: string | null; averageEntryMode: 'percent' | 'price' | 'pips'; maxAdds: string; source: string }
+export type PortfolioRiskConfig = { maxOpenTrades: number; maxDrawdownPercent: number; dailyLossLimitPercent: number; maxMarginUsagePercent: number; maxAccountExposurePercent: number; stopped: boolean; stopReason: string | null; emailSummaryEnabled: boolean }
+export type PortfolioRiskSummary = RiskSummary & { config: PortfolioRiskConfig }
 export type LiquidityLevel = { price: string; units: string }
 export type LiveQuote = { pair: string; bid: string; ask: string; spread: string; time: string; tradeable: boolean; environment: string; displayName?: string; instrumentType?: string | null; displayPrecision: number; tradeUnitsPrecision: number; minimumTradeSize: string; maximumOrderUnits?: string | null; maximumPositionSize?: string | null; baseCurrency?: string | null; quoteCurrency?: string | null; pipSize?: string; marginRate?: string | null; bids?: LiquidityLevel[]; asks?: LiquidityLevel[]; unitsAvailable?: Record<string, Record<string, string>> | null; accountCurrency?: string; marginAvailable?: string; marginUsed?: string | null; marginAvailableGbp?: string | null; marginConversionError?: string | null; quoteToAccountRate?: string | null; conversionError?: string | null }
 export type TrailingRecoveryStatus = {
@@ -1101,6 +1103,21 @@ export async function getPortfolioSummary(): Promise<PortfolioSummary> {
   return response.json() as Promise<PortfolioSummary>
 }
 
+export async function getPortfolioRiskConfig(): Promise<PortfolioRiskConfig> {
+  const response = await fetch(buildApiUrl('/api/v1/account/risk/portfolio/config'))
+  if (!response.ok) throw new Error('Portfolio risk configuration unavailable')
+  return response.json() as Promise<PortfolioRiskConfig>
+}
+export async function savePortfolioRiskConfig(config: PortfolioRiskConfig): Promise<PortfolioRiskConfig> {
+  const response = await fetch(buildApiUrl('/api/v1/account/risk/portfolio/config'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config) })
+  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail ?? 'Portfolio risk configuration rejected')
+  return response.json() as Promise<PortfolioRiskConfig>
+}
+export async function getPortfolioRiskSummary(): Promise<PortfolioRiskSummary> {
+  const response = await fetch(buildApiUrl('/api/v1/account/risk/portfolio'))
+  if (!response.ok) throw new Error('Live portfolio risk unavailable')
+  return response.json() as Promise<PortfolioRiskSummary>
+}
 export async function getRiskConfig(pair = 'EUR/USD'): Promise<RiskConfig> {
   const response = await fetch(buildApiUrl(`/api/v1/account/risk/config?pair=${encodeURIComponent(pair)}`))
   if (!response.ok) throw new Error('Risk config unavailable')

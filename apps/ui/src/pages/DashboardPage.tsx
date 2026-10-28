@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
+import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
 import { convertTrailingStopPipsToDistance, validateTrailingStopInput } from '../utils/trailingStopLoss'
 import { useForexSocket } from '../hooks/useForexSocket'
 import { useUiStore } from '../store/useUiStore'
@@ -165,6 +165,7 @@ export function DashboardPage() {
   }, [])
 
   const accountQuery = useQuery({ queryKey: ['dashboard-live-account'], queryFn: getAccountSummary, refetchInterval: 10000, retry: false })
+  const portfolioRiskQuery = useQuery({ queryKey: ['dashboard-portfolio-risk'], queryFn: getPortfolioRiskSummary, refetchInterval: 5000, retry: false })
   const marketStatusQuery = useQuery({ queryKey: ['market-status'], queryFn: getMarketStatus, refetchInterval: 30000, retry: 1 })
   const quoteQuery = useQuery({ queryKey: ['market-quote', instrument], queryFn: () => getMarketQuote(instrument), refetchInterval: 2500, retry: false })
   const modifyPositionQuoteQuery = useQuery({
@@ -666,6 +667,11 @@ export function DashboardPage() {
           </div>
         </div>
       </header>
+
+      {portfolioRiskQuery.data && <div className={`dashboard-risk-stop-banner ${portfolioRiskQuery.data.stopped || portfolioRiskQuery.data.killSwitch ? 'stopped' : 'armed'}`} role="status">
+        <span>{portfolioRiskQuery.data.stopped || portfolioRiskQuery.data.killSwitch ? '⛔ PORTFOLIO TRADING STOPPED' : '🛡️ PORTFOLIO RISK ARMED'}</span>
+        <strong>{portfolioRiskQuery.data.stopReason ?? `${portfolioRiskQuery.data.openTrades ?? 0}/${portfolioRiskQuery.data.maxOpenTrades ?? '—'} open trades · drawdown ${portfolioRiskQuery.data.drawdownPercent?.toFixed(2) ?? '—'}%`}</strong>
+      </div>}
 
       <section className={`dashboard-parent-grid ${showPortfolioCockpit ? '' : 'dashboard-parent-grid--portfolio-hidden'}`}>
         <div className="panel dashboard-parent dashboard-parent--market">

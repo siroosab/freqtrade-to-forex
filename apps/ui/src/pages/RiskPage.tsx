@@ -11,7 +11,11 @@ import {
   getOrdersChart,
   getRiskConfig,
   getRiskSummary,
+  getPortfolioRiskConfig,
+  getPortfolioRiskSummary,
+  savePortfolioRiskConfig,
   getSetupStatus,
+  type PortfolioRiskConfig,
   saveRiskConfig,
   getStrategyReview,
   type LiveQuote,
@@ -104,7 +108,19 @@ function hyperoptParametersSummary(hyperopt: ApprovedHyperopt | null): string {
 
 export function RiskPage() {
   const queryClient = useQueryClient()
-  const { data, isLoading, isError } = useQuery({ queryKey: ['risk'], queryFn: getRiskSummary })
+  const { data, isLoading, isError } = useQuery({ queryKey: ['risk'], queryFn: getRiskSummary, refetchInterval: 10000 })
+  const portfolioQuery = useQuery({ queryKey: ['portfolio-risk-summary'], queryFn: getPortfolioRiskSummary, refetchInterval: 5000, retry: false })
+  const portfolioConfigQuery = useQuery({ queryKey: ['portfolio-risk-config'], queryFn: getPortfolioRiskConfig, retry: false })
+  const [portfolioDraft, setPortfolioDraft] = useState<PortfolioRiskConfig | null>(null)
+  const portfolioConfig = portfolioDraft ?? portfolioConfigQuery.data
+  const portfolioMutation = useMutation({
+    mutationFn: savePortfolioRiskConfig,
+    onSuccess: async (saved) => {
+      setPortfolioDraft(saved)
+      queryClient.setQueryData(['portfolio-risk-config'], saved)
+      await queryClient.invalidateQueries({ queryKey: ['portfolio-risk-summary'] })
+    },
+  })
   const availablePairs = useUiStore((state) => state.selectedInstruments)
   const [pair, setPair] = useState(availablePairs[0] ?? '')
   const selectedPair = availablePairs.length && !availablePairs.includes(pair) ? availablePairs[0] : pair
@@ -410,6 +426,51 @@ export function RiskPage() {
         <div><p className="eyebrow">CONTROL CENTER / RISK</p><h2>Controls and exposure</h2><p className="settings-intro">Every order passes through these limits before it reaches the broker.</p></div>
         <span className={`status-pill ${data?.killSwitch ? 'negative' : 'online'}`}>{data?.killSwitch ? 'Kill switch active' : 'Risk controls clear'}</span>
       </header>
+
+      <section className="panel page-panel portfolio-risk-panel" aria-label="Portfolio-wide risk controls">
+        <div className="panel-header compact">
+          <div><p className="eyebrow">🌐 ACCOUNT-WIDE · LIVE OANDA</p><h3>Portfolio risk cockpit</h3></div>
+          <span className={`pill ${portfolioQuery.data?.stopped || portfolioQuery.data?.killSwitch ? 'negative' : 'positive'}`}>
+            {portfolioQuery.isLoading ? 'Connecting live risk…' : portfolioQuery.data?.stopped || portfolioQuery.data?.killSwitch ? '⛔ Trading stopped' : '✅ Trading armed'}
+          </span>
+        </div>
+        <div className="portfolio-risk-layout">
+          <div className="portfolio-risk-gauges">
+            {[
+              ['Open trades', portfolioQuery.data?.openTrades ?? 0, portfolioConfig?.maxOpenTrades ?? 5, '#60a5fa', false],
+              ['Drawdown', portfolioQuery.data?.drawdownPercent ?? 0, portfolioConfig?.maxDrawdownPercent ?? 10, '#fb7185', true],
+              ['Daily loss', portfolioQuery.data?.dailyLossPercent ?? 0, portfolioConfig?.dailyLossLimitPercent ?? 2, '#fbbf24', true],
+              ['Margin usage', portfolioQuery.data?.marginUsedPercent ?? 0, portfolioConfig?.maxMarginUsagePercent ?? 70, '#a78bfa', true],
+            ].map(([label, value, limit, color, percent]) => {
+              const numericValue = Number(value)
+              const numericLimit = Number(limit)
+              const usage = numericLimit > 0 ? Math.min(100, numericValue / numericLimit * 100) : 0
+              const tone = usage >= 100 ? '#fb7185' : usage >= 75 ? '#fbbf24' : String(color)
+              return <div className="portfolio-risk-gauge" key={String(label)}>
+                <div className="portfolio-risk-ring" style={{ background: `conic-gradient(${tone} 0 ${usage}%, rgba(148,163,184,.12) ${usage}% 100%)` }} role="meter" aria-valuemin={0} aria-valuemax={numericLimit} aria-valuenow={numericValue} aria-label={String(label)}>
+                  <div><strong>{percent ? numericValue.toFixed(2) : numericValue}</strong><small>{percent ? '%' : ''}</small></div>
+                </div>
+                <span>{String(label)}</span><small>{numericValue.toFixed(percent ? 2 : 0)} / {numericLimit}{percent ? '%' : ''}</small>
+              </div>
+            })}
+          </div>
+          {portfolioConfig && <div className="portfolio-risk-controls">
+            <div className="portfolio-risk-control"><label><span>Maximum open trades</span><strong>{portfolioConfig.maxOpenTrades}</strong></label><input aria-label="Maximum open trades" type="range" min="1" max="100" step="1" value={portfolioConfig.maxOpenTrades} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, maxOpenTrades: Number(event.target.value) })} /></div>
+            <div className="portfolio-risk-control"><label><span>Maximum drawdown</span><strong>{portfolioConfig.maxDrawdownPercent}%</strong></label><input aria-label="Maximum drawdown" type="range" min="0.1" max="100" step="0.1" value={portfolioConfig.maxDrawdownPercent} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, maxDrawdownPercent: Number(event.target.value) })} /></div>
+            <div className="portfolio-risk-control"><label><span>Daily loss limit</span><strong>{portfolioConfig.dailyLossLimitPercent}%</strong></label><input aria-label="Daily loss limit" type="range" min="0.1" max="100" step="0.1" value={portfolioConfig.dailyLossLimitPercent} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, dailyLossLimitPercent: Number(event.target.value) })} /></div>
+            <div className="portfolio-risk-control"><label><span>Maximum margin usage</span><strong>{portfolioConfig.maxMarginUsagePercent}%</strong></label><input aria-label="Maximum margin usage" type="range" min="1" max="100" step="1" value={portfolioConfig.maxMarginUsagePercent} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, maxMarginUsagePercent: Number(event.target.value) })} /></div>
+            <div className="portfolio-risk-control"><label><span>Maximum account exposure</span><strong>{portfolioConfig.maxAccountExposurePercent}%</strong></label><input aria-label="Maximum account exposure" type="range" min="1" max="1000" step="1" value={portfolioConfig.maxAccountExposurePercent} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, maxAccountExposurePercent: Number(event.target.value) })} /></div>
+            <div className="portfolio-risk-actions">
+              <button className="secondary-action" type="button" disabled={portfolioMutation.isPending} onClick={() => portfolioMutation.mutate(portfolioConfig)}>💾 Save limits</button>
+              <button className={portfolioConfig.stopped ? 'primary-action' : 'risk-emergency-button'} type="button" disabled={portfolioMutation.isPending} onClick={() => portfolioMutation.mutate({ ...portfolioConfig, stopped: !portfolioConfig.stopped, stopReason: !portfolioConfig.stopped ? 'Manually stopped from the portfolio risk panel' : null })}>{portfolioConfig.stopped ? '▶ Resume trading' : '⛔ Stop new trades'}</button>
+            </div>
+            {portfolioMutation.isSuccess && <small className="portfolio-risk-feedback positive">✅ Portfolio risk settings saved</small>}
+            {portfolioMutation.isError && <small className="portfolio-risk-feedback negative">⚠️ {portfolioMutation.error instanceof Error ? portfolioMutation.error.message : 'Save failed'}</small>}
+          </div>}
+        </div>
+        {portfolioQuery.isError && <p className="risk-helper risk-trade-status--error" role="alert">Live portfolio risk could not be loaded. New-trade creation is blocked while the server cannot verify account limits.</p>}
+        {portfolioQuery.data?.stopReason && <div className="portfolio-risk-stop-banner"><strong>Portfolio stop active</strong><span>{portfolioQuery.data.stopReason}</span></div>}
+      </section>
 
       {data && <section className="risk-snapshot" aria-label="Risk snapshot">
         <div><span>Daily loss</span><strong>{data.dailyLoss}</strong><small>Policy limit</small></div>

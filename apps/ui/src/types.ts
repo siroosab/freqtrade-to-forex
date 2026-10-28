@@ -80,6 +80,18 @@ export type RiskSummary = {
   marginLevel: string
   killSwitch: boolean
   exposureByPair: Array<{ pair: string; value: string }>
+  maxOpenTrades?: number
+  openTrades?: number
+  dailyLossPercent?: number
+  dailyLossLimitPercent?: number
+  drawdownPercent?: number
+  maxDrawdownPercent?: number
+  marginUsedPercent?: number
+  maxMarginUsagePercent?: number
+  stopped?: boolean
+  stopReason?: string | null
+  violations?: string[]
+  updatedAt?: string
 }
 
 export type PortfolioSummary = {
