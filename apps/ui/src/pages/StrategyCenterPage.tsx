@@ -46,6 +46,7 @@ export function StrategyCenterPage() {
   const [timeframeFilter, setTimeframeFilter] = useState('All')
   const [strategyFilter, setStrategyFilter] = useState('All')
   const [objectiveFilter, setObjectiveFilter] = useState('All')
+  const [lastCandleDateFilter, setLastCandleDateFilter] = useState('All')
   const [tableSort, setTableSort] = useState<{ key: 'rank' | 'pair' | 'strategy' | 'objective' | 'ema' | 'pl' | 'winRate' | 'trades'; direction: 'asc' | 'desc' }>({ key: 'pl', direction: 'desc' })
 
   const strategyCatalogQuery = useQuery({ queryKey: ['strategy-catalog'], queryFn: getAvailableStrategies })
@@ -101,13 +102,17 @@ export function StrategyCenterPage() {
   const availablePairs = ['All', ...Array.from(new Set(reports.map((item) => item.pair))).sort()]
   const availableStrategies = ['All', ...Array.from(new Set(reports.map((item) => item.strategyClass ?? item.strategy))).sort()]
   const availableObjectives = ['All', ...(lossFunctionsQuery.data?.options ?? [])]
+  const availableLastCandleDates = ['All', ...Array.from(new Set(
+    reports.map((item) => item.lastCandleDate).filter((value): value is string => Boolean(value))
+  )).sort().reverse()]
 
   const filtered = useMemo(() => reports.filter((item) =>
     (pairFilter === 'All' || item.pair === pairFilter)
     && (timeframeFilter === 'All' || item.timeframe === timeframeFilter)
     && (strategyFilter === 'All' || (item.strategyClass ?? item.strategy) === strategyFilter)
     && (objectiveFilter === 'All' || item.hyperoptLoss === objectiveFilter || item.objective === objectiveFilter)
-  ), [reports, pairFilter, timeframeFilter, strategyFilter, objectiveFilter])
+    && (lastCandleDateFilter === 'All' || item.lastCandleDate === lastCandleDateFilter)
+  ), [reports, pairFilter, timeframeFilter, strategyFilter, objectiveFilter, lastCandleDateFilter])
 
   const ranked = [...filtered].sort((a, b) => numberValue(b.validation.netPl) - numberValue(a.validation.netPl))
   const best = ranked[0]
@@ -189,7 +194,8 @@ export function StrategyCenterPage() {
           <label>Timeframe<select value={timeframeFilter} onChange={(event) => setTimeframeFilter(event.target.value)}>{['All', ...TIMEFRAMES].map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Strategy<select value={strategyFilter} onChange={(event) => setStrategyFilter(event.target.value)}>{availableStrategies.map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>🏆 Objective<select value={objectiveFilter} onChange={(event) => setObjectiveFilter(event.target.value)}>{availableObjectives.map((value) => <option key={value} value={value}>{value === 'All' ? value : `🏆 ${objectiveLabel(value)}`}</option>)}</select></label>
-          <button className="quiet-button" onClick={() => { setPairFilter('All'); setTimeframeFilter('All'); setStrategyFilter('All'); setObjectiveFilter('All') }}>Reset filters</button>
+          <label>آخرین کندل<select value={lastCandleDateFilter} onChange={(event) => setLastCandleDateFilter(event.target.value)}>{availableLastCandleDates.map((value) => <option key={value} value={value}>{value === 'All' ? 'همه تاریخ‌ها' : value}</option>)}</select></label>
+          <button className="quiet-button" onClick={() => { setPairFilter('All'); setTimeframeFilter('All'); setStrategyFilter('All'); setObjectiveFilter('All'); setLastCandleDateFilter('All') }}>Reset filters</button>
         </div>
       </section>
 

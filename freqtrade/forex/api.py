@@ -6791,15 +6791,21 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     else account_currency
                 )
                 candidate["stopLoss"] = candidate_stop_loss
-            pending = {
-                "pair": pair,
-                "timeframe": timeframe.upper(),
-                "strategyClass": strategy_class,
-                "steps": len(candles),
-                "historyMode": history_mode,
-                "historyValue": history_value,
-                "attempts": attempts,
-                "stopDistanceMode": str(job.get("stopDistanceMode", "static")),
+                first_candle = pd.Timestamp(candles["date"].min()) if not candles.empty else None
+                last_candle = pd.Timestamp(candles["date"].max()) if not candles.empty else None
+                pending = {
+                    "pair": pair,
+                    "timeframe": timeframe.upper(),
+                    "strategyClass": strategy_class,
+                    "steps": len(candles),
+                    "firstCandleAt": first_candle.isoformat() if first_candle is not None else None,
+                    "lastCandleAt": last_candle.isoformat() if last_candle is not None else None,
+                    "firstCandleDate": first_candle.date().isoformat() if first_candle is not None else None,
+                    "lastCandleDate": last_candle.date().isoformat() if last_candle is not None else None,
+                    "historyMode": history_mode,
+                    "historyValue": history_value,
+                    "attempts": attempts,
+                    "stopDistanceMode": str(job.get("stopDistanceMode", "static")),
                 "optimizeRoi": optimize_roi,
                 "runSettings": dict(job.get("runSettings") or {}),
                 "emaTrendCondition": best_ema_trend_condition,
@@ -6829,6 +6835,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "pairsTested": 1,
                 "periodsTested": 2,
                 "coverage": 2,
+                "firstCandleAt": first_candle.isoformat() if first_candle is not None else None,
+                "lastCandleAt": last_candle.isoformat() if last_candle is not None else None,
+                "firstCandleDate": first_candle.date().isoformat() if first_candle is not None else None,
+                "lastCandleDate": last_candle.date().isoformat() if last_candle is not None else None,
                 "attemptsRequested": attempts,
                 "hyperoptLoss": hyperopt_loss,
                 "stopDistanceMode": str(job.get("stopDistanceMode", "static")),

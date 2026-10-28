@@ -334,6 +334,10 @@ export type HyperoptReport = {
   }
   historyMode: 'candles' | 'days' | 'date_range'
   historyValue: number
+  firstCandleAt?: string | null
+  lastCandleAt?: string | null
+  firstCandleDate?: string | null
+  lastCandleDate?: string | null
   steps: number
   trainCandles: number
   validationCandles: number

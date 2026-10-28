@@ -2118,6 +2118,9 @@ def test_hyperopt_uses_selected_date_range_instead_of_candle_default(tmp_path, m
             assert instruments == ("EUR_USD",)
             return [SimpleNamespace(spread=Decimal("0.0001"))]
 
+        async def get_pending_orders(self):
+            return []
+
         async def get_candles(self, instrument, granularity, *, from_time, to_time):
             assert instrument == "EUR_USD"
             assert granularity == "M15"
@@ -2162,7 +2165,10 @@ def test_hyperopt_uses_selected_date_range_instead_of_candle_default(tmp_path, m
         ),
     )
     monkeypatch.setattr("freqtrade.forex.api.load_strategy", lambda *args, **kwargs: FakeStrategy())
-    monkeypatch.setattr("freqtrade.forex.api.strategy_informative_timeframes", lambda *args: ())
+    monkeypatch.setattr(
+        "freqtrade.forex.api.strategy_required_informative_timeframes",
+        lambda *args: (),
+    )
     monkeypatch.setattr("freqtrade.forex.api.run_strategy_hyperopt", fake_hyperopt)
 
     with TestClient(create_app(database_path)) as scoped_client:
@@ -2199,6 +2205,9 @@ def test_hyperopt_uses_selected_date_range_instead_of_candle_default(tmp_path, m
     assert status["report"]["historyMode"] == "date_range"
     assert status["report"]["historyValue"] == received_candle_counts[0]
     assert status["report"]["steps"] == received_candle_counts[0]
+    assert status["report"]["firstCandleDate"]
+    assert status["report"]["lastCandleDate"]
+    assert status["report"]["firstCandleDate"] <= status["report"]["lastCandleDate"]
     assert (
         status["report"]["trainCandles"] + status["report"]["validationCandles"]
         == received_candle_counts[0]
