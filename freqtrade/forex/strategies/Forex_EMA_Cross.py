@@ -4,7 +4,7 @@ from copy import deepcopy
 
 from pandas import DataFrame
 from technical import qtpylib
-
+import talib.abstract as ta
 from freqtrade.forex.features import add_chained_ema_indicators
 from freqtrade.strategy import CategoricalParameter, IStrategy, IntParameter
 
@@ -98,6 +98,8 @@ class ForexEmaCrossStrategy(IStrategy):
         for index in range(2, 22):
             dataframe[f"exit_ema_x_{index}"] = exit_indicators[f"ema_x_{index}"]
 
+        dataframe["ema_count_low"] = ta.EMA(dataframe["count_low"],timeperiod=7)
+        dataframe["ema_count_hi"] = ta.EMA(dataframe["count_hi"],timeperiod=7)
         count_reset_mask_low = dataframe["count_low"].between(
             1, self.count_reset_threshold.value
         )
