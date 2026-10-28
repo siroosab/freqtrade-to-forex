@@ -1052,6 +1052,38 @@ def test_risk_config_accepts_pips_for_post_trade_controls(tmp_path):
     assert response.json()["averageEntryMode"] == "pips"
 
 
+def test_risk_default_side_allows_entries_and_preserves_operator_pause(tmp_path, monkeypatch):
+    risk_path = tmp_path / "risk-config.json"
+    risk_path.write_text(
+        json.dumps({
+            "EUR/USD": {
+                "pair": "EUR/USD",
+                "side": "NONE",
+                "source": "default-policy",
+            }
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
+
+    with TestClient(create_app(tmp_path / "risk-side-default.sqlite")) as scoped_client:
+        default_response = scoped_client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+        assert default_response.status_code == 200, default_response.text
+        assert default_response.json()["side"] == "BOTH"
+
+        paused_response = scoped_client.post(
+            "/api/v1/account/risk/config",
+            headers=_auth_headers(scoped_client),
+            json={"pair": "EUR/USD", "side": "NONE"},
+        )
+        assert paused_response.status_code == 200, paused_response.text
+        assert paused_response.json()["side"] == "NONE"
+
+        reloaded_response = scoped_client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+        assert reloaded_response.status_code == 200, reloaded_response.text
+        assert reloaded_response.json()["side"] == "NONE"
+
+
 @pytest.mark.parametrize(
     ("mode", "value"),
     [
@@ -1447,6 +1479,10 @@ def test_hyperopt_approval_flows_into_chart_strategy(
         )
         assert trailing_label in status["report"]["reportText"]
 
+        risk_before_approval = scoped_client.get(
+            "/api/v1/account/risk/config?pair=EUR%2FUSD"
+        )
+        assert risk_before_approval.status_code == 200, risk_before_approval.text
         approved = scoped_client.post(
             "/api/v1/strategy/review",
             headers=headers,
@@ -1458,6 +1494,11 @@ def test_hyperopt_approval_flows_into_chart_strategy(
                 "requireOptimization": True,
             },
         )
+        risk_after_approval = scoped_client.get(
+            "/api/v1/account/risk/config?pair=EUR%2FUSD"
+        )
+        assert risk_after_approval.status_code == 200, risk_after_approval.text
+        assert risk_after_approval.json()["side"] == risk_before_approval.json()["side"]
         schedule_weekdays = [
             (datetime.now().astimezone().weekday() + 1) % 7,
             (datetime.now().astimezone().weekday() + 3) % 7,

@@ -1361,7 +1361,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     )
                 for saved_pair, config in saved_configs.items():
                     normalized_saved_pair = str(saved_pair).replace("_", "/").upper()
-                    RISK_CONFIG_BY_PAIR[normalized_saved_pair] = dict(config)
+                    saved_config = dict(config)
+                    if (
+                        saved_config.get("source") == "default-policy"
+                        and str(saved_config.get("side", "")).upper() == "NONE"
+                    ):
+                        saved_config["side"] = "BOTH"
+                    RISK_CONFIG_BY_PAIR[normalized_saved_pair] = saved_config
             risk_config_state_loaded = True
         normalized = pair.replace("_", "/").upper()
         defaults = {
@@ -1369,7 +1375,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "leverage": "1x",
             "maxExposure": "10",
             "maxExposureMode": "margin_percent",
-            "side": "NONE",
+            "side": "BOTH",
             "stopLoss": None,
             "stopLossMode": "price",
             "takeProfit": None,
