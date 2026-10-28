@@ -13,6 +13,8 @@ type ChartSignal = {
 }
 type ChartTrade = { time?: string; createdAt?: string; side: 'BUY' | 'SELL'; price?: number; pnl?: string; source?: string; markerType: 'entry' | 'exit' }
 export type StrategyChartIndicator = { panel: 'overlay' | 'lower'; values: Array<number | null> }
+export type PriceGuide = { id: string; label: string; value: number; color: string }
+export type ChartPriceLevel = { price: number; label: string; color: string }
 
 export type ForexChartData = {
   pair: string
@@ -63,14 +65,22 @@ export function ForexChart({
   onPriceSelect,
   selectedIndicators = [],
   large = false,
+  priceGuides = [],
+  activePriceGuide,
+  onPriceGuideChange,
+  supportResistanceLevels = [],
 }: {
   data: ForexChartData
   onPriceSelect?: (price: number) => void
   selectedIndicators?: string[]
   large?: boolean
+  priceGuides?: PriceGuide[]
+  activePriceGuide?: string
+  onPriceGuideChange?: (id: string, price: number) => void
+  supportResistanceLevels?: ChartPriceLevel[]
 }) {
   const width = 960
-  const height = large ? 520 : 340
+  const height = large ? 520 : 390
   const padding = 28
   const plotRight = width - 78
   const plotWidth = plotRight - padding
@@ -87,6 +97,7 @@ export function ForexChart({
     price: data.candles[Math.floor(data.candles.length / 2)]?.close ?? data.candles[0]?.close ?? 1,
   }))
   const isReferenceDragging = useRef(false)
+  const activeGuideDragging = useRef<string | null>(null)
   const panStart = useRef<{ pointerId: number; x: number; offset: number; moved: boolean } | null>(null)
   const panelResizeStart = useRef<{ name: string; pointerId: number; y: number; height: number } | null>(null)
   const suppressClick = useRef(false)
@@ -132,6 +143,8 @@ export function ForexChart({
     })
     const allPrices = [
       ...values,
+      ...priceGuides.map((guide) => guide.value).filter((value) => Number.isFinite(value)),
+      ...supportResistanceLevels.map((level) => level.price).filter((value) => Number.isFinite(value)),
       ...(visible.ema20 ? ema20.slice(visibleStartIndex, visibleEndIndex + 1) : []),
       ...(visible.ema50 ? ema50.slice(visibleStartIndex, visibleEndIndex + 1) : []),
       ...(visible.ema100 ? ema100.slice(visibleStartIndex, visibleEndIndex + 1) : []),
@@ -200,7 +213,7 @@ export function ForexChart({
       }]
     })
     return { line, ema20, ema50, ema100, signalMarkers, tradeMarkers, scaleX, scaleY, priceAtY, percentageTicks, min, max, candleWidth, overlaySeries, lowerPanels }
-  }, [data, height, plotWidth, selectedIndicators, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex])
+  }, [data, height, plotWidth, selectedIndicators, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex, priceGuides, supportResistanceLevels])
 
   const hoveredCandle = hoveredIndex === null ? null : data.candles[hoveredIndex]
   const hoveredSignal = hoveredCandle ? data.signals.find((signal) => signal.time === hoveredCandle.time) : undefined
@@ -241,6 +254,15 @@ export function ForexChart({
     const y = Math.max(padding, Math.min(height - padding, position.y))
     setReference({ key: dataKey, price: chart.priceAtY(y) })
   }
+  const moveActiveGuideToPointer = (event: React.PointerEvent<SVGGElement>) => {
+    const guideId = activeGuideDragging.current
+    if (!guideId) return
+    const svg = event.currentTarget.ownerSVGElement
+    if (!svg) return
+    const position = pointerPosition(svg, event.clientX, event.clientY)
+    const y = Math.max(padding, Math.min(height - padding, position.y))
+    onPriceGuideChange?.(guideId, chart.priceAtY(y))
+  }
   const updateHoveredCandle = (event: React.PointerEvent<SVGSVGElement>) => {
     const chartX = pointerPosition(event.currentTarget, event.clientX, event.clientY).x
     const index = visibleStartIndex + Math.round(((chartX - padding) / plotWidth) * Math.max(visibleEndIndex - visibleStartIndex, 1))
@@ -268,6 +290,7 @@ export function ForexChart({
           panStart.current = { pointerId: event.pointerId, x: position.x, offset: Math.min(panOffset, maxPanOffset), moved: false }
           event.currentTarget.setPointerCapture(event.pointerId)
         }} onPointerMove={(event) => {
+          if (activeGuideDragging.current) return
           if (isReferenceDragging.current) {
             moveReferenceToPointer(event)
             return
@@ -362,6 +385,15 @@ export function ForexChart({
               ? `${trade.x - 6},${trade.y - 6} ${trade.x + 6},${trade.y - 6} ${trade.x + 6},${trade.y + 6} ${trade.x - 6},${trade.y + 6}`
               : `${trade.x},${trade.y - 7} ${trade.x + 6},${trade.y} ${trade.x},${trade.y + 7} ${trade.x - 6},${trade.y}`
             return <g key={`${trade.time ?? trade.createdAt}-${trade.side}-${trade.markerType}-${index}`} className={`chart-trade-marker is-${trade.markerType}`}><polygon points={shape} fill={manual ? '#0f172a' : color} stroke={color} strokeWidth={manual ? '2' : '1'} strokeDasharray={manual ? '2 1' : undefined} /><text x={trade.x + 9} y={trade.y + 14} fill={color} fontSize="11">{label}{trade.markerType === 'exit' && trade.pnl ? ` ${trade.pnl}` : ''}</text><title>Filled broker trade · {label}</title></g>
+          })}
+          {supportResistanceLevels.map((level, index) => {
+            const y = chart.scaleY(level.price)
+            return <g key={`${level.label}-${level.price}-${index}`} className="chart-support-resistance"><line x1={padding} x2={plotRight} y1={y} y2={y} stroke={level.color} strokeWidth="1" strokeDasharray="3 6" opacity="0.72" /><text x={padding + 8} y={y - 5} fill={level.color} fontSize="10">{level.label}</text><title>{level.label}: {level.price}</title></g>
+          })}
+          {priceGuides.map((guide) => {
+            const y = chart.scaleY(guide.value)
+            const isActive = activePriceGuide === guide.id
+            return <g key={guide.id} className={`chart-price-guide${isActive ? ' active' : ''}`} role="slider" aria-label={`${guide.label} price guide`} aria-valuemin={chart.min} aria-valuemax={chart.max} aria-valuenow={guide.value} tabIndex={0} onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); activeGuideDragging.current = guide.id; event.currentTarget.setPointerCapture(event.pointerId); moveActiveGuideToPointer(event) }} onPointerMove={moveActiveGuideToPointer} onPointerUp={(event) => { activeGuideDragging.current = null; event.stopPropagation(); if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId) }} onPointerCancel={() => { activeGuideDragging.current = null }} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return; event.preventDefault(); event.stopPropagation(); const step = (chart.max - chart.min) / 200; onPriceGuideChange?.(guide.id, guide.value + (event.key === 'ArrowUp' ? step : -step)) }}><line x1={padding} x2={plotRight} y1={y} y2={y} stroke={guide.color} strokeWidth={isActive ? '3' : '2'} strokeDasharray={isActive ? undefined : '8 5'} /><rect x={padding} y={y - 9} width={plotWidth} height="18" fill="transparent" /><rect x={plotRight - 52} y={y - 12} width="52" height="24" rx="7" fill="#0f172a" stroke={guide.color} strokeWidth="1.5" /><text x={plotRight - 26} y={y + 4} textAnchor="middle" fill={guide.color} fontSize="11" fontWeight="700">{guide.label}</text><title>{guide.label}: {guide.value}</title></g>
           })}
           <line x1={padding} x2={plotRight} y1={chart.scaleY(visibleReferencePrice)} y2={chart.scaleY(visibleReferencePrice)} className="chart-zero-line" />
           <g className="chart-zero-handle" role="slider" aria-label="Movable zero price reference" aria-valuemin={chart.min} aria-valuemax={chart.max} aria-valuenow={visibleReferencePrice} tabIndex={0} onPointerDown={(event) => {

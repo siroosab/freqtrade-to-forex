@@ -3524,7 +3524,16 @@
   color: #f8fafc;
   border-color: rgba(56, 189, 248, 0.8);
   background: rgba(14, 116, 144, 0.28);
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.16);
 }
+
+.risk-click-controls .risk-guide-stop.selected { border-color: rgba(251, 113, 133, 0.9); background: rgba(190, 24, 93, 0.22); }
+.risk-click-controls .risk-guide-target.selected { border-color: rgba(52, 211, 153, 0.9); background: rgba(5, 150, 105, 0.22); }
+.risk-click-controls .risk-guide-average.selected { border-color: rgba(96, 165, 250, 0.9); background: rgba(37, 99, 235, 0.22); }
+
+.chart-price-guide { cursor: ns-resize; }
+.chart-price-guide.active line { filter: drop-shadow(0 0 4px currentColor); }
+.chart-support-resistance text { paint-order: stroke; stroke: rgba(15, 23, 42, 0.9); stroke-width: 4px; }
 
 .value-mode {
   display: grid;
@@ -3589,7 +3598,7 @@
   display: block;
   width: 100%;
   min-width: 680px;
-  height: 340px;
+  height: 390px;
   margin: 12px 0;
   border: 1px solid rgba(148, 163, 184, 0.12);
   border-radius: 12px;
