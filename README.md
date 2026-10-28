@@ -38,54 +38,68 @@ python3 --version
 
 ### 2. دریافت پروژه
 
-اگر پروژه هنوز روی سرور نیست:
+این مخزن خصوصی است، بنابراین دریافت پروژه روی سرور باید با یک **Deploy Key فقط خواندنی** انجام شود.
 
-```bash
-git clone https://github.com/siroosab/freqtrade-to-forex.git ~/forex_bot
-cd ~/forex_bot
-```
+#### مرحله ۱: ساخت کلید روی سرور
 
-Because the repository is private, this project uses an SSH Deploy Key for
-server-side updates. A Deploy Key is repository-scoped, can be configured as
-read-only, and does not require a Personal Access Token in the browser or API.
-The private key stays only on the VPS; its public key is added as a read-only
-Deploy Key in GitHub.
-
-On the VPS, create a dedicated key for this repository (do not use an account-wide SSH key):
+روی همان سروری که برنامه روی آن اجرا می‌شود وارد شوید و دستورهای زیر را اجرا کنید:
 
 ```bash
 mkdir -p ~/.ssh
 chmod 700 ~/.ssh
-ssh-keygen -t ed25519 -C "vps-freqtrade-to-forex-update" -f ~/.ssh/freqtrade_to_forex_deploy
+ssh-keygen -t ed25519 -C "freqtrade-to-forex-update" -f ~/.ssh/freqtrade_to_forex_deploy
 chmod 600 ~/.ssh/freqtrade_to_forex_deploy
 cat ~/.ssh/freqtrade_to_forex_deploy.pub
 ```
 
-In GitHub, open the repository, then `Settings > Deploy keys`, choose `Add deploy key`,
-paste the public-key value, and leave `Allow write access` unchecked. Configure
-SSH to use the key, for example in `~/.ssh/config`:
+کلید عمومیِ نمایش‌داده‌شده را کپی کنید.
+
+#### مرحله ۲: اضافه کردن کلید در GitHub
+
+1. وارد مخزن خصوصی GitHub شوید.
+2. به `Settings` بروید.
+3. روی `Deploy keys` کلیک کنید.
+4. روی `Add deploy key` کلیک کنید.
+5. کلید عمومی کپی‌شده را در بخش `Key` قرار دهید.
+6. گزینه `Allow write access` را انتخاب نکنید، چون کلید فقط خواندنی است.
+7. روی `Add key` کلیک کنید.
+
+#### مرحله ۳: تنظیم کلید روی سرور و دریافت پروژه
+
+فایل SSH را باز کنید:
+
+```bash
+nano ~/.ssh/config
+```
+
+این تنظیمات را اضافه کنید:
 
 ```sshconfig
 Host github.com-freqtrade-to-forex
-  HostName github.com
-  User git
-  IdentityFile ~/.ssh/freqtrade_to_forex_deploy
-  IdentitiesOnly yes
-  StrictHostKeyChecking accept-new
+    HostName github.com
+    User git
+    IdentityFile ~/.ssh/freqtrade_to_forex_deploy
+    IdentitiesOnly yes
+    StrictHostKeyChecking accept-new
 ```
 
-Clone the repository with the SSH alias and verify access:
+سپس پروژه را clone کنید:
 
 ```bash
-ssh -T git@github.com-freqtrade-to-forex || true
-git clone git@github.com-freqtrade-to-forex:siroosab/freqtrade-to-forex.git ~/forex_bot
+cd ~
+git clone git@github.com-freqtrade-to-forex:siroosab/freqtrade-to-forex.git forex_bot
 cd ~/forex_bot
+git switch stable
 git remote set-url origin git@github.com-freqtrade-to-forex:siroosab/freqtrade-to-forex.git
 ```
 
-The final `ssh -T` command is optional but verifies normal GitHub key use. The
-UI update checks and application commands use the server's Git/SSH configuration;
-GitHub credentials are never sent to React or stored by the update API.
+دسترسی را تست کنید:
+
+```bash
+ssh -T git@github.com-freqtrade-to-forex
+```
+
+اگر GitHub پاسخ `successfully authenticated` را نشان داد، تنظیم Deploy Key درست است.
 
 ### 3. نصب اولیه یا نصب ناموفق قبلی
 
@@ -128,96 +142,145 @@ python -m uvicorn freqtrade.forex.api:app --host 0.0.0.0 --port 8090
 این API build production رابط React را نیز از همان پورت سرو می‌کند؛ بنابراین
 برای استفاده معمول روی VPS نیازی به اجرای جداگانه Vite یا پورت `5173` نیست.
 
-## Private repository updates from the web UI
+## آپدیت کردن پروژه از داخل سایت
 
-The Setup page includes an administrator-only **Software update** panel. It is
-designed for installations cloned with Git and a private-key SSH Deploy Key as
-described above.
+در سایت فقط حساب `admin` می‌تواند بررسی update و انجام update را ببیند و اجرا کند.
 
-### How the UI update works
+### کارهای لازم روی GitHub
 
-1. **Check for updates** runs `git fetch`, compares `HEAD` with the remote branch,
-   and reports the branch, installed commit, remote commit, and local-change state.
-2. **Apply update** uses `git pull --ff-only`, rebuilding the `.venv` Python
-   dependencies and the React UI. `user_data/`, database files, secrets, and OANDA
-   configuration are not part of the Git update or deleted by it.
-3. Before applying, the API blocks the operation if tracked or untracked local
-   changes are detected. Commit or explicitly remove local changes first.
-4. The API saves the previous full commit ID in
-   `user_data/oanda/update-rollback.json`; **Rollback last update** resets the
-   checkout to that commit and rebuilds Python and UI dependencies.
-5. After a successful apply or rollback, restart the `freqtrade-forex` systemd
-   user service from the UI's **Linux systemd service** panel so the running API
-   process loads the new code. Until restart, the old Python process remains in
-   memory even though files on disk have changed.
+برای اولین بار فقط این کار را یک‌بار انجام دهید:
 
-### Required Git and server setup
+1. به مخزن خصوصی در GitHub بروید.
+2. `Settings` را باز کنید.
+3. روی `Deploy keys` کلیک کنید.
+4. کلید عمومی سرور را اضافه کنید.
+5. گزینه `Allow write access` را خاموش بگذارید.
 
-- Use an actual Git checkout. Downloaded archives and container-only images have
-  no UI update support.
-- The server SSH user must own and be able to read the `.venv` environment,
-  repository, and UI build directories.
-- Configure `origin` as SSH, not HTTPS:
+برای ساخت کلید و clone پروژه، بخش قبلی همین README را مرحله‌به‌مرحله دنبال کنید.
+کلید خصوصی فقط روی سرور باقی می‌ماند و در سایت یا GitHub قرار نمی‌گیرد.
+
+### کارهای لازم روی سرور
+
+1. وارد پوشه پروژه شوید:
 
 ```bash
 cd ~/forex_bot
+```
+
+2. مطمئن شوید روی branch پایدار هستید:
+
+```bash
+git switch stable
+git branch --show-current
+```
+
+خروجی باید `stable` باشد.
+
+3. مطمئن شوید آدرس مخزن از نوع SSH است:
+
+```bash
 git remote set-url origin git@github.com-freqtrade-to-forex:siroosab/freqtrade-to-forex.git
-ssh -T git@github.com-freqtrade-to-forex || true
 git remote -v
 ```
 
-- Keep `Allow write access` unchecked in GitHub Deploy Keys. The Deploy Key is
-  read-only and update operations never push to GitHub.
-- Protect the private key with `chmod 600`, keep it outside the repository, and
-  do not paste it into environment variables, config files, screenshots, audit
-  logs, or the browser UI.
-- The admin account must be used in the UI; non-admin users cannot view status
-  or execute update operations.
-- Node.js/npm and a writable `.venv` are required because the API rebuilds both
-  Python and React dependencies.
+4. دسترسی SSH را تست کنید:
 
-### Security and concurrency guarantees
+```bash
+ssh -T git@github.com-freqtrade-to-forex
+```
 
-Update endpoints run with administrator session validation, write/CSRF checks,
-and a server-side operation lock. Git commands use `GIT_TERMINAL_PROMPT=0`, so
-SSH access failures cannot open an interactive credential prompt. Subprocesses
-run with fixed Git arguments, no shell interpolation, bounded timeouts, and
-sanitized user-facing Git errors. The UI never receives or sends an SSH private
-key or GitHub PAT.
+5. نصب اولیه را با این دستور انجام دهید:
 
-The API refuses to continue when:
+```bash
+chmod +x setup.sh
+./setup.sh --install-forex
+```
 
-- the directory is not a Git checkout;
-- the virtual environment is missing;
-- local Git changes would be overwritten;
-- the remote branch cannot be fetched or resolved;
-- npm, Node.js, git, or required Python dependencies are unavailable;
-- another check/update/rollback operation is already running; or
-- a rollback record is missing or invalid.
+این دستور `.venv` و رابط سایت را می‌سازد. برای updateهای بعدی نباید این دستور را دوباره اجرا کنید؛
+به‌جای آن از دکمه‌های داخل سایت استفاده کنید.
 
-### Error recovery
+6. سرویس یا API را اجرا کنید. اگر از systemd استفاده می‌کنید، restart را بعد از هر update داخل
+قسمت `Linux systemd service` در صفحه Setup انجام دهید.
 
-- **Deploy Key rejected:** Check `ssh -T`, Deploy Key permissions, repository
-  ownership, key permissions, and `~/.ssh/config`.
-- **Local changes detected:** Inspect the panel's local-change list, then commit
-  or remove unwanted changes. Do not use an automated `git reset --hard` during a
-  normal update; user data and generated files may be unrelated to Git status.
-- **Dependency or UI build failure:** Git remains at the new commit and the
-  saved rollback commit remains available. Fix the server dependency issue, then
-  press **Rollback last update** if the running installation is unusable.
-- **Remote branch unavailable:** Verify that `origin` points at the private
-  repository and that the Deploy Key belongs to that repository.
-- **Restart failure:** Use the systemd service controls and inspect service logs.
-  Common causes include `.venv` package build errors, incorrect systemd working
-  directories, and missing environment variables.
+### آپدیت روزانه از داخل سایت
 
-### Docker installations
+1. با حساب `admin` وارد سایت شوید.
+2. به صفحه `Setup` بروید.
+3. روی `Software update` پیدا کنید.
+4. روی `Check for updates` کلیک کنید.
+5. اگر به‌روزرسانی موجود بود، روی `Apply update` کلیک کنید.
+6. بعد از پایان update، روی `Restart service` در بخش `Linux systemd service` کلیک کنید.
 
-A Docker image built from a remote `stable` tag is not updated by this Git UI
-workflow. For Docker deployments, keep the repository checkout and update it
-through the normal image/build process, then run `docker compose pull` or rebuild
-and restart the container. Do not mount an SSH private key into a public UI or
-container unless access is strictly needed and read-only.
+فرایند سایت خودکار این کارها را انجام می‌دهد:
+
+- دریافت آخرین commit از GitHub
+- بررسی تغییرات local سرور
+- دانلود نسخه جدید
+- update کردن وابستگی‌های Python
+- ساخت دوباره رابط React
+- ذخیره نسخه قبلی برای امکان rollback
+
+پوشه‌های `user_data` و فایل‌های تنظیمات شما حذف نمی‌شوند.
+
+### اگر سایت گفته تغییرات local وجود دارد
+
+اگر پنل `Software update` تغییرات local را نشان داد، قبل از update باید آن‌ها را مشخص کنید:
+
+```bash
+cd ~/forex_bot
+git status --short
+```
+
+وقتی تغییراتی که لازم ندارید مشخص شدند، می‌توانید آن‌ها را نگه دارید و از طریق Git commit کنید،
+یا تغییرات ناخواسته را حذف کنید:
+
+```bash
+git restore .
+git clean -fd
+```
+
+دستورهای بالا فقط روی فایل‌های checkout شده Git اثر می‌گذارند؛ `user_data` معمولاً در Git ذخیره نمی‌شود.
+وقتی تغییرات local باقی نماند، دوباره `Check for updates` را در سایت بزنید.
+
+### دکمه Rollback
+
+بعد از هر update، دکمه `Rollback last update` نسخه قبلی را برمی‌گرداند و دوباره
+وابستگی‌های Python و React را می‌سازد.
+
+بعد از rollback نیز باید سرویس را restart کنید تا نسخه قبلی وارد حافظه API شود.
+
+### خطاهای رایج
+
+**خطای SSH یا Deploy Key:** دسترسی کلید را از سرور تست کنید:
+
+```bash
+ssh -T git@github.com-freqtrade-to-forex
+chmod 600 ~/.ssh/freqtrade_to_forex_deploy
+ls -la ~/.ssh
+```
+
+مطمئن شوید کلید Deploy در همان مخزن اضافه شده باشد و گزینه `Allow write access` خاموش باشد.
+
+**خطای local changes:** خروجی `git status --short` را ببینید و تغییرات ناخواسته را مدیریت کنید.
+
+**خطای Node یا npm:** روی سرور Node.js را بررسی کنید:
+
+```bash
+node --version
+npm --version
+```
+
+نسخه Node باید حداقل `20.19` یا `22.12` باشد.
+
+**خطای .venv:** اگر محیط مجازی وجود ندارد، ابتدا نصب اولیه را یک بار دیگر انجام دهید:
+
+```bash
+cd ~/forex_bot
+./setup.sh --install-forex
+```
+
+**Docker:** این امکان برای checkout مستقیم Git روی سرور است. اگر پروژه داخل Docker اجرا می‌شود،
+به‌جای update Git داخل UI، image را rebuild یا pull کنید و container را restart کنید.
 
 ### ارسال ایمیل با Gmail SMTP
 
