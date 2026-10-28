@@ -44,6 +44,7 @@ export function StrategyCenterPage() {
   const [timeframeFilter, setTimeframeFilter] = useState('All')
   const [strategyFilter, setStrategyFilter] = useState('All')
   const [objectiveFilter, setObjectiveFilter] = useState('All')
+  const [tableSort, setTableSort] = useState<{ key: 'rank' | 'pair' | 'strategy' | 'objective' | 'ema' | 'pl' | 'winRate' | 'trades'; direction: 'asc' | 'desc' }>({ key: 'pl', direction: 'desc' })
 
   const strategyCatalogQuery = useQuery({ queryKey: ['strategy-catalog'], queryFn: getAvailableStrategies })
   const lossFunctionsQuery = useQuery({ queryKey: ['hyperopt-loss-functions'], queryFn: getHyperoptLossFunctions })
@@ -102,6 +103,56 @@ export function StrategyCenterPage() {
   const chartValues = ranked.slice(0, 8).reverse()
   const chartMax = Math.max(...chartValues.map((item) => Math.abs(numberValue(item.validation.netPl))), 1)
   const winBars = ranked.slice(0, 10)
+
+  const tableRows = useMemo(() => {
+    const textCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+    const defaultRank = new Map(ranked.map((item, index) => [item, index + 1]))
+    return [...ranked].sort((left, right) => {
+      let comparison = 0
+      switch (tableSort.key) {
+        case 'rank': comparison = (defaultRank.get(left) ?? 0) - (defaultRank.get(right) ?? 0); break
+        case 'pair': comparison = textCollator.compare(left.pair, right.pair) || textCollator.compare(left.timeframe, right.timeframe); break
+        case 'strategy': comparison = textCollator.compare(left.strategyClass ?? left.strategy, right.strategyClass ?? right.strategy); break
+        case 'objective': comparison = textCollator.compare(objectiveLabel(left.objective || left.hyperoptLoss), objectiveLabel(right.objective || right.hyperoptLoss)); break
+        case 'ema': comparison = Number(Boolean(left.emaTrendCondition?.enabled)) - Number(Boolean(right.emaTrendCondition?.enabled)); break
+        case 'pl': comparison = numberValue(left.validation.netPl) - numberValue(right.validation.netPl); break
+        case 'winRate': comparison = numberValue(left.validation.winRate) - numberValue(right.validation.winRate); break
+        case 'trades': comparison = left.validation.trades - right.validation.trades; break
+      }
+      return tableSort.direction === 'asc' ? comparison : -comparison
+    })
+  }, [ranked, tableSort])
+
+  const changeTableSort = (key: typeof tableSort.key) => {
+    setTableSort((current) => current.key === key
+      ? { key, direction: current.direction === 'asc' ? 'desc' : 'asc' }
+      : { key, direction: key === 'rank' || key === 'pair' || key === 'strategy' || key === 'objective' || key === 'ema' ? 'asc' : 'desc' })
+  }
+
+  const sortLabel = {
+    rank: 'Rank',
+    pair: 'Pair · timeframe',
+    strategy: 'Strategy',
+    objective: 'Objective',
+    ema: 'EMA filter',
+    pl: 'Validation P/L',
+    winRate: 'Win rate',
+    trades: 'Trades',
+  }[tableSort.key]
+
+  const sortHeader = (key: typeof tableSort.key, label: string) => (
+    <button
+      type="button"
+      className={`hyperopt-sort-header ${tableSort.key === key ? 'active' : ''}`}
+      onClick={() => changeTableSort(key)}
+      aria-label={`Sort by ${label}`}
+      aria-pressed={tableSort.key === key}
+      title={`Sort by ${label}`}
+    >
+      <span>{label}</span>
+      <span className="hyperopt-sort-indicator">{tableSort.key === key ? (tableSort.direction === 'asc' ? '▲' : '▼') : '↕'}</span>
+    </button>
+  )
 
   return (
     <>
@@ -172,18 +223,19 @@ export function StrategyCenterPage() {
           </section>
 
           <section className="panel hyperopt-results-panel">
-            <div className="panel-header"><div><p className="eyebrow">Saved Hyperopt rankings</p><h3>📊 Best configurations</h3></div><span className="pill neutral">Sorted by Validation P/L</span></div>
+            <div className="panel-header"><div><p className="eyebrow">Saved Hyperopt rankings</p><h3>📊 Best configurations</h3></div><span className="pill neutral">Sorted by {sortLabel} {tableSort.direction === 'asc' ? '↑' : '↓'}</span></div>
             <div className="strategy-table-wrap">
               <table className="positions-table hyperopt-results-table">
-                <thead><tr><th>Rank</th><th>Pair · timeframe</th><th>Strategy</th><th>Objective</th><th>EMA filter</th><th>Validation P/L</th><th>Win rate</th><th>Trades</th></tr></thead>
+                <thead><tr><th>{sortHeader('rank', 'Rank')}</th><th>{sortHeader('pair', 'Pair · timeframe')}</th><th>{sortHeader('strategy', 'Strategy')}</th><th>{sortHeader('objective', 'Objective')}</th><th>{sortHeader('ema', 'EMA filter')}</th><th>{sortHeader('pl', 'Validation P/L')}</th><th>{sortHeader('winRate', 'Win rate')}</th><th>{sortHeader('trades', 'Trades')}</th></tr></thead>
                 <tbody>
-                  {ranked.map((item, index) => {
+                  {tableRows.map((item) => {
                     const strategyName = item.strategyClass ?? item.strategy
                     const netPl = numberValue(item.validation.netPl)
                     const winRate = numberValue(item.validation.winRate)
+                    const originalRank = ranked.findIndex((candidate) => candidate === item) + 1
                     return <tr key={`${item.pair}-${item.timeframe}-${item.strategyClass}-${item.scopeIndex}`}>
-                      <td><span className={`hyperopt-rank ${index === 0 ? 'best' : ''}`}>{index === 0 ? '🏆' : index + 1}</span></td>
-                      <td><strong className="hyperopt-pair-cell" style={{ color: paletteColor(item.pair, PAIR_COLORS) }}>{item.active ? '🟢 ' : ''}{item.pair}</strong><small className="table-subvalue">{item.timeframe}</small></td>
+                      <td><span className={`hyperopt-rank ${originalRank === 1 ? 'best' : ''}`}>{originalRank === 1 ? '🏆' : originalRank}</span></td>
+                      <td><strong className="hyperopt-pair-cell" style={{ color: paletteColor(item.pair, PAIR_COLORS) }}>{item.active ? '🟢 ' : ''}{item.pair}</strong><small className="table-subvalue hyperopt-timeframe-value">{item.timeframe}</small></td>
                       <td><span className="hyperopt-strategy-cell" style={{ color: paletteColor(strategyName, STRATEGY_COLORS) }}>{item.active ? '🟢 ' : ''}{strategyName}</span></td>
                       <td><span className="objective-pill">🏆 {objectiveLabel(item.objective || item.hyperoptLoss)}</span></td>
                       <td><span className={`ema-filter-badge ${item.emaTrendCondition?.enabled ? 'ema-on' : 'ema-off'}`}>{item.emaTrendCondition?.enabled ? `📈 ${emaLabel(item)}` : '📉 EMA Off'}</span></td>
