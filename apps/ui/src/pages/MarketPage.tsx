@@ -42,6 +42,18 @@ function formatQuoteTime(value: string | undefined) {
   return new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(timestamp)
 }
 
+function formatVolume(volume: number | null) {
+  if (volume === null || !Number.isFinite(volume)) return '—'
+  if (volume >= 1_000_000) return `${(volume / 1_000_000).toFixed(volume >= 10_000_000 ? 0 : 1)}M`
+  if (volume >= 1_000) return `${(volume / 1_000).toFixed(volume >= 100_000 ? 0 : 1)}K`
+  return String(Math.round(volume))
+}
+
+function getLatestVolume(chart: ForexChartData | undefined): number | null {
+  const volumes = chart?.candles.map((candle) => candle.volume).filter((volume): volume is number => typeof volume === 'number' && Number.isFinite(volume) && volume > 0) ?? []
+  return volumes.length ? volumes[volumes.length - 1] : null
+}
+
 function getQuoteIsStale(quote: LiveQuote | undefined) {
   if (!quote) return false
   const timestamp = Date.parse(quote.time)
@@ -178,6 +190,9 @@ export function MarketPage() {
   const spreads = selectedInstruments.map((pair, index) => getSpreadPips(quotes[index], pair))
   const validSpreads = spreads.filter((spread): spread is number => spread !== null)
   const activePairs = quotes.filter((quote) => quote?.tradeable).length
+  const watchlistRows = selectedInstruments
+    .map((pair, index) => ({ pair, index, volume: getLatestVolume(miniChartQueries[index]?.data) }))
+    .sort((left, right) => (right.volume ?? -1) - (left.volume ?? -1) || left.pair.localeCompare(right.pair))
   const lowestSpread = validSpreads.length ? Math.min(...validSpreads) : null
   const dailyChanges = miniChartQueries.map((query) => getDailyChange(query.data))
   const largestMoveIndex = dailyChanges.reduce<number | null>((bestIndex, change, index, values) => (
@@ -238,7 +253,7 @@ export function MarketPage() {
           <div>
             <p className="eyebrow">⭐ YOUR WATCHLIST</p>
             <h3>Pairs selected in Setup</h3>
-            <p className="market-section-note">Mid-price, daily change, and trend from live broker data</p>
+            <p className="market-section-note">Mid-price, volume, daily change, and trend · Watchlist sorted by latest volume</p>
           </div>
           <button
             className="secondary-action market-expand-button"
@@ -262,10 +277,10 @@ export function MarketPage() {
             ) : (
               <>
                 <div className="market-table-heading" aria-hidden="true">
-                  <span>Pair</span><span>Price</span><span>Daily change</span><span>Spread</span><span>Trend &amp; 7-day range</span><span>Status</span><span>Updated</span><span>Chart</span>
+                  <span>Pair</span><span>Price</span><span>Daily change</span><span>Volume</span><span>Spread</span><span>Trend &amp; 7-day range</span><span>Status</span><span>Updated</span><span>Chart</span>
                 </div>
                 <div className="market-watchlist">
-                  {selectedInstruments.map((pair, index) => {
+                  {watchlistRows.map(({ pair, index, volume }) => {
                     const quote = quotes[index]
                     const quoteQuery = quoteQueries[index]
                     const chartQuery = miniChartQueries[index]
@@ -292,6 +307,11 @@ export function MarketPage() {
                         <div className={`market-value-cell ${dailyChange === null ? '' : dailyChange >= 0 ? 'positive' : 'negative'}`}>
                           <span className="market-mobile-label">Daily change</span>
                           <strong>{dailyChange === null ? '—' : `${dailyChange >= 0 ? '+' : ''}${dailyChange.toFixed(2)}%`}</strong>
+                        </div>
+                        <div className="market-value-cell market-volume-cell">
+                          <span className="market-mobile-label">Volume</span>
+                          <strong>{chartQuery.isLoading ? '⏳ Loading' : volume === null ? '—' : `${volume >= 100_000 ? '🔥' : '📊'} ${formatVolume(volume)}`}</strong>
+                          <small>Latest daily tick volume</small>
                         </div>
                         <div className={`market-value-cell ${spreadWarning ? 'negative' : ''}`}>
                           <span className="market-mobile-label">Spread</span>

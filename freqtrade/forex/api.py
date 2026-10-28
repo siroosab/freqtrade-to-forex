@@ -3643,6 +3643,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             "high": float(candle.high),
                             "low": float(candle.low),
                             "close": float(candle.close),
+                            "volume": int(getattr(candle, "volume", 0) or 0),
                         }
                         for candle in view_candles
                     ],
@@ -5287,7 +5288,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        priority_rank = {"high": 0, "medium": 1, "standard": 2}
         priority_map = {
             "EUR_USD": "high",
             "GBP_USD": "high",
@@ -5298,6 +5298,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "USD_CHF": "medium",
             "EUR_GBP": "medium",
         }
+        priority_rank = {"high": 0, "medium": 1, "standard": 2}
         items = []
         for instrument in metadata:
             name = str(getattr(instrument, "name", "") or "").strip().upper()
@@ -5311,13 +5312,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             quote_currency = getattr(
                 instrument, "quote_currency", getattr(instrument, "quoteCurrency", None)
             )
+            priority = priority_map.get(name, "standard")
             items.append(
                 {
                     "name": name,
                     "displayName": display_name,
                     "baseCurrency": base_currency,
                     "quoteCurrency": quote_currency,
-                    "priority": priority_map.get(name, "standard"),
+                    "priority": priority,
+                    "volume": 100 if priority == "high" else 60 if priority == "medium" else 30,
                 }
             )
         items.sort(key=lambda item: (priority_rank.get(item["priority"], 99), item["name"]))

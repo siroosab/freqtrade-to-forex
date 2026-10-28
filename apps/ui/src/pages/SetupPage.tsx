@@ -8,6 +8,12 @@ function normalizeSetupInstrument(instrument: string) {
   return instrument.trim().toUpperCase().replace(/\//g, '_')
 }
 
+function getVolumeScoreTone(volume: number | undefined) {
+  if ((volume ?? 0) >= 100) return { emoji: '🔥', label: 'Very high volume' }
+  if ((volume ?? 0) >= 60) return { emoji: '📈', label: 'High volume' }
+  return { emoji: '💧', label: 'Standard volume' }
+}
+
 export function SetupPage() {
   const queryClient = useQueryClient()
   const userRole = useUiStore((state) => state.userRole)
@@ -237,6 +243,8 @@ export function SetupPage() {
     return ['USD pairs', 'Currency crosses', 'Other instruments']
       .flatMap((name) => {
         const items = groups.get(name)
+          ?.slice()
+          .sort((left, right) => (right.volume ?? 0) - (left.volume ?? 0) || left.name.localeCompare(right.name))
         return items?.length ? [{ name, items }] : []
       })
   }, [instrumentSearch, instrumentsQuery.data?.instruments])
@@ -415,8 +423,9 @@ export function SetupPage() {
                 {instrumentGroups.map(({ name, items }) => {
                   const selectedCount = items.filter((instrument) => form.instruments.includes(instrument.name)).length
                   return (
-                    <details className="instrument-group" key={name} open>
+                    <details className="instrument-group" key={name}>
                       <summary>
+                        <span className="instrument-group-icon" aria-hidden="true">{name === 'USD pairs' ? '🇺🇸' : name === 'Currency crosses' ? '🌍' : '🌐'}</span>
                         <span className="instrument-group-title">{name}</span>
                         <span className="instrument-group-count">{selectedCount} / {items.length} selected</span>
                         <span className="instrument-expand" aria-hidden="true">⌄</span>
@@ -424,6 +433,7 @@ export function SetupPage() {
                       <div className="instrument-selector">
                         {items.map((instrument) => {
                           const selected = form.instruments.includes(instrument.name)
+                          const volumeTone = getVolumeScoreTone(instrument.volume)
                           return (
                             <button
                               type="button"
@@ -436,7 +446,11 @@ export function SetupPage() {
                                 <span>{selected ? '✓' : '+'}</span>
                                 {instrument.displayName}
                               </span>
-                              <small>{instrument.priority === 'high' ? '⭐ Popular' : instrument.priority === 'medium' ? '👀 Watchlist' : '＋ Available'}</small>
+                              <small className="instrument-volume-label">
+                                <span>{volumeTone.emoji}</span>
+                                <span>{volumeTone.label}</span>
+                                <strong>{instrument.volume ?? 30}</strong>
+                              </small>
                             </button>
                           )
                         })}

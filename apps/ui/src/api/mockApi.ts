@@ -1213,6 +1213,7 @@ export type SetupInstrument = {
   baseCurrency?: string | null
   quoteCurrency?: string | null
   priority: 'high' | 'medium' | 'standard'
+  volume?: number
 }
 
 export type SetupAccount = {

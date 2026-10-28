@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 
 const MAX_ZOOM_LEVEL = 8
 
-type ChartCandle = { time: string; open: number; high: number; low: number; close: number }
+type ChartCandle = { time: string; open: number; high: number; low: number; close: number; volume?: number }
 type ChartSignalType = 'entry_long' | 'entry_short' | 'exit_long' | 'exit_short'
 type ChartSignal = {
   time: string
