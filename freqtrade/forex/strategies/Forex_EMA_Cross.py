@@ -143,11 +143,11 @@ class ForexEmaCrossStrategy(IStrategy):
         #dataframe["exit_long"] = (qtpylib.crossed_below(fast_ema, slow_ema).fillna(False)&(False))
         #dataframe["exit_short"] = (qtpylib.crossed_above(fast_ema, slow_ema).fillna(False)&(False))
         dataframe["exit_long"] = (
-        (dataframe["count_low"].shift(2)==0)
-        & (dataframe["count_low"].shift(1)>0)
+        (dataframe["count_low"].shift(1)<=20)
+        & (dataframe["count_low"]>20)
         )
         dataframe["exit_short"] = (
-        (dataframe["count_hi"].shift(2)==0)
-        & (dataframe["count_hi"].shift(1)>0)
+        (dataframe["count_hi"].shift(1)<=20)
+        & (dataframe["count_hi"]>20)
         )
         return dataframe
