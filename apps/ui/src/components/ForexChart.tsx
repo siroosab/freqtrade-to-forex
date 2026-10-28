@@ -14,7 +14,6 @@ type ChartSignal = {
 type ChartTrade = { time?: string; createdAt?: string; side: 'BUY' | 'SELL'; price?: number; pnl?: string; source?: string; markerType: 'entry' | 'exit' }
 export type StrategyChartIndicator = { panel: 'overlay' | 'lower'; values: Array<number | null> }
 export type PriceGuide = { id: string; label: string; value: number; color: string }
-export type ChartPriceLevel = { price: number; label: string; color: string }
 
 export type ForexChartData = {
   pair: string
@@ -68,7 +67,7 @@ export function ForexChart({
   priceGuides = [],
   activePriceGuide,
   onPriceGuideChange,
-  supportResistanceLevels = [],
+  height: chartHeight,
 }: {
   data: ForexChartData
   onPriceSelect?: (price: number) => void
@@ -77,10 +76,10 @@ export function ForexChart({
   priceGuides?: PriceGuide[]
   activePriceGuide?: string
   onPriceGuideChange?: (id: string, price: number) => void
-  supportResistanceLevels?: ChartPriceLevel[]
+  height?: number
 }) {
   const width = 960
-  const height = large ? 520 : 390
+  const height = chartHeight ?? (large ? 520 : 390)
   const padding = 28
   const plotRight = width - 78
   const plotWidth = plotRight - padding
@@ -144,7 +143,6 @@ export function ForexChart({
     const allPrices = [
       ...values,
       ...priceGuides.map((guide) => guide.value).filter((value) => Number.isFinite(value)),
-      ...supportResistanceLevels.map((level) => level.price).filter((value) => Number.isFinite(value)),
       ...(visible.ema20 ? ema20.slice(visibleStartIndex, visibleEndIndex + 1) : []),
       ...(visible.ema50 ? ema50.slice(visibleStartIndex, visibleEndIndex + 1) : []),
       ...(visible.ema100 ? ema100.slice(visibleStartIndex, visibleEndIndex + 1) : []),
@@ -213,7 +211,7 @@ export function ForexChart({
       }]
     })
     return { line, ema20, ema50, ema100, signalMarkers, tradeMarkers, scaleX, scaleY, priceAtY, percentageTicks, min, max, candleWidth, overlaySeries, lowerPanels }
-  }, [data, height, plotWidth, selectedIndicators, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex, priceGuides, supportResistanceLevels])
+  }, [data, height, plotWidth, selectedIndicators, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex, priceGuides])
 
   const hoveredCandle = hoveredIndex === null ? null : data.candles[hoveredIndex]
   const hoveredSignal = hoveredCandle ? data.signals.find((signal) => signal.time === hoveredCandle.time) : undefined
@@ -283,7 +281,7 @@ export function ForexChart({
         </div>
       </div>
       <div className="forex-chart-stage">
-        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
+        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
           if (event.button !== 0 || isReferenceDragging.current) return
           suppressClick.current = false
           const position = pointerPosition(event.currentTarget, event.clientX, event.clientY)
@@ -385,10 +383,6 @@ export function ForexChart({
               ? `${trade.x - 6},${trade.y - 6} ${trade.x + 6},${trade.y - 6} ${trade.x + 6},${trade.y + 6} ${trade.x - 6},${trade.y + 6}`
               : `${trade.x},${trade.y - 7} ${trade.x + 6},${trade.y} ${trade.x},${trade.y + 7} ${trade.x - 6},${trade.y}`
             return <g key={`${trade.time ?? trade.createdAt}-${trade.side}-${trade.markerType}-${index}`} className={`chart-trade-marker is-${trade.markerType}`}><polygon points={shape} fill={manual ? '#0f172a' : color} stroke={color} strokeWidth={manual ? '2' : '1'} strokeDasharray={manual ? '2 1' : undefined} /><text x={trade.x + 9} y={trade.y + 14} fill={color} fontSize="11">{label}{trade.markerType === 'exit' && trade.pnl ? ` ${trade.pnl}` : ''}</text><title>Filled broker trade · {label}</title></g>
-          })}
-          {supportResistanceLevels.map((level, index) => {
-            const y = chart.scaleY(level.price)
-            return <g key={`${level.label}-${level.price}-${index}`} className="chart-support-resistance"><line x1={padding} x2={plotRight} y1={y} y2={y} stroke={level.color} strokeWidth="1" strokeDasharray="3 6" opacity="0.72" /><text x={padding + 8} y={y - 5} fill={level.color} fontSize="10">{level.label}</text><title>{level.label}: {level.price}</title></g>
           })}
           {priceGuides.map((guide) => {
             const y = chart.scaleY(guide.value)

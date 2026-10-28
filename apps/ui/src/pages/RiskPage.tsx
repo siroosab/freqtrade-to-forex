@@ -239,9 +239,15 @@ export function RiskPage() {
     return config ? { ...current, [selectedPair]: { ...config, [key]: value } } : current
   })
   const trades = useMemo(
-    () => (positionsQuery.data?.open ?? []).filter((trade) => trade.symbol === selectedPair),
+    () => (positionsQuery.data?.open ?? []).filter((trade) => normalizePair(trade.symbol) === normalizePair(selectedPair)),
     [selectedPair, positionsQuery.data?.open],
   )
+  const activePairs = useMemo(() => {
+    const pairs = (positionsQuery.data?.open ?? [])
+      .map((trade) => normalizePair(trade.symbol))
+      .filter((item) => item && availablePairs.some((pairName) => normalizePair(pairName) === item))
+    return [...new Set(pairs)]
+  }, [availablePairs, positionsQuery.data?.open])
   const selectedTrade = trades.find((trade) => trade.id === selectedTradeId) ?? trades[0]
   const averageUnits = selectedTrade
     ? averageUnitsByTrade[selectedTrade.id] ?? selectedTrade.units
@@ -437,25 +443,6 @@ export function RiskPage() {
     { id: 'takeProfit', label: '🎯 TARGET', value: takeProfitPrice ? Number(takeProfitPrice) : entryReference > 0 ? entryReference * 1.01 : latestPrice, color: '#34d399' },
     { id: 'averageEntry', label: '⚖️ AVERAGE', value: averagePrice ? Number(averagePrice) : latestPrice, color: '#60a5fa' },
   ].filter((guide) => Number.isFinite(guide.value) && guide.value > 0) : []
-  const supportResistanceLevels = chartQuery.data ? (() => {
-    const candles = chartQuery.data.candles.slice(-40)
-    const highs = candles.map((candle, index) => ({ price: candle.high, index }))
-      .filter((item, _, all) => {
-        const neighborhood = all.filter((other) => Math.abs(other.index - item.index) <= 2)
-        return item.price >= Math.max(...neighborhood.map((other) => other.price))
-      })
-    const lows = candles.map((candle, index) => ({ price: candle.low, index }))
-      .filter((item, _, all) => {
-        const neighborhood = all.filter((other) => Math.abs(other.index - item.index) <= 2)
-        return item.price <= Math.min(...neighborhood.map((other) => other.price))
-      })
-    const resistances = highs.sort((a, b) => b.price - a.price).slice(0, 3)
-    const supports = lows.sort((a, b) => a.price - b.price).slice(0, 3)
-    return [
-      ...supports.map((item) => ({ price: item.price, label: '🟦 SUPPORT', color: '#60a5fa' })),
-      ...resistances.map((item) => ({ price: item.price, label: '🟧 RESISTANCE', color: '#fbbf24' })),
-    ]
-  })() : []
 
   const modeOptions = (value: ProtectionMode, onChange: (mode: ProtectionMode) => void) => (
     <select value={value} onChange={(event) => onChange(event.target.value as ProtectionMode)}>
@@ -527,13 +514,19 @@ export function RiskPage() {
 
       <section className="panel page-panel">
         <div className="panel-header compact"><div><p className="eyebrow">Risk map</p><h3>Price-based protection</h3></div><div className="chart-controls"><select aria-label="Risk pair" value={selectedPair} onChange={(event) => setPair(event.target.value)}>{availablePairs.length ? availablePairs.map((item) => <option key={item} value={item}>{item}</option>) : <option value="" disabled>No configured pairs</option>}</select><ChartDataControls timeframe={timeframe} countMultiplier={countMultiplier} onTimeframeChange={setTimeframeOverride} onCountMultiplierChange={setCountMultiplier} /></div></div>
+        <div className="risk-active-pairs" aria-label="Pairs with active trades">
+          <span className="risk-active-pairs-label">🟢 Active trades</span>
+          {positionsQuery.isLoading && <small>Loading live pairs…</small>}
+          {!positionsQuery.isLoading && activePairs.map((activePair) => <button type="button" key={activePair} className={normalizePair(selectedPair) === activePair ? 'active' : ''} onClick={() => setPair(availablePairs.find((item) => normalizePair(item) === activePair) ?? activePair)}>↗ {activePair}</button>)}
+          {!positionsQuery.isLoading && !activePairs.length && <small>📭 No open pair</small>}
+        </div>
         {!availablePairs.length && <p className="risk-helper">No trading pairs are configured. Add at least one pair in Setup to view risk controls.</p>}
         <p className="risk-helper">🎯 Choose a level, then drag its colored horizontal guide across the chart to set the exact price. Use Arrow Up/Down when the guide is keyboard-focused.</p>
         {saveFeedback && <p className="risk-helper" role="status">{saveFeedback}</p>}
         <div className="chart-controls risk-click-controls"><button type="button" className={`risk-guide-stop${selection === 'stopLoss' ? ' selected' : ''}`} onClick={() => setSelection('stopLoss')}>🛑 Set stop loss</button><button type="button" className={`risk-guide-target${selection === 'takeProfit' ? ' selected' : ''}`} onClick={() => setSelection('takeProfit')}>🎯 Set take profit</button><button type="button" className={`risk-guide-average${selection === 'averageEntry' ? ' selected' : ''}`} onClick={() => setSelection('averageEntry')}>⚖️ Set average entry</button></div>
         {chartQuery.isLoading && <p>Loading OANDA chart…</p>}
         {chartQuery.isError && <p role="alert">{chartQuery.error instanceof Error ? chartQuery.error.message : 'Risk chart data unavailable from OANDA.'}</p>}
-        {chartQuery.data && <ForexChart data={chartQuery.data} activePriceGuide={selection} priceGuides={priceGuides} supportResistanceLevels={supportResistanceLevels} onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)} />}
+        {chartQuery.data && <ForexChart data={chartQuery.data} activePriceGuide={selection} priceGuides={priceGuides} height={546} onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)} />}
       </section>
 
       <section className="content-grid risk-parent-grid">

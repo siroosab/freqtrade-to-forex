@@ -3531,9 +3531,25 @@
 .risk-click-controls .risk-guide-target.selected { border-color: rgba(52, 211, 153, 0.9); background: rgba(5, 150, 105, 0.22); }
 .risk-click-controls .risk-guide-average.selected { border-color: rgba(96, 165, 250, 0.9); background: rgba(37, 99, 235, 0.22); }
 
+.risk-active-pairs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.55);
+}
+
+.risk-active-pairs-label { color: #34d399; font-weight: 700; }
+.risk-active-pairs button { padding: 7px 10px; color: #cbd5e1; background: rgba(2, 6, 23, 0.72); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 999px; cursor: pointer; }
+.risk-active-pairs button.active { color: #f8fafc; border-color: rgba(52, 211, 153, 0.85); background: rgba(5, 150, 105, 0.2); box-shadow: 0 0 14px rgba(52, 211, 153, 0.12); }
+.risk-active-pairs small { color: #94a3b8; }
+
 .chart-price-guide { cursor: ns-resize; }
 .chart-price-guide.active line { filter: drop-shadow(0 0 4px currentColor); }
-.chart-support-resistance text { paint-order: stroke; stroke: rgba(15, 23, 42, 0.9); stroke-width: 4px; }
 
 .value-mode {
   display: grid;
