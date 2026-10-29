@@ -188,7 +188,7 @@ export function StrategyCenterPage() {
   )
 
   return (
-    <>
+    <div className="hyperopt-dashboard-page">
       <header className="topbar hyperopt-dashboard-topbar">
         <div>
           <p className="eyebrow">Hyperopt Intelligence</p>
@@ -357,6 +357,6 @@ export function StrategyCenterPage() {
           </section>
         </>
       )}
-    </>
+    </div>
   )
 }

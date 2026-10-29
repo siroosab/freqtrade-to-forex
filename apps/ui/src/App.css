@@ -2,6 +2,7 @@
   display: flex;
   min-height: 100vh;
   width: min(1480px, calc(100vw - 48px));
+  box-sizing: border-box;
   margin: 24px auto;
   background: rgba(7, 12, 20, 0.62);
   border: 1px solid rgba(148, 163, 184, 0.14);
@@ -308,6 +309,8 @@
 
 .main-panel {
   flex: 1;
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   padding: 24px 26px 26px;
@@ -8529,6 +8532,20 @@
 @media(max-width:560px){ .portfolio-risk-gauges{grid-template-columns:repeat(2,minmax(0,1fr))}.portfolio-risk-ring{width:96px;height:96px}.portfolio-risk-stop-banner,.dashboard-risk-stop-banner{flex-direction:column;} }
 
 /* Hyperopt strategy analytics dashboard */
+.hyperopt-dashboard-page {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+.hyperopt-dashboard-page > .panel,
+.hyperopt-dashboard-page > .summary-grid,
+.hyperopt-dashboard-page > .hyperopt-analytics-grid,
+.hyperopt-dashboard-page > .hyperopt-results-panel {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
 .hyperopt-dashboard-topbar { align-items: center; }
 .hyperopt-dashboard-topbar .pill.success { border-color: rgba(52,211,153,.28); background: rgba(16,185,129,.09); color: #a7f3d0; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-inline-end: 7px; background: #34d399; box-shadow: 0 0 10px rgba(52,211,153,.75); }
@@ -8574,6 +8591,16 @@
 .hyperopt-win-track { clear:both; height:7px; margin-top:5px; border-radius:999px; overflow:hidden; background:rgba(148,163,184,.1); }
 .hyperopt-win-track i { height:100%; display:block; border-radius:999px; background:linear-gradient(90deg,#0284c7,#38bdf8,#a78bfa); box-shadow:0 0 8px rgba(56,189,248,.25); }
 .hyperopt-results-panel { margin-bottom:18px; }
+.hyperopt-results-panel .strategy-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-gutter: stable;
+}
+.hyperopt-results-table {
+  min-width: 1050px;
+}
 .hyperopt-results-table th { white-space:nowrap; }
 .hyperopt-results-table td { vertical-align:middle; }
 .table-subvalue { display:block; margin-top:4px; color:#7dd3fc; }
