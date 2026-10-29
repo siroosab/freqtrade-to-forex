@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import {
   clearCandleCache,
-  deleteHyperoptReport,
   downloadCandleDateRange,
   getAutoHyperoptSchedule,
   getCandleCacheInventory,
@@ -10,14 +9,12 @@ import {
   getBacktestJob,
   getHyperoptLossFunctions,
   getHyperoptReport,
-  getHyperoptReports,
   getHyperoptStatus,
   getMarketQuote,
   getManualHyperoptWorkflow,
   getSetupStatus,
   getStrategyReview,
   runBacktest,
-  saveStrategyReview,
   startHyperopt,
   startManualHyperoptWorkflow,
   stopHyperopt,
@@ -281,12 +278,6 @@ export function HyperoptPage() {
     enabled: scopeEnabled,
     refetchInterval: () => statusQuery.data?.status === 'running' ? 3000 : false,
   })
-  const reportsQuery = useQuery({
-    queryKey: ['hyperopt-reports', pair, timeframe, strategyClass],
-    queryFn: () => getHyperoptReports(pair, strategyClass, timeframe),
-    enabled: scopeEnabled,
-    refetchInterval: () => statusQuery.data?.status === 'running' ? 3000 : false,
-  })
   const reviewQuery = useQuery({
     queryKey: ['strategy-review', pair, timeframe, strategyClass],
     queryFn: () => getStrategyReview(pair, timeframe, strategyClass),
@@ -372,24 +363,6 @@ export function HyperoptPage() {
       if (job.status === 'completed') void backtestQuery.refetch()
     },
   })
-  const reviewMutation = useMutation({
-    mutationFn: saveStrategyReview,
-    onSuccess: async () => {
-      await Promise.all([
-        reviewQuery.refetch(),
-        reportsQuery.refetch(),
-      ])
-    },
-  })
-  const deleteReportMutation = useMutation({
-    mutationFn: deleteHyperoptReport,
-    onSuccess: async () => {
-      await Promise.all([
-        reportsQuery.refetch(),
-        reportQuery.refetch(),
-      ])
-    },
-  })
   const downloadMutation = useMutation({
     mutationFn: downloadCandleDateRange,
     onSuccess: async () => {
@@ -422,24 +395,6 @@ export function HyperoptPage() {
     : null
   const approvedRevision = reviewQuery.data?.approvedRevision
   const approvedHyperopt = approvedRevision?.hyperopt
-  const approvedRevisionMatchesScope = Boolean(
-    approvedRevision
-    && approvedRevision.pair.replace('_', '/').toUpperCase() === pair.replace('_', '/').toUpperCase()
-    && approvedRevision.timeframe.toUpperCase() === timeframe.toUpperCase()
-    && approvedRevision.strategyClass === strategyClass,
-  )
-  const approvedDataRevision = approvedRevisionMatchesScope
-    && typeof approvedHyperopt?.dataRevision === 'string'
-    ? approvedHyperopt.dataRevision
-    : undefined
-  const historyReports = reportsQuery.data?.reports ?? []
-  const latestApprovedReport = historyReports.find(
-    (entry) => entry.report.dataRevision === approvedDataRevision,
-  )
-  const latestUnapprovedReport = historyReports.find(
-    (entry) => entry.report.status === 'completed'
-      && entry.report.dataRevision !== approvedDataRevision,
-  )
   const approvedTrailingStopLossMatches = Boolean(
     approvedRevision
     && approvedRevision.pair === pair
@@ -657,18 +612,6 @@ export function HyperoptPage() {
       return
     }
     stopMutation.mutate()
-  }
-
-  const saveReview = (dataRevision?: string) => {
-    reviewMutation.mutate({
-      status: 'approved',
-      pair,
-      timeframe,
-      strategyClass,
-      requireOptimization: true,
-      ...(dataRevision ? { dataRevision } : {}),
-      notes: 'Hyperopt result approved for the selected pair, timeframe, and strategy.',
-    })
   }
 
   const clearSelectedCache = () => {
@@ -1046,7 +989,6 @@ export function HyperoptPage() {
               <p className="hyperopt-panel-intro">Find stronger settings using historical market data and your selected objective.</p>
             </div>
             <div className="hyperopt-panel-header-actions">
-              <span className="hyperopt-step-badge step-6" aria-label="Step 6">6️⃣ <strong>Step 6</strong></span>
               <span className="pill neutral">✨ Manual Hyperopt</span>
             </div>
           </div>
@@ -1283,14 +1225,16 @@ export function HyperoptPage() {
           <div className="hyperopt-action-bar">
             <div className="hyperopt-action-heading">
               <div className="hyperopt-action-copy">
-                <strong>{running || autoObjectiveRun?.status === 'running' || ['queued', 'running'].includes(manualWorkflowQuery.data?.status ?? '') ? '🔄 Optimization in progress' : '🚀 Ready to optimize?'}</strong>
+                <div className="hyperopt-ready-row">
+                  <strong>{running || autoObjectiveRun?.status === 'running' || ['queued', 'running'].includes(manualWorkflowQuery.data?.status ?? '') ? '🔄 Optimization in progress' : '🚀 Ready to optimize?'}</strong>
+                  <span className="hyperopt-step-badge step-7" aria-label="Step 7">7️⃣ <strong>Step 7</strong></span>
+                </div>
                 <small>
                   {running
                     ? 'Stop the current run if you need to change course.'
                     : 'Choose the run size.'}
                 </small>
               </div>
-              <span className="hyperopt-step-badge step-7" aria-label="Step 7">7️⃣ <strong>Step 7</strong></span>
               <div className="hyperopt-run-settings">
                 <div className="field-block">
                   <span>🔁 Attempts</span>
@@ -1455,165 +1399,6 @@ export function HyperoptPage() {
           </div>
         </div>
 
-        <div className="panel research-panel hyperopt-results-panel">
-          <div className="panel-header compact">
-            <div>
-              <p className="eyebrow">📊 Results · 03</p>
-              <h3>Hyperopt results &amp; validation</h3>
-            </div>
-            <span className="pill neutral">{historyReports.length} / 10 results</span>
-          </div>
-          <div className="hyperopt-result-highlights">
-            <div className="hyperopt-result-highlight approved">
-              <span>✅ Last approved</span>
-              <strong>
-                {latestApprovedReport
-                  ? `${formatUtcDateTime(latestApprovedReport.completedAt)} · ${latestApprovedReport.report.dataRevision}`
-                  : approvedRevision && approvedRevisionMatchesScope
-                    ? `${formatUtcDateTime(approvedRevision.approvedAt)} · ${approvedRevision.strategyClass}`
-                    : 'No approved Hyperopt result'}
-              </strong>
-            </div>
-            <div className="hyperopt-result-highlight pending">
-              <span>🕒 Latest completed, not approved</span>
-              <strong>
-                {latestUnapprovedReport
-                  ? `${formatUtcDateTime(latestUnapprovedReport.completedAt)} · ${latestUnapprovedReport.report.strategyClass ?? latestUnapprovedReport.report.strategy}`
-                  : 'No result waiting for approval'}
-              </strong>
-            </div>
-          </div>
-          {reportsQuery.isPending && <p>Loading recent Hyperopt results…</p>}
-          {reportsQuery.error && <p role="alert">Hyperopt history unavailable: {reportsQuery.error.message}</p>}
-          {!reportsQuery.isPending && historyReports.length === 0 && (
-            <p>No Hyperopt results exist for this pair, timeframe, and strategy yet.</p>
-          )}
-          <div className="hyperopt-result-list">
-            {historyReports.map(({ completedAt, report: result }, index) => {
-              const isApproved = Boolean(
-                result.dataRevision && result.dataRevision === approvedDataRevision,
-              )
-              const isLatestUnapproved = result.dataRevision
-                === latestUnapprovedReport?.report.dataRevision
-              return (
-                <article
-                  className={`hyperopt-result-card${index === 0 ? ' newest' : ''}${isApproved ? ' approved' : ''}`}
-                  key={result.dataRevision || completedAt}
-                >
-                  <div className="hyperopt-result-card-heading">
-                    <div>
-                      <div className="hyperopt-result-badges">
-                        {index === 0 && <span className="hyperopt-result-badge newest">✨ Newest</span>}
-                        {isApproved && <span className="hyperopt-result-badge approved">✅ Approved</span>}
-                        {isLatestUnapproved && <span className="hyperopt-result-badge pending">🕒 Waiting approval</span>}
-                        {result.status !== 'completed' && (
-                          <span className="hyperopt-result-badge failed">⚠️ {result.status}</span>
-                        )}
-                      </div>
-                      <h4>{result.strategyClass ?? result.strategy} · {result.pair} · {result.timeframe}</h4>
-                      <p>🗓️ {formatUtcDateTime(completedAt)} · {result.candidatesTested} candidates · {result.steps} candles</p>
-                    </div>
-                    <div className="hyperopt-result-actions">
-                      {result.status === 'completed' && (
-                        <button
-                          className={isApproved ? 'secondary-action' : 'primary-action'}
-                          type="button"
-                          onClick={() => saveReview(result.dataRevision)}
-                          disabled={isApproved || !result.dataRevision || reviewMutation.isPending}
-                        >
-                          {reviewMutation.isPending
-                            ? '⏳ Saving…'
-                            : isApproved
-                              ? '✅ Active approved result'
-                              : '✅ Approve this result'}
-                        </button>
-                      )}
-                      <button
-                        className="secondary-action hyperopt-result-delete"
-                        type="button"
-                        onClick={() => {
-                          if (!window.confirm('Delete this Hyperopt result from history? This does not change the currently approved strategy.')) return
-                          deleteReportMutation.mutate({
-                            pair,
-                            strategyClass,
-                            timeframe,
-                            dataRevision: result.dataRevision,
-                          })
-                        }}
-                        disabled={!result.dataRevision || deleteReportMutation.isPending}
-                        aria-label={`Delete Hyperopt result ${result.strategyClass ?? result.strategy} ${result.pair} ${completedAt}`}
-                      >
-                        {deleteReportMutation.isPending ? '⏳ Deleting…' : '🗑️ Delete result'}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="hyperopt-result-metrics">
-                    <span>💵 Validation P/L <strong>{result.validation.netPl}</strong></span>
-                    <span>📈 Return <strong className={metricTone(result.validation.profitPercent, 'return')}>{formatPercent(result.validation.profitPercent, true)}</strong></span>
-                    <span>🎯 Win rate <strong className={metricTone(result.validation.winRate, 'win-rate', result.validation.trades)}>{formatPercent(result.validation.winRate)}</strong></span>
-                    <span>📉 Drawdown <strong>{result.validation.drawdown}</strong></span>
-                  </div>
-                  <div className="hyperopt-result-settings">
-                    <div className={`hyperopt-result-ema-summary${result.emaTrendCondition ? result.emaTrendCondition.enabled ? ' enabled' : ' disabled' : ' unavailable'}`}>
-                      <span>📈 EMA filter</span>
-                      <strong>
-                        {result.emaTrendCondition
-                          ? `${result.emaTrendCondition.enabled ? 'On' : 'Off'} · ${result.emaTrendCondition.timeframe.toUpperCase()} · EMA ${result.emaTrendCondition.timeperiod}`
-                          : 'Not recorded'}
-                      </strong>
-                    </div>
-                    <div className="hyperopt-result-objective-summary">
-                      <span>🏆 Objective</span>
-                      <strong>{formatHyperoptObjective(result.hyperoptLoss)}</strong>
-                    </div>
-                  </div>
-                  <details className="hyperopt-result-details">
-                    <summary>🔍 Expand metrics and optimized parameters</summary>
-                    <div className="bullet-list">
-                      <div><span>Best objective</span><strong>{result.objective}</strong></div>
-                      <div><span>Best parameters</span><strong>{Object.entries(result.bestParameters).map(([key, value]) => `${key}: ${value}`).join(' · ') || 'No tunable parameters'}</strong></div>
-                      {result.emaTrendCondition?.enabled && (
-                        <div>
-                          <span>Best EMA trend condition</span>
-                          <strong>
-                            {result.emaTrendCondition.timeframe.toUpperCase()} · period {result.emaTrendCondition.timeperiod}
-                            {` · Long: close > EMA(high, ${result.emaTrendCondition.timeperiod})`}
-                            {` · Short: close < EMA(low, ${result.emaTrendCondition.timeperiod})`}
-                          </strong>
-                        </div>
-                      )}
-                      {result.bestMinimalRoi && Object.keys(result.bestMinimalRoi).length > 0 && (
-                        <div><span>Minimal ROI</span><strong>{Object.entries(result.bestMinimalRoi).map(([key, value]) => `${key}m: ${value}`).join(' · ')}</strong></div>
-                      )}
-                      {result.stopLoss && (
-                        <div><span>Stop loss</span><strong>{result.stopLoss.value} {result.stopLoss.unit} · {result.stopLoss.optimized ? 'optimized' : 'static'}</strong></div>
-                      )}
-                      <div><span>Trailing stop</span><strong>{result.trailingStopLoss ? 'Enabled' : 'Disabled'}</strong></div>
-                      <div><span>ROI / strategy exit signals</span><strong>ROI {result.optimizeRoi === false ? 'disabled' : 'enabled'} · exit signals {result.useExitSignal === false ? 'disabled' : 'enabled'}</strong></div>
-                      <div><span>Best parameters by candidate</span><strong>{result.candidates.slice(0, 3).map((candidate) => `#${candidate.rank}: ${Object.entries(candidate.parameters).map(([key, value]) => `${key}=${value}`).join(', ')}`).join(' · ') || 'No candidate details'}</strong></div>
-                      {result.emaTrendCondition?.enabled && (
-                        <div>
-                          <span>EMA settings by top candidate</span>
-                          <strong>
-                            {result.candidates.slice(0, 3).map((candidate) => {
-                              const condition = candidate.emaTrendCondition
-                              return condition
-                                ? `#${candidate.rank}: ${condition.timeframe.toUpperCase()} EMA(high/low) ${condition.timeperiod}`
-                                : `#${candidate.rank}: EMA settings unavailable`
-                            }).join(' · ') || 'No candidate details'}
-                          </strong>
-                        </div>
-                      )}
-                    </div>
-                  </details>
-                </article>
-              )
-            })}
-          </div>
-          {reviewQuery.error && <p role="alert">Approval status unavailable: {reviewQuery.error.message}</p>}
-          {reviewMutation.error && <p role="alert">Could not approve Hyperopt result: {reviewMutation.error.message}</p>}
-          {deleteReportMutation.error && <p role="alert">Could not delete Hyperopt result: {deleteReportMutation.error.message}</p>}
-        </div>
       </section>
     </>
   )

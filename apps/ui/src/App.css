@@ -6889,11 +6889,6 @@
   background: linear-gradient(135deg, #4f46e5, #2563eb);
 }
 
-.hyperopt-step-badge.step-6 {
-  border-color: rgba(192, 132, 252, 0.48);
-  background: linear-gradient(135deg, #9333ea, #c026d3);
-}
-
 .hyperopt-step-badge.step-7 {
   border-color: rgba(250, 204, 21, 0.5);
   background: linear-gradient(135deg, #ca8a04, #16a34a);
@@ -7684,7 +7679,7 @@
 
 .hyperopt-action-heading {
   display: grid;
-  grid-template-columns: minmax(220px, 0.55fr) auto minmax(360px, 1.45fr);
+  grid-template-columns: minmax(220px, 0.55fr) minmax(360px, 1.45fr);
   align-items: start;
   gap: 18px;
   width: 100%;
@@ -7694,6 +7689,13 @@
   display: grid;
   gap: 4px;
   min-width: 0;
+}
+
+.hyperopt-ready-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .hyperopt-action-copy strong {
