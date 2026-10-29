@@ -6945,6 +6945,8 @@
 }
 
 .hyperopt-optimization-panel {
+  grid-column: 1 / -1;
+  width: 100%;
   min-width: 0;
   overflow: hidden;
   border-color: rgba(167, 139, 250, 0.28);
@@ -7521,6 +7523,8 @@
 
 .hyperopt-action-bar {
   display: grid;
+  width: 100%;
+  box-sizing: border-box;
   gap: 16px;
   margin: 8px 0 20px;
   padding: 16px;
@@ -7533,9 +7537,10 @@
 
 .hyperopt-action-heading {
   display: grid;
-  grid-template-columns: minmax(180px, 0.8fr) minmax(0, 1.8fr);
+  grid-template-columns: minmax(220px, 0.55fr) minmax(360px, 1.45fr);
   align-items: start;
   gap: 18px;
+  width: 100%;
 }
 
 .hyperopt-action-copy {
@@ -7709,10 +7714,12 @@
   display: flex;
   justify-content: flex-end;
   gap: 10px;
+  width: 100%;
 }
 
 .hyperopt-action-buttons > button {
-  min-width: 168px;
+  flex: 1 1 180px;
+  min-width: 180px;
   min-height: 52px;
   padding: 12px 18px;
   font-size: 0.9rem;
