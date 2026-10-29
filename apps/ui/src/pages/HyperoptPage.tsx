@@ -609,8 +609,9 @@ export function HyperoptPage() {
             quoteErrors.push(selectedPair)
             return
           }
-          if (typeof result.value.spread === 'number' && Number.isFinite(result.value.spread) && result.value.spread >= 0) {
-            pairSpreads[selectedPair] = result.value.spread
+          const spread = Number(result.value.spread)
+          if (Number.isFinite(spread) && spread >= 0) {
+            pairSpreads[selectedPair] = spread
           } else {
             quoteErrors.push(selectedPair)
           }
@@ -618,9 +619,10 @@ export function HyperoptPage() {
         if (Object.keys(pairSpreads).length === 0) {
           throw new Error(`No valid broker spread was available for: ${quoteErrors.join(', ')}`)
         }
+        const runnablePairs = selectedBatchPairs.filter((selectedPair) => pairSpreads[selectedPair] !== undefined)
         await startManualHyperoptWorkflow({
           mode: 'pairs',
-          pairs: selectedBatchPairs.map((selectedPair) => ({
+          pairs: runnablePairs.map((selectedPair) => ({
             pair: selectedPair,
             timeframe,
             strategyClass,
@@ -629,6 +631,9 @@ export function HyperoptPage() {
           quoteErrors,
           ...createOptimizationPayload(lossFunction),
         })
+        if (quoteErrors.length > 0) {
+          setBatchWorkflowError(`Broker spread unavailable; skipped: ${quoteErrors.join(', ')}`)
+        }
         await manualWorkflowQuery.refetch()
       })
       .catch((error) => {

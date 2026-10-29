@@ -8403,8 +8403,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             pair_spreads = payload.get("pairSpreads")
             if workflow_mode == "pairs" and isinstance(pair_spreads, dict):
                 pair_spread = pair_spreads.get(pair)
-                if isinstance(pair_spread, (int, float)) and pair_spread >= 0:
-                    job_payload["spread"] = pair_spread
+                if pair_spread is None:
+                    pair_spread = pair_spreads.get(pair.replace("/", "_"))
+                try:
+                    normalized_spread = float(pair_spread) if pair_spread is not None else None
+                except (TypeError, ValueError):
+                    normalized_spread = None
+                if normalized_spread is not None and normalized_spread >= 0:
+                    job_payload["spread"] = str(normalized_spread)
             MANUAL_HYPEROPT_WORKFLOW_STATE.update({
                 "phase": "running hyperopt",
                 "launchStatus": "submitting",
