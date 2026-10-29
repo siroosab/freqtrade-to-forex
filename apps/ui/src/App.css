@@ -8532,7 +8532,7 @@
 .hyperopt-dashboard-topbar { align-items: center; }
 .hyperopt-dashboard-topbar .pill.success { border-color: rgba(52,211,153,.28); background: rgba(16,185,129,.09); color: #a7f3d0; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-inline-end: 7px; background: #34d399; box-shadow: 0 0 10px rgba(52,211,153,.75); }
-.hyperopt-filter-panel { margin-bottom: 18px; background: linear-gradient(145deg, rgba(15,27,48,.96), rgba(10,17,31,.92)); }
+.hyperopt-filter-panel { margin-bottom: 18px; border-color: rgba(148,163,184,.16); background: linear-gradient(145deg, rgba(23,38,65,.96), rgba(17,29,49,.92)); }
 .hyperopt-filter-heading { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
 .hyperopt-filter-heading div { display:flex; align-items:center; gap:8px; color:#e2e8f0; }
 .hyperopt-filter-heading small { color:#94a3b8; }

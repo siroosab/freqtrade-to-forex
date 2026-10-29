@@ -40,28 +40,12 @@ function emaLabel(report: HyperoptReport): string {
   return ema?.enabled ? `${ema.timeframe} · EMA ${ema.timeperiod}` : 'EMA Off'
 }
 
-function reportLastCandleDate(report: HyperoptReport): string | null {
-  if (report.lastCandleDate) return report.lastCandleDate
-  if (report.runSettings?.endDate) return report.runSettings.endDate
-  return null
-}
-
-function calendarDaysAgo(dateValue: string | null): number | null {
-  if (!dateValue) return null
-  const candleDate = Date.parse(`${dateValue.slice(0, 10)}T00:00:00Z`)
-  const now = new Date()
-  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
-  if (!Number.isFinite(candleDate)) return null
-  return Math.floor((todayUtc - candleDate) / 86_400_000)
-}
-
 export function StrategyCenterPage() {
   const selectedPairs = useUiStore((state) => state.selectedInstruments)
   const [pairFilter, setPairFilter] = useState('All')
   const [timeframeFilter, setTimeframeFilter] = useState('All')
   const [strategyFilter, setStrategyFilter] = useState('All')
   const [objectiveFilter, setObjectiveFilter] = useState('All')
-  const [lastCandleDateFilter, setLastCandleDateFilter] = useState('All')
   const [tableSort, setTableSort] = useState<{ key: 'rank' | 'pair' | 'strategy' | 'objective' | 'ema' | 'pl' | 'winRate' | 'trades'; direction: 'asc' | 'desc' }>({ key: 'pl', direction: 'desc' })
 
   const strategyCatalogQuery = useQuery({ queryKey: ['strategy-catalog'], queryFn: getAvailableStrategies })
@@ -117,21 +101,13 @@ export function StrategyCenterPage() {
   const availablePairs = ['All', ...Array.from(new Set(reports.map((item) => item.pair))).sort()]
   const availableStrategies = ['All', ...Array.from(new Set(reports.map((item) => item.strategyClass ?? item.strategy))).sort()]
   const availableObjectives = ['All', ...(lossFunctionsQuery.data?.options ?? [])]
-  const lastCandleDayOptions = ['All', ...Array.from({ length: 30 }, (_, index) => String(index + 1))]
 
   const filtered = useMemo(() => reports.filter((item) =>
     (pairFilter === 'All' || item.pair === pairFilter)
     && (timeframeFilter === 'All' || item.timeframe === timeframeFilter)
     && (strategyFilter === 'All' || (item.strategyClass ?? item.strategy) === strategyFilter)
     && (objectiveFilter === 'All' || item.hyperoptLoss === objectiveFilter || item.objective === objectiveFilter)
-    && (
-      lastCandleDateFilter === 'All'
-      || (() => {
-        const daysAgo = calendarDaysAgo(reportLastCandleDate(item))
-        return daysAgo !== null && daysAgo >= 0 && daysAgo <= Number(lastCandleDateFilter)
-      })()
-    )
-  ), [reports, pairFilter, timeframeFilter, strategyFilter, objectiveFilter, lastCandleDateFilter])
+  ), [reports, pairFilter, timeframeFilter, strategyFilter, objectiveFilter])
 
   const ranked = [...filtered].sort((a, b) => numberValue(b.validation.netPl) - numberValue(a.validation.netPl))
   const best = ranked[0]
@@ -213,12 +189,7 @@ export function StrategyCenterPage() {
           <label>Timeframe<select value={timeframeFilter} onChange={(event) => setTimeframeFilter(event.target.value)}>{['All', ...TIMEFRAMES].map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Strategy<select value={strategyFilter} onChange={(event) => setStrategyFilter(event.target.value)}>{availableStrategies.map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>🏆 Objective<select value={objectiveFilter} onChange={(event) => setObjectiveFilter(event.target.value)}>{availableObjectives.map((value) => <option key={value} value={value}>{value === 'All' ? value : `🏆 ${objectiveLabel(value)}`}</option>)}</select></label>
-          <label>Last candle<select value={lastCandleDateFilter} onChange={(event) => setLastCandleDateFilter(event.target.value)}>
-            {lastCandleDayOptions.map((value) => <option key={value} value={value}>
-              {value === 'All' ? 'All' : `Last ${value} day${value === '1' ? '' : 's'}`}
-            </option>)}
-          </select></label>
-          <button className="quiet-button" onClick={() => { setPairFilter('All'); setTimeframeFilter('All'); setStrategyFilter('All'); setObjectiveFilter('All'); setLastCandleDateFilter('All') }}>Reset filters</button>
+          <button className="quiet-button" onClick={() => { setPairFilter('All'); setTimeframeFilter('All'); setStrategyFilter('All'); setObjectiveFilter('All') }}>Reset filters</button>
         </div>
       </section>
 

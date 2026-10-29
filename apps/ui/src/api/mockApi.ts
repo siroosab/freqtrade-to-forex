@@ -322,8 +322,6 @@ export type HyperoptReport = {
   runSettings?: {
     analyzePerEpoch?: boolean
     emaTrendTimeperiodMode?: 'fixed' | 'automatic'
-    startDate?: string
-    endDate?: string
   }
   positionSizing?: {
     mode: 'risk' | 'units' | 'account_amount'
@@ -336,10 +334,6 @@ export type HyperoptReport = {
   }
   historyMode: 'candles' | 'days' | 'date_range'
   historyValue: number
-  firstCandleAt?: string | null
-  lastCandleAt?: string | null
-  firstCandleDate?: string | null
-  lastCandleDate?: string | null
   steps: number
   trainCandles: number
   validationCandles: number
