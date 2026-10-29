@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   deleteHyperoptReport,
   getAvailableStrategies,
   getHyperoptLossFunctions,
   getHyperoptReport,
+  getHyperoptReports,
   getStrategyReview,
   saveStrategyReview,
   type HyperoptReport,
@@ -46,6 +47,9 @@ export function StrategyCenterPage() {
   const [timeframeFilter, setTimeframeFilter] = useState('All')
   const [strategyFilter, setStrategyFilter] = useState('All')
   const [objectiveFilter, setObjectiveFilter] = useState('All')
+  const [startDateFilter, setStartDateFilter] = useState('')
+  const [endDateFilter, setEndDateFilter] = useState('')
+  const [expandedRunIds, setExpandedRunIds] = useState<Set<string>>(new Set())
   const [tableSort, setTableSort] = useState<{ key: 'rank' | 'pair' | 'strategy' | 'objective' | 'ema' | 'pl' | 'winRate' | 'trades'; direction: 'asc' | 'desc' }>({ key: 'pl', direction: 'desc' })
 
   const strategyCatalogQuery = useQuery({ queryKey: ['strategy-catalog'], queryFn: getAvailableStrategies })
@@ -60,16 +64,20 @@ export function StrategyCenterPage() {
       const scopes = pairs.flatMap((pair) => TIMEFRAMES.flatMap((timeframe) =>
         strategies.map((strategyClass) => ({ pair, timeframe, strategyClass }))))
       const responses = await Promise.all(scopes.map(async (scope, scopeIndex) => {
-        const [reportResponse, reviewResponse] = await Promise.all([
+        const [reportResponse, historyResponse, reviewResponse] = await Promise.all([
           getHyperoptReport(scope.pair, scope.strategyClass, scope.timeframe).catch(() => ({
             pair: scope.pair,
             available: false as const,
           })),
+          getHyperoptReports(scope.pair, scope.strategyClass, scope.timeframe).catch(() => ({
+            pair: scope.pair,
+            reports: [],
+          })),
           getStrategyReview(scope.pair, scope.timeframe, scope.strategyClass).catch(() => null),
         ])
-        return { reportResponse, reviewResponse, scopeIndex }
+        return { reportResponse, historyResponse, reviewResponse, scopeIndex }
       }))
-      return responses.flatMap(({ reportResponse, reviewResponse, scopeIndex }) => {
+      return responses.flatMap(({ reportResponse, historyResponse, reviewResponse, scopeIndex }) => {
         if (!reportResponse.available || !reportResponse.report) return []
         const runtimeRevision = reviewResponse?.approvedRevision
         const active = Boolean(
@@ -79,7 +87,15 @@ export function StrategyCenterPage() {
           && runtimeRevision.timeframe.toUpperCase() === reportResponse.report.timeframe.toUpperCase()
           && runtimeRevision.strategyClass === (reportResponse.report.strategyClass ?? reportResponse.report.strategy)
         )
-        return [{ ...reportResponse.report, scopeIndex, active }]
+        const historyReports = historyResponse.reports.length
+          ? historyResponse.reports.map((entry) => ({
+              ...entry.report,
+              executedAt: entry.report.executedAt ?? entry.completedAt,
+              scopeIndex,
+              active: active && entry.report.dataRevision === reportResponse.report?.dataRevision,
+            }))
+          : [{ ...reportResponse.report, executedAt: reportResponse.completedAt ?? reportResponse.report.executedAt, scopeIndex, active }]
+        return historyReports
       })
     },
   })
@@ -107,7 +123,9 @@ export function StrategyCenterPage() {
     && (timeframeFilter === 'All' || item.timeframe === timeframeFilter)
     && (strategyFilter === 'All' || (item.strategyClass ?? item.strategy) === strategyFilter)
     && (objectiveFilter === 'All' || item.hyperoptLoss === objectiveFilter || item.objective === objectiveFilter)
-  ), [reports, pairFilter, timeframeFilter, strategyFilter, objectiveFilter])
+    && (!startDateFilter || (item.startDate ?? item.executedAt ?? '').slice(0, 10) >= startDateFilter)
+    && (!endDateFilter || (item.endDate ?? item.executedAt ?? '').slice(0, 10) <= endDateFilter)
+  ), [reports, pairFilter, timeframeFilter, strategyFilter, objectiveFilter, startDateFilter, endDateFilter])
 
   const ranked = [...filtered].sort((a, b) => numberValue(b.validation.netPl) - numberValue(a.validation.netPl))
   const best = ranked[0]
@@ -189,7 +207,9 @@ export function StrategyCenterPage() {
           <label>Timeframe<select value={timeframeFilter} onChange={(event) => setTimeframeFilter(event.target.value)}>{['All', ...TIMEFRAMES].map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Strategy<select value={strategyFilter} onChange={(event) => setStrategyFilter(event.target.value)}>{availableStrategies.map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>🏆 Objective<select value={objectiveFilter} onChange={(event) => setObjectiveFilter(event.target.value)}>{availableObjectives.map((value) => <option key={value} value={value}>{value === 'All' ? value : `🏆 ${objectiveLabel(value)}`}</option>)}</select></label>
-          <button className="quiet-button" onClick={() => { setPairFilter('All'); setTimeframeFilter('All'); setStrategyFilter('All'); setObjectiveFilter('All') }}>Reset filters</button>
+          <label>🟢 Start date<input type="date" value={startDateFilter} max={endDateFilter || undefined} onChange={(event) => setStartDateFilter(event.target.value)} /></label>
+          <label>🏁 End date<input type="date" value={endDateFilter} min={startDateFilter || undefined} onChange={(event) => setEndDateFilter(event.target.value)} /></label>
+          <button className="quiet-button" onClick={() => { setPairFilter('All'); setTimeframeFilter('All'); setStrategyFilter('All'); setObjectiveFilter('All'); setStartDateFilter(''); setEndDateFilter('') }}>Reset filters</button>
         </div>
       </section>
 
@@ -248,7 +268,10 @@ export function StrategyCenterPage() {
                     const netPl = numberValue(item.validation.netPl)
                     const winRate = numberValue(item.validation.winRate)
                     const originalRank = ranked.findIndex((candidate) => candidate === item) + 1
-                    return <tr key={`${item.pair}-${item.timeframe}-${item.strategyClass}-${item.scopeIndex}`}>
+                    const runId = item.hyperoptId ?? item.dataRevision
+                    const expanded = expandedRunIds.has(runId)
+                    return <Fragment key={`${runId}-${item.scopeIndex}`}>
+                    <tr>
                       <td><span className={`hyperopt-rank ${originalRank === 1 ? 'best' : ''}`}>{originalRank === 1 ? '🏆' : originalRank}</span></td>
                       <td><strong className="hyperopt-pair-cell" style={{ color: paletteColor(item.pair, PAIR_COLORS) }}>{item.active ? '🟢 ' : ''}{item.pair}</strong><small className="table-subvalue hyperopt-timeframe-value">{item.timeframe}</small></td>
                       <td><span className="hyperopt-strategy-cell" style={{ color: paletteColor(strategyName, STRATEGY_COLORS) }}>{item.active ? '🟢 ' : ''}{strategyName}</span></td>
@@ -295,9 +318,37 @@ export function StrategyCenterPage() {
                           >
                             <span aria-hidden="true">{deleteReportMutation.isPending ? '⏳' : '🗑️'}</span>
                           </button>
+                          <button
+                            type="button"
+                            className="hyperopt-row-action"
+                            onClick={() => setExpandedRunIds((current) => {
+                              const next = new Set(current)
+                              if (next.has(runId)) next.delete(runId)
+                              else next.add(runId)
+                              return next
+                            })}
+                            aria-label={`${expanded ? 'Collapse' : 'Expand'} details for Hyperopt ${runId}`}
+                            title={expanded ? 'Hide run details' : 'Show run details'}
+                          >
+                            <span aria-hidden="true">{expanded ? '🔼' : '🔽'}</span>
+                          </button>
                         </div>
                       </td>
                     </tr>
+                    {expanded && (
+                      <tr className="hyperopt-detail-row">
+                        <td colSpan={9}>
+                          <div className="hyperopt-detail-grid">
+                            <span><small>🆔 Run ID</small><strong>{runId}</strong></span>
+                            <span><small>🕒 Hyperopt executed</small><strong>{item.executedAt ? new Date(item.executedAt).toLocaleString() : 'Not recorded'}</strong></span>
+                            <span><small>🗓️ Research range</small><strong>{item.startDate && item.endDate ? `${item.startDate} → ${item.endDate} UTC` : item.historyMode === 'days' ? `Rolling ${item.historyValue} days` : item.historyMode === 'candles' ? `${item.historyValue} requested candles` : 'Not recorded'}</strong></span>
+                            <span><small>🕯️ Hyperopt candles</small><strong>{item.candleCount ?? item.steps ?? 'Not recorded'}</strong></span>
+                            <span><small>🛑 Stop loss</small><strong>{item.stopLoss ? `${item.stopLoss.mode}: ${item.stopLoss.value}${item.stopLoss.unit ? ` ${item.stopLoss.unit}` : ''}${item.stopLoss.optimized ? ' (optimized)' : ''}` : 'Not recorded'}</strong></span>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   })}
                 </tbody>
               </table>

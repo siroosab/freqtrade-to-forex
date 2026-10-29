@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
-import { controlRuntime, controlSystemdService, controlSetupUpdate, discoverSetupAccounts, getAvailableStrategies, getAutoExecutionStatus, getRuntimeStatus, getSetupFileUrl, getSetupHyperoptBackupUrl, getSetupInstruments, getSetupStatus, getSetupUpdateStatus, getSystemdServiceStatus, restoreSetupHyperoptBackup, saveSetup, saveSetupInstruments, setAutoExecution, setPortfolioCockpitVisibility, uploadSetupFile, type SetupAccount, type SetupPayload, type SetupStatus, type SetupUpdateStatus, type SystemdServiceAction } from '../api/mockApi'
+import { clearHyperoptDatabase, controlRuntime, controlSystemdService, controlSetupUpdate, discoverSetupAccounts, getAvailableStrategies, getAutoExecutionStatus, getRuntimeStatus, getSetupFileUrl, getSetupHyperoptBackupUrl, getSetupInstruments, getSetupStatus, getSetupUpdateStatus, getSystemdServiceStatus, restoreSetupHyperoptBackup, saveSetup, saveSetupInstruments, setAutoExecution, setPortfolioCockpitVisibility, uploadSetupFile, type SetupAccount, type SetupPayload, type SetupStatus, type SetupUpdateStatus, type SystemdServiceAction } from '../api/mockApi'
 import { useUiStore } from '../store/useUiStore'
 
 function normalizeSetupInstrument(instrument: string) {
@@ -93,6 +93,16 @@ export function SetupPage() {
       )
       void savedSetupQuery.refetch()
       void queryClient.invalidateQueries({ queryKey: ['hyperopt-reports'] })
+    },
+  })
+  const clearHyperoptMutation = useMutation({
+    mutationFn: clearHyperoptDatabase,
+    onSuccess: (result) => {
+      setHyperoptBackupMessage(
+        `✅ Hyperopt database cleared: ${result.historyEntriesDeleted} history entries and ${result.reportsDeleted} current reports removed.`,
+      )
+      void queryClient.invalidateQueries({ queryKey: ['hyperopt-reports'] })
+      void queryClient.invalidateQueries({ queryKey: ['hyperopt-dashboard'] })
     },
   })
   const uploadMutation = useMutation({
@@ -648,9 +658,22 @@ export function SetupPage() {
                 <div className="setup-file-actions">
                   <label className="secondary-action">{hyperoptBackupMutation.isPending ? 'Restoring…' : '⬆️ Restore backup'}<input type="file" accept="application/json,.json" disabled={hyperoptBackupMutation.isPending} onChange={handleHyperoptBackupRestore} /></label>
                   <a className="secondary-action" href={getSetupHyperoptBackupUrl()} download="hyperopt-backup.json">⬇️ Download backup</a>
+                  <button
+                    type="button"
+                    className="danger-action"
+                    disabled={clearHyperoptMutation.isPending}
+                    onClick={() => {
+                      if (!window.confirm('⚠️ Warning: permanently delete the entire Hyperopt database? This removes every saved result and cannot be undone.')) return
+                      const confirmation = window.prompt('Type DELETE_ALL_HYPEROPT_RESULTS to confirm:')
+                      if (confirmation === 'DELETE_ALL_HYPEROPT_RESULTS') clearHyperoptMutation.mutate()
+                    }}
+                  >
+                    {clearHyperoptMutation.isPending ? '🧹 Clearing…' : '🗑️ Clear Hyperopt database'}
+                  </button>
                 </div>
                 {hyperoptBackupMessage && <small className="setup-file-status" role="status">{hyperoptBackupMessage}</small>}
                 {hyperoptBackupMutation.isError && <small className="field-error" role="alert">⚠️ {hyperoptBackupMutation.error.message}</small>}
+                {clearHyperoptMutation.isError && <small className="field-error" role="alert">⚠️ {clearHyperoptMutation.error.message}</small>}
                 <small className="setup-config-note">🔒 Restore never overwrites existing results. Missing strategies are skipped, and all restored active approvals require fresh approval.</small>
               </section>
             </div>

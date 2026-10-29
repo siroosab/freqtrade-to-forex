@@ -8536,9 +8536,10 @@
 .hyperopt-filter-heading { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
 .hyperopt-filter-heading div { display:flex; align-items:center; gap:8px; color:#e2e8f0; }
 .hyperopt-filter-heading small { color:#94a3b8; }
-.hyperopt-filters { display:grid; grid-template-columns:repeat(4,minmax(120px,1fr)) auto; gap:12px; align-items:end; }
+.hyperopt-filters { display:grid; grid-template-columns:repeat(4,minmax(120px,1fr)) repeat(2,minmax(150px,1fr)) auto; gap:12px; align-items:end; }
 .hyperopt-filters label { display:flex; flex-direction:column; gap:7px; color:#94a3b8; font-size:.72rem; font-weight:700; }
-.hyperopt-filters select { min-height:40px; padding:8px 10px; border:1px solid rgba(148,163,184,.16); border-radius:10px; background:#111827; color:#f8fafc; }
+.hyperopt-filters select,
+.hyperopt-filters input { min-height:40px; padding:8px 10px; border:1px solid rgba(148,163,184,.16); border-radius:10px; background:#111827; color:#f8fafc; }
 .hyperopt-filters .quiet-button { height:40px; white-space:nowrap; }
 .hyperopt-kpi-grid { grid-template-columns:repeat(4,minmax(0,1fr)); }
 .hyperopt-kpi { position:relative; overflow:hidden; min-height:125px; }
@@ -8581,13 +8582,14 @@
 .objective-pill { display:inline-block; max-width:180px; padding:5px 8px; border:1px solid rgba(167,139,250,.16); border-radius:999px; background:rgba(139,92,246,.08); color:#ddd6fe; font-size:.68rem; }
 .hyperopt-empty { min-height:180px; display:grid; place-items:center; color:#64748b; text-align:center; }
 .table-empty { min-height:100px; }
+@media(max-width:1100px){ .hyperopt-detail-grid{grid-template-columns:repeat(2,minmax(140px,1fr));} }
 @media(max-width:1100px){ .hyperopt-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.hyperopt-filters .quiet-button{width:max-content}.hyperopt-analytics-grid{grid-template-columns:1fr}.hyperopt-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr));} }
 @media(max-width:640px){ .hyperopt-kpi-grid,.hyperopt-filters{grid-template-columns:1fr}.hyperopt-chart-panel{min-height:330px}.hyperopt-bar-chart{gap:4px;padding-inline:5px}.hyperopt-bar-column{min-width:34px}.hyperopt-win-main small{max-width:150px}.hyperopt-filter-heading{align-items:flex-start}.hyperopt-dashboard-topbar{align-items:flex-start;flex-direction:column;} }
 
 /* Hyperopt dashboard ranking details */
 .hyperopt-results-table th { padding-top:14px; padding-bottom:14px; }
 .hyperopt-results-table th:last-child,
-.hyperopt-results-table td:last-child { width:92px; min-width:92px; text-align:center; white-space:nowrap; }
+.hyperopt-results-table td:last-child { width:150px; min-width:150px; text-align:center; white-space:nowrap; }
 .hyperopt-row-actions { display:flex; align-items:center; justify-content:center; gap:6px; }
 .hyperopt-row-action { width:38px; height:38px; min-width:38px; display:inline-grid; place-items:center; padding:0; border-radius:10px; font-size:19px; line-height:1; cursor:pointer; transition:transform .15s ease, border-color .15s ease, background .15s ease; }
 .hyperopt-row-action:hover:not(:disabled) { transform:translateY(-1px) scale(1.04); }
@@ -8608,6 +8610,11 @@
 .hyperopt-results-table tbody tr:nth-child(even) { background:rgba(15,23,42,.52); }
 .hyperopt-results-table tbody tr { border-bottom:1px solid rgba(148,163,184,.08); }
 .hyperopt-results-table tbody tr:hover { background:rgba(56,189,248,.08); }
+.hyperopt-detail-row td { padding:0 14px 14px !important; }
+.hyperopt-detail-grid { display:grid; grid-template-columns:repeat(5,minmax(140px,1fr)); gap:10px; padding:12px; border:1px solid rgba(56,189,248,.18); border-radius:12px; background:rgba(15,23,42,.72); }
+.hyperopt-detail-grid span { display:flex; flex-direction:column; gap:5px; min-width:0; }
+.hyperopt-detail-grid small { color:#94a3b8; }
+.hyperopt-detail-grid strong { color:#e2e8f0; overflow-wrap:anywhere; font-size:.78rem; }
 .hyperopt-pair-cell { font-size:.86rem; font-weight:900; letter-spacing:.01em; }
 .hyperopt-strategy-cell { display:inline-flex; align-items:center; gap:5px; padding:5px 8px; border:1px solid currentColor; border-radius:9px; background:rgba(15,23,42,.46); font-weight:800; font-size:.78rem; }
 .ema-filter-badge { display:inline-block; padding:5px 8px; border-radius:999px; font-weight:800; font-size:.68rem; }

@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import uuid
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import replace
@@ -2136,7 +2137,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "INSERT OR REPLACE INTO strategy_hyperopt_history(scope, data_revision, completed_at, report_json) VALUES (?, ?, ?, ?)",
                 (
                     pair,
-                    str(report.get("dataRevision") or completed_at),
+                    str(report.get("hyperoptId") or report.get("dataRevision") or completed_at),
                     completed_at,
                     json.dumps(report, default=str),
                 ),
@@ -6266,7 +6267,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 strategy_class = str(review.get("strategyClass") or parts[2])
                 active_scopes.append(hyperopt_scope(pair, strategy_class, timeframe))
         payload = {
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "kind": "freqtrade-to-forex-hyperopt-backup",
             "exportedAt": datetime.now(UTC).isoformat(),
             "activeScopes": sorted(set(active_scopes)),
@@ -6299,6 +6300,47 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             headers={"Content-Disposition": 'attachment; filename="hyperopt-backup.json"'},
         )
 
+    @app.delete("/api/v1/setup/hyperopt-backup")
+    async def clear_hyperopt_database(
+        confirmation: str = "",
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict:
+        validate_write_access(user_role, csrf_token, session_token)
+        if confirmation != "DELETE_ALL_HYPEROPT_RESULTS":
+            raise HTTPException(
+                status_code=400,
+                detail="Explicit confirmation code is required",
+            )
+        with AUTO_HYPEROPT_DB_LOCK:
+            report_count = revision_db.execute(
+                "SELECT COUNT(*) FROM strategy_hyperopt_reports"
+            ).fetchone()[0]
+            history_count = revision_db.execute(
+                "SELECT COUNT(*) FROM strategy_hyperopt_history"
+            ).fetchone()[0]
+            revision_db.execute("DELETE FROM strategy_hyperopt_reports")
+            revision_db.execute("DELETE FROM strategy_hyperopt_history")
+            revision_db.commit()
+        HYPEROPT_REPORTS.clear()
+        PENDING_HYPEROPT_RESULTS.clear()
+        record_audit_event(
+            "hyperopt.database.cleared",
+            details={
+                "reportsDeleted": int(report_count),
+                "historyEntriesDeleted": int(history_count),
+            },
+            username=(resolve_session_user(session_token) or {}).get("username", "anonymous"),
+            role=user_role,
+            allowed=True,
+        )
+        return {
+            "cleared": True,
+            "reportsDeleted": int(report_count),
+            "historyEntriesDeleted": int(history_count),
+        }
+
     @app.post("/api/v1/setup/hyperopt-backup")
     async def restore_hyperopt_backup(
         payload: dict,
@@ -6318,7 +6360,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             raise HTTPException(status_code=400, detail="Hyperopt backup must contain a JSON object")
         if (
             backup.get("kind") != "freqtrade-to-forex-hyperopt-backup"
-            or backup.get("schemaVersion") != 1
+            or backup.get("schemaVersion") not in {1, 2}
         ):
             raise HTTPException(status_code=400, detail="Unsupported Hyperopt backup format")
 
@@ -6795,6 +6837,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "pair": pair,
                 "timeframe": timeframe.upper(),
                 "strategyClass": strategy_class,
+                "hyperoptId": str(job.get("runId") or uuid.uuid4()),
                 "steps": len(candles),
                 "historyMode": history_mode,
                 "historyValue": history_value,
@@ -6809,7 +6852,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "trailingStopLoss": trailing_stop_loss,
                 "objective": str(best["objective"]),
                 "updatedAt": completed_at,
-                "dataRevision": completed_at,
+                "dataRevision": str(job.get("runId") or completed_at),
                 "dataHash": data_hash,
                 "strategySchemaHash": schema_hash,
             }
@@ -6822,7 +6865,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "strategy": strategy_class,
                 "strategyClass": strategy_class,
                 "dataSource": "OANDA historical candles",
-                "dataRevision": completed_at,
+                "hyperoptId": str(job.get("runId") or uuid.uuid4()),
+                "executedAt": completed_at,
+                "dataRevision": str(job.get("runId") or completed_at),
                 "dataHash": data_hash,
                 "strategySchemaHash": schema_hash,
                 "candidatesTested": len(candidates),
@@ -6830,6 +6875,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "periodsTested": 2,
                 "coverage": 2,
                 "attemptsRequested": attempts,
+                "candleCount": len(candles),
+                "startDate": str(job.get("runSettings", {}).get("startDate", "")) if isinstance(job.get("runSettings"), dict) else "",
+                "endDate": str(job.get("runSettings", {}).get("endDate", "")) if isinstance(job.get("runSettings"), dict) else "",
                 "hyperoptLoss": hyperopt_loss,
                 "stopDistanceMode": str(job.get("stopDistanceMode", "static")),
                 "optimizeRoi": optimize_roi,
@@ -7275,6 +7323,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 history_value = max(
                     40, int(approved_hyperopt.get("steps", history_value or 500))
                 )
+            elif history_mode == "date_range":
+                try:
+                    rolling_start = date.fromisoformat(str(run_settings["startDate"]))
+                    rolling_end = date.fromisoformat(str(run_settings["endDate"]))
+                    rolling_days = max(1, (rolling_end - rolling_start).days + 1)
+                except (KeyError, ValueError):
+                    rolling_days = max(40, history_value)
+                history_mode = "days"
+                history_value = rolling_days
             payload: dict[str, object] = {
                 "pair": pair,
                 "timeframe": timeframe,
@@ -8132,6 +8189,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "timeframe": timeframe,
             "strategyClass": strategy_class,
             "scopeKey": scope_key,
+            "runId": str(uuid.uuid4()),
             "status": "running",
             "automatic": AUTO_HYPEROPT_CONTEXT.get(),
             "attemptsCompleted": 0,
@@ -8284,7 +8342,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         scope_key = hyperopt_scope(normalized_pair, strategy_class, timeframe)
         with AUTO_HYPEROPT_DB_LOCK:
             rows = revision_db.execute(
-                "SELECT completed_at, report_json FROM strategy_hyperopt_history WHERE scope = ? ORDER BY completed_at DESC, data_revision DESC LIMIT 10",
+                "SELECT completed_at, report_json FROM strategy_hyperopt_history WHERE scope = ? ORDER BY completed_at DESC, data_revision DESC",
                 (scope_key,),
             ).fetchall()
         return {

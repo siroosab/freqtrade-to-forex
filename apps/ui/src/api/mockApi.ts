@@ -292,6 +292,11 @@ export type HyperoptCandidateRow = {
 }
 
 export type HyperoptReport = {
+  hyperoptId?: string
+  executedAt?: string
+  candleCount?: number
+  startDate?: string
+  endDate?: string
   pair: string
   timeframe: string
   status: string
@@ -1481,6 +1486,27 @@ export async function restoreSetupHyperoptBackup(file: File): Promise<{
     activeScopesRequiringApproval: string[]
     reloadRequired: boolean
     autoExecutionStopped: boolean
+  }>
+}
+
+export async function clearHyperoptDatabase(): Promise<{
+  cleared: boolean
+  reportsDeleted: number
+  historyEntriesDeleted: number
+}> {
+  const confirmation = encodeURIComponent('DELETE_ALL_HYPEROPT_RESULTS')
+  const response = await fetch(
+    buildApiUrl(`/api/v1/setup/hyperopt-backup?confirmation=${confirmation}`),
+    { method: 'DELETE' },
+  )
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => ({}))) as { detail?: string }
+    throw new Error(detail.detail ?? 'Hyperopt database clear was rejected')
+  }
+  return response.json() as Promise<{
+    cleared: boolean
+    reportsDeleted: number
+    historyEntriesDeleted: number
   }>
 }
 
