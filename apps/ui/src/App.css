@@ -3348,6 +3348,30 @@
     linear-gradient(145deg, rgba(15, 23, 42, 0.96), rgba(2, 6, 23, 0.94));
 }
 
+.risk-map-header-actions,
+.risk-policy-header-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.risk-policy-header-actions {
+  flex-wrap: wrap;
+}
+
+.risk-policy-pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #94a3b8;
+  font-size: 0.78rem;
+}
+
+.risk-policy-pair select {
+  min-width: 112px;
+}
+
 .risk-panel-intro {
   margin: 6px 0 0;
   color: #94a3b8;

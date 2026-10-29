@@ -220,6 +220,7 @@ export function RiskPage() {
     }),
   })
   const [selection, setSelection] = useState<ProtectedValue>('stopLoss')
+  const [riskMapExpanded, setRiskMapExpanded] = useState(false)
   const [selectedTradeId, setSelectedTradeId] = useState('')
   const [averageUnitsByTrade, setAverageUnitsByTrade] = useState<Record<string, string>>({})
   const [trailingStopPips, setTrailingStopPips] = useState('')
@@ -513,8 +514,14 @@ export function RiskPage() {
       </section>}
 
       <section className="panel page-panel">
-        <div className="panel-header compact"><div><p className="eyebrow">Risk map</p><h3>Price-based protection</h3></div><div className="chart-controls"><select aria-label="Risk pair" value={selectedPair} onChange={(event) => setPair(event.target.value)}>{availablePairs.length ? availablePairs.map((item) => <option key={item} value={item}>{item}</option>) : <option value="" disabled>No configured pairs</option>}</select><ChartDataControls timeframe={timeframe} countMultiplier={countMultiplier} onTimeframeChange={setTimeframeOverride} onCountMultiplierChange={setCountMultiplier} /></div></div>
-        <div className="risk-active-pairs" aria-label="Pairs with active trades">
+        <div className="panel-header compact market-panel-heading">
+          <div><p className="eyebrow">Risk map</p><h3>Price-based protection</h3></div>
+          <div className="risk-map-header-actions">
+            <div className="chart-controls"><select aria-label="Risk pair" value={selectedPair} onChange={(event) => setPair(event.target.value)}>{availablePairs.length ? availablePairs.map((item) => <option key={item} value={item}>{item}</option>) : <option value="" disabled>No configured pairs</option>}</select><ChartDataControls timeframe={timeframe} countMultiplier={countMultiplier} onTimeframeChange={setTimeframeOverride} onCountMultiplierChange={setCountMultiplier} /></div>
+            <button type="button" className="secondary-action market-expand-button" aria-expanded={riskMapExpanded} onClick={() => setRiskMapExpanded((expanded) => !expanded)}>{riskMapExpanded ? 'Collapse chart' : 'Expand chart'}</button>
+          </div>
+        </div>
+        {riskMapExpanded && <><div className="risk-active-pairs" aria-label="Pairs with active trades">
           <span className="risk-active-pairs-label">🟢 Active trades</span>
           {positionsQuery.isLoading && <small>Loading live pairs…</small>}
           {!positionsQuery.isLoading && activePairs.map((activePair) => <button type="button" key={activePair} className={normalizePair(selectedPair) === activePair ? 'active' : ''} onClick={() => setPair(availablePairs.find((item) => normalizePair(item) === activePair) ?? activePair)}>↗ {activePair}</button>)}
@@ -527,6 +534,7 @@ export function RiskPage() {
         {chartQuery.isLoading && <p>Loading OANDA chart…</p>}
         {chartQuery.isError && <p role="alert">{chartQuery.error instanceof Error ? chartQuery.error.message : 'Risk chart data unavailable from OANDA.'}</p>}
         {chartQuery.data && <ForexChart data={chartQuery.data} activePriceGuide={selection} priceGuides={priceGuides} height={546} onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)} />}
+        </>}
       </section>
 
       <section className="content-grid risk-parent-grid">
@@ -591,7 +599,15 @@ export function RiskPage() {
             <div className="panel risk-controls-panel risk-child-panel risk-child-panel--policy">
           <div className="panel-header compact">
             <div><p className="eyebrow">🛡️ PRE-TRADE · PRIORITY POLICY</p><h3>Before order controls</h3><p className="risk-panel-intro">Saved here, these controls take priority over strategy risk settings on every automatic order sent to OANDA.</p></div>
-            <span className="pill neutral">🛡️ {form?.source ?? 'default-policy'}</span>
+            <div className="risk-policy-header-actions">
+              <label className="risk-policy-pair">
+                <span>Pair</span>
+                <select aria-label="Before order policy pair" value={selectedPair} onChange={(event) => setPair(event.target.value)}>
+                  {availablePairs.length ? availablePairs.map((item) => <option key={item} value={item}>{item}</option>) : <option value="" disabled>No configured pairs</option>}
+                </select>
+              </label>
+              <span className="pill neutral">🛡️ {form?.source ?? 'default-policy'}</span>
+            </div>
           </div>
           {form && <>
             <div className="settings-grid risk-settings-grid">
