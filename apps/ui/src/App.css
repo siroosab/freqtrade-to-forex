@@ -4528,6 +4528,13 @@
     flex-direction: column;
     gap: 14px;
   }
+  .hyperopt-research-parent {
+    padding: 8px;
+  }
+  .hyperopt-research-parent > .panel {
+    height: auto;
+    min-height: 0;
+  }
 
   .main-column,
   .side-column {
@@ -6820,6 +6827,84 @@
   flex-direction: column;
 }
 
+.hyperopt-research-parent {
+  align-items: stretch;
+  padding: 14px;
+  border: 1px solid rgba(129, 140, 248, 0.22);
+  border-radius: 20px;
+  background:
+    linear-gradient(135deg, rgba(30, 41, 59, 0.34), rgba(15, 23, 42, 0.18));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+.hyperopt-research-parent > .panel {
+  height: 100%;
+  min-height: 620px;
+}
+
+.hyperopt-step-badge {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 7px;
+  margin-left: auto;
+  padding: 7px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  color: #fff;
+  font-size: 0.82rem;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: 0 8px 22px rgba(2, 6, 23, 0.22);
+}
+
+.hyperopt-step-badge strong {
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.hyperopt-step-badge.step-1 {
+  border-color: rgba(56, 189, 248, 0.48);
+  background: linear-gradient(135deg, #0284c7, #7c3aed);
+}
+
+.hyperopt-step-badge.step-2 {
+  border-color: rgba(251, 191, 36, 0.48);
+  background: linear-gradient(135deg, #d97706, #ea580c);
+}
+
+.hyperopt-step-badge.step-3 {
+  border-color: rgba(244, 114, 182, 0.48);
+  background: linear-gradient(135deg, #db2777, #9333ea);
+}
+
+.hyperopt-step-badge.step-4 {
+  border-color: rgba(52, 211, 153, 0.48);
+  background: linear-gradient(135deg, #059669, #0f766e);
+}
+
+.hyperopt-step-badge.step-5 {
+  border-color: rgba(129, 140, 248, 0.5);
+  background: linear-gradient(135deg, #4f46e5, #2563eb);
+}
+
+.hyperopt-step-badge.step-6 {
+  border-color: rgba(192, 132, 252, 0.48);
+  background: linear-gradient(135deg, #9333ea, #c026d3);
+}
+
+.hyperopt-step-badge.step-7 {
+  border-color: rgba(250, 204, 21, 0.5);
+  background: linear-gradient(135deg, #ca8a04, #16a34a);
+}
+
+.hyperopt-panel-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .hyperopt-active-pair-strategy {
   display: block;
   margin-top: 5px;
@@ -7020,11 +7105,11 @@
 
 .hyperopt-backtest-panel {
   min-width: 0;
-  border-color: rgba(56, 189, 248, 0.34);
+  border-color: rgba(244, 114, 182, 0.52);
   background:
-    radial-gradient(circle at 100% 0, rgba(14, 165, 233, 0.16), transparent 34%),
-    linear-gradient(155deg, rgba(13, 35, 54, 0.96), rgba(10, 17, 30, 0.94));
-  box-shadow: inset 0 1px 0 rgba(125, 211, 252, 0.08), 0 16px 36px rgba(2, 6, 23, 0.18);
+    radial-gradient(circle at 100% 0, rgba(244, 114, 182, 0.2), transparent 34%),
+    linear-gradient(155deg, rgba(68, 28, 54, 0.96), rgba(36, 18, 43, 0.94));
+  box-shadow: inset 0 1px 0 rgba(251, 207, 232, 0.08), 0 16px 36px rgba(2, 6, 23, 0.18);
 }
 
 .hyperopt-backtest-header {
@@ -7032,12 +7117,12 @@
 }
 
 .hyperopt-backtest-header h3 {
-  color: #e0f2fe;
+  color: #fce7f3;
 }
 
 .hyperopt-backtest-header > button {
-  border-color: rgba(56, 189, 248, 0.38);
-  background: linear-gradient(135deg, #0284c7, #0369a1);
+  border-color: rgba(251, 146, 60, 0.48);
+  background: linear-gradient(135deg, #db2777, #ea580c);
 }
 
 .hyperopt-results-panel {
@@ -7599,7 +7684,7 @@
 
 .hyperopt-action-heading {
   display: grid;
-  grid-template-columns: minmax(220px, 0.55fr) minmax(360px, 1.45fr);
+  grid-template-columns: minmax(220px, 0.55fr) auto minmax(360px, 1.45fr);
   align-items: start;
   gap: 18px;
   width: 100%;

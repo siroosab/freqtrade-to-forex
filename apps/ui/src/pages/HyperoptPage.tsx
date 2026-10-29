@@ -708,10 +708,11 @@ export function HyperoptPage() {
         </p>
       )}
 
-      <section className="content-grid">
+      <section className="content-grid hyperopt-research-parent" aria-label="Research setup">
         <div className="panel hyperopt-scope-panel">
           <div className="panel-header compact">
             <div><p className="eyebrow">🧭 Scope</p><h3>Choose research inputs</h3></div>
+            <span className="hyperopt-step-badge step-1" aria-label="Step 1">1️⃣ <strong>Step 1</strong></span>
           </div>
           <div className="settings-grid hyperopt-scope-fields">
             <label className="field-block">
@@ -865,6 +866,7 @@ export function HyperoptPage() {
                 <strong>Trading costs & position sizing</strong>
                 <small>🔧 Shared execution settings</small>
               </div>
+              <span className="hyperopt-step-badge step-2" aria-label="Step 2">2️⃣ <strong>Step 2</strong></span>
             </div>
             <div className="settings-grid cost-position-settings-grid">
             <label className="field-block">
@@ -1043,7 +1045,10 @@ export function HyperoptPage() {
               <h3>🧠 Optimize strategy parameters</h3>
               <p className="hyperopt-panel-intro">Find stronger settings using historical market data and your selected objective.</p>
             </div>
-            <span className="pill neutral">✨ Manual Hyperopt</span>
+            <div className="hyperopt-panel-header-actions">
+              <span className="hyperopt-step-badge step-6" aria-label="Step 6">6️⃣ <strong>Step 6</strong></span>
+              <span className="pill neutral">✨ Manual Hyperopt</span>
+            </div>
           </div>
           <section className="cost-position-parent-panel" aria-label="Hyperopt execution settings">
             <div className="cost-position-panel-heading">
@@ -1052,6 +1057,7 @@ export function HyperoptPage() {
                 <strong>Trading costs & position sizing</strong>
                 <small>🔧 Identical settings for every selected pair</small>
               </div>
+              <span className="hyperopt-step-badge step-2" aria-label="Step 2">2️⃣ <strong>Step 2</strong></span>
             </div>
             <div className="settings-grid cost-position-settings-grid">
             <label className="field-block">
@@ -1106,6 +1112,7 @@ export function HyperoptPage() {
                   <strong>Stop distance</strong>
                   <small>Choose how the protective stop is set for this optimization.</small>
                 </div>
+                <span className="hyperopt-step-badge step-3" aria-label="Step 3">3️⃣ <strong>Step 3</strong></span>
               </div>
               <div className="hyperopt-stop-distance-fields">
                 <label className="field-block">
@@ -1165,6 +1172,7 @@ export function HyperoptPage() {
                   <h4 id="hyperopt-exit-options-title">Exit behavior &amp; objective</h4>
                   <p>Choose the ROI and scoring settings. Strategy exit signals follow the strategy definition.</p>
                 </div>
+                <span className="hyperopt-step-badge step-4" aria-label="Step 4">4️⃣ <strong>Step 4</strong></span>
               </div>
               <div className="hyperopt-exit-options-fields">
                 <label className="field-block hyperopt-exit-option hyperopt-exit-option--trailing">
@@ -1208,6 +1216,7 @@ export function HyperoptPage() {
                   <h4 id="hyperopt-ema-condition-title">📈 EMA higher-timeframe trend condition</h4>
                   <p>Filter strategy entries using the completed higher-timeframe candle data.</p>
                 </div>
+                <span className="hyperopt-step-badge step-5" aria-label="Step 5">5️⃣ <strong>Step 5</strong></span>
                 <label className="hyperopt-ema-condition-toggle">
                   <span>Enable filter</span>
                   <input
@@ -1281,6 +1290,7 @@ export function HyperoptPage() {
                     : 'Choose the run size.'}
                 </small>
               </div>
+              <span className="hyperopt-step-badge step-7" aria-label="Step 7">7️⃣ <strong>Step 7</strong></span>
               <div className="hyperopt-run-settings">
                 <div className="field-block">
                   <span>🔁 Attempts</span>
