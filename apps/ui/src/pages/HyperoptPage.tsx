@@ -998,6 +998,7 @@ export function HyperoptPage() {
                 <strong>Trading costs & position sizing</strong>
                 <small>🔧 Identical settings for every selected pair</small>
               </div>
+              <span className="hyperopt-step-badge step-2" aria-label="Step 2">2️⃣ <strong>Step 2</strong></span>
             </div>
             <div className="settings-grid cost-position-settings-grid">
             <label className="field-block">
