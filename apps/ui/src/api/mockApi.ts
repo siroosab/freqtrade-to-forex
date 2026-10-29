@@ -378,6 +378,31 @@ export type HyperoptStatus = {
   hasLastReport?: boolean
 }
 
+export type ManualHyperoptWorkflow = {
+  status: 'idle' | 'queued' | 'running' | 'completed' | 'failed' | 'stopped' | 'interrupted'
+  mode?: 'objective' | 'pairs' | null
+  pairs?: Array<{ pair: string; timeframe: string; strategyClass: string }>
+  results: Array<{
+    pair: string
+    objective?: string
+    status: string
+    error?: string | null
+    netPl?: string | null
+    completedAt?: string
+  }>
+  position?: number
+  total?: number
+  currentPair?: string
+  currentObjective?: string
+  phase?: string
+  launchStatus?: string
+  launchError?: string | null
+  cancelRequested?: boolean
+  startedAt?: string
+  completedAt?: string
+  message?: string
+}
+
 export type AutoHyperoptPair = {
   pair: string
   timeframe: string
@@ -668,6 +693,32 @@ export async function getHyperoptLossFunctions(): Promise<{ default: string; opt
   const response = await fetch(buildApiUrl('/api/v1/hyperopt/loss-functions'))
   if (!response.ok) return throwApiError(response, 'Hyperopt loss functions unavailable')
   return response.json() as Promise<{ default: string; options: string[] }>
+}
+
+export async function getManualHyperoptWorkflow(): Promise<ManualHyperoptWorkflow> {
+  const response = await fetch(buildApiUrl('/api/v1/hyperopt/manual-workflow'))
+  if (!response.ok) return throwApiError(response, 'Hyperopt workflow status unavailable')
+  return response.json() as Promise<ManualHyperoptWorkflow>
+}
+
+export async function startManualHyperoptWorkflow(
+  payload: Record<string, unknown>,
+): Promise<ManualHyperoptWorkflow> {
+  const response = await fetch(buildApiUrl('/api/v1/hyperopt/manual-workflow/start'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) return throwApiError(response, 'Hyperopt workflow start rejected')
+  return response.json() as Promise<ManualHyperoptWorkflow>
+}
+
+export async function stopManualHyperoptWorkflow(): Promise<ManualHyperoptWorkflow> {
+  const response = await fetch(buildApiUrl('/api/v1/hyperopt/manual-workflow/stop'), {
+    method: 'POST',
+  })
+  if (!response.ok) return throwApiError(response, 'Hyperopt workflow stop rejected')
+  return response.json() as Promise<ManualHyperoptWorkflow>
 }
 
 export async function getAutoHyperoptSchedule(): Promise<AutoHyperoptSchedule> {

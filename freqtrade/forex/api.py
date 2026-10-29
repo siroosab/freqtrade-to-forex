@@ -1281,6 +1281,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         "auto_hyperopt_context", default=False
     )
     AUTO_HYPEROPT_DB_LOCK = threading.Lock()
+    MANUAL_HYPEROPT_WORKFLOW_STATE: dict[str, object] = {
+        "status": "idle",
+        "mode": None,
+        "pairs": [],
+        "results": [],
+        "position": 0,
+        "total": 0,
+    }
+    MANUAL_HYPEROPT_CONTEXT: ContextVar[bool] = ContextVar(
+        "manual_hyperopt_workflow_context", default=False
+    )
     app.state.auto_hyperopt_state = AUTO_HYPEROPT_STATE
 
     def strategy_config_for_pair(pair: str) -> dict[str, object]:
@@ -2047,6 +2058,18 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         else:
             if isinstance(restored_auto_state, dict):
                 AUTO_HYPEROPT_STATE.update(restored_auto_state)
+                restored_workflow = restored_auto_state.get("manualWorkflow")
+                if isinstance(restored_workflow, dict):
+                    MANUAL_HYPEROPT_WORKFLOW_STATE.update(restored_workflow)
+                    if MANUAL_HYPEROPT_WORKFLOW_STATE.get("status") in {"queued", "running"}:
+                        MANUAL_HYPEROPT_WORKFLOW_STATE.update({
+                            "status": "interrupted",
+                            "completedAt": datetime.now(UTC).isoformat(),
+                            "message": "The server restarted while the Hyperopt workflow was running.",
+                        })
+                    AUTO_HYPEROPT_STATE["manualWorkflow"] = dict(
+                        MANUAL_HYPEROPT_WORKFLOW_STATE
+                    )
                 restored_approval_mode = AUTO_HYPEROPT_STATE.get("approvalMode")
                 if not isinstance(restored_approval_mode, str) or restored_approval_mode not in {
                     "automatic",
@@ -2121,6 +2144,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
     def persist_auto_hyperopt_state() -> None:
         with AUTO_HYPEROPT_DB_LOCK:
+            AUTO_HYPEROPT_STATE["manualWorkflow"] = dict(
+                MANUAL_HYPEROPT_WORKFLOW_STATE
+            )
             revision_db.execute(
                 "INSERT OR REPLACE INTO auto_hyperopt_state(id, state_json) VALUES (1, ?)",
                 (json.dumps(AUTO_HYPEROPT_STATE, default=str),),
@@ -7194,12 +7220,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
     def automatic_hyperopt_is_running() -> bool:
         queue = AUTO_HYPEROPT_STATE.get("queue")
+        workflow = MANUAL_HYPEROPT_WORKFLOW_STATE
         return (
-            isinstance(queue, dict)
-            and queue.get("status") in {"queued", "running"}
-        ) or any(
-            job.get("automatic") is True and job.get("status") == "running"
-            for job in HYPEROPT_JOBS.values()
+            (
+                isinstance(queue, dict)
+                and queue.get("status") in {"queued", "running"}
+            )
+            or workflow.get("status") in {"queued", "running"}
+            or any(
+                job.get("automatic") is True and job.get("status") == "running"
+                for job in HYPEROPT_JOBS.values()
+            )
         )
 
     async def execute_auto_hyperopt_queue() -> None:
@@ -7857,7 +7888,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         session_token: str | None = Header(default=None, alias="X-Session-Token"),
     ) -> dict:
         validate_write_access(user_role, csrf_token, session_token)
-        if automatic_hyperopt_is_running() and not AUTO_HYPEROPT_CONTEXT.get():
+        if (
+            automatic_hyperopt_is_running()
+            and not AUTO_HYPEROPT_CONTEXT.get()
+            and not MANUAL_HYPEROPT_CONTEXT.get()
+        ):
             raise HTTPException(
                 status_code=409,
                 detail="Automatic Hyperopt is running; manual Hyperopt is temporarily disabled",
@@ -8251,6 +8286,331 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "attemptsTotal": attempts,
             "workers": workers,
         }
+
+    async def run_manual_hyperopt_workflow() -> None:
+        workflow_mode = str(MANUAL_HYPEROPT_WORKFLOW_STATE.get("mode") or "")
+        payload = MANUAL_HYPEROPT_WORKFLOW_STATE.get("payload")
+        payload = dict(payload) if isinstance(payload, dict) else {}
+        pairs = [
+            dict(item) for item in MANUAL_HYPEROPT_WORKFLOW_STATE.get("pairs", [])
+            if isinstance(item, dict)
+        ]
+        objectives = [
+            str(item) for item in MANUAL_HYPEROPT_WORKFLOW_STATE.get("objectives", [])
+            if str(item)
+        ]
+        any_failed = False
+
+        if workflow_mode == "objective":
+            pairs = [{
+                "pair": payload.get("pair"),
+                "timeframe": payload.get("timeframe"),
+                "strategyClass": payload.get("strategyClass"),
+            }]
+            work_items = [
+                (0, pairs[0], objective, index + 1)
+                for index, objective in enumerate(objectives)
+            ]
+        else:
+            work_items = [
+                (index, pair, payload.get("hyperoptLoss", DEFAULT_HYPEROPT_LOSS), index + 1)
+                for index, pair in enumerate(pairs)
+            ]
+
+        MANUAL_HYPEROPT_WORKFLOW_STATE.update({
+            "status": "running",
+            "startedAt": MANUAL_HYPEROPT_WORKFLOW_STATE.get("startedAt")
+                or datetime.now(UTC).isoformat(),
+            "position": 0,
+            "total": len(work_items),
+        })
+        persist_auto_hyperopt_state()
+
+        for index, selected, objective, position in work_items:
+            if MANUAL_HYPEROPT_WORKFLOW_STATE.get("cancelRequested") is True:
+                break
+            pair = normalize_pair(str(selected.get("pair", "EUR/USD")))
+            timeframe = str(selected.get("timeframe", "M15")).upper()
+            strategy_class = str(
+                selected.get("strategyClass")
+                or strategy_config_for_pair(pair).get("strategyClass")
+                or "ForexMasterStrategy"
+            )
+            scope = hyperopt_scope(pair, strategy_class, timeframe)
+            MANUAL_HYPEROPT_WORKFLOW_STATE.update({
+                "position": position,
+                "currentPair": pair,
+                "currentObjective": objective,
+                "phase": "downloading historical data",
+                "launchStatus": "preparing",
+            })
+            persist_auto_hyperopt_state()
+
+            service_token = create_session_token()
+            csrf_token = create_session_token()
+            ACTIVE_SESSIONS[service_token] = {
+                "username": "manual-hyperopt-workflow",
+                "role": "operator",
+                "csrfToken": csrf_token,
+                "expiresAt": str(datetime.now(UTC).timestamp() + 3600),
+            }
+            try:
+                await download_hyperopt_data(
+                    {
+                        "pair": pair,
+                        "timeframe": timeframe,
+                        "startDate": payload["startDate"],
+                        "endDate": payload["endDate"],
+                    },
+                    user_role="operator",
+                    csrf_token=csrf_token,
+                    session_token=service_token,
+                )
+            except Exception as exc:
+                launch_error = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+                result = {
+                    "pair": pair,
+                    "objective": objective,
+                    "status": "failed",
+                    "error": launch_error,
+                    "completedAt": datetime.now(UTC).isoformat(),
+                }
+                results = list(MANUAL_HYPEROPT_WORKFLOW_STATE.get("results", []))
+                results.append(result)
+                MANUAL_HYPEROPT_WORKFLOW_STATE.update({
+                    "results": results,
+                    "launchStatus": "failed",
+                    "launchError": launch_error,
+                })
+                any_failed = True
+                persist_auto_hyperopt_state()
+                ACTIVE_SESSIONS.pop(service_token, None)
+                continue
+            finally:
+                ACTIVE_SESSIONS.pop(service_token, None)
+
+            job_payload = dict(payload)
+            job_payload.update({
+                "pair": pair,
+                "timeframe": timeframe,
+                "strategyClass": strategy_class,
+                "hyperoptLoss": objective,
+                "historyMode": "date_range",
+                "historyValue": 0,
+                "steps": 0,
+                "resetPrevious": position == 1,
+            })
+            MANUAL_HYPEROPT_WORKFLOW_STATE.update({
+                "phase": "running hyperopt",
+                "launchStatus": "submitting",
+            })
+            persist_auto_hyperopt_state()
+
+            service_token = create_session_token()
+            csrf_token = create_session_token()
+            ACTIVE_SESSIONS[service_token] = {
+                "username": "manual-hyperopt-workflow",
+                "role": "operator",
+                "csrfToken": csrf_token,
+                "expiresAt": str(datetime.now(UTC).timestamp() + 3600),
+            }
+            manual_context_token = MANUAL_HYPEROPT_CONTEXT.set(True)
+            try:
+                start_response = await start_hyperopt(
+                    job_payload,
+                    user_role="operator",
+                    csrf_token=csrf_token,
+                    session_token=service_token,
+                )
+                if start_response.get("status") != "running":
+                    raise RuntimeError("Hyperopt did not start")
+            except Exception as exc:
+                launch_error = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+                result = {
+                    "pair": pair,
+                    "objective": objective,
+                    "status": "failed",
+                    "error": launch_error,
+                    "completedAt": datetime.now(UTC).isoformat(),
+                }
+                results = list(MANUAL_HYPEROPT_WORKFLOW_STATE.get("results", []))
+                results.append(result)
+                MANUAL_HYPEROPT_WORKFLOW_STATE.update({
+                    "results": results,
+                    "launchStatus": "failed",
+                    "launchError": launch_error,
+                })
+                any_failed = True
+                persist_auto_hyperopt_state()
+                ACTIVE_SESSIONS.pop(service_token, None)
+                continue
+            finally:
+                MANUAL_HYPEROPT_CONTEXT.reset(manual_context_token)
+                ACTIVE_SESSIONS.pop(service_token, None)
+
+            while True:
+                job = HYPEROPT_JOBS.get(scope, {})
+                if job.get("status") != "running":
+                    break
+                await asyncio.sleep(1)
+            job = HYPEROPT_JOBS.get(scope, {})
+            status = str(job.get("status", "failed"))
+            report = job.get("report")
+            validation = report.get("validation") if isinstance(report, dict) else {}
+            validation = validation if isinstance(validation, dict) else {}
+            result = {
+                "pair": pair,
+                "objective": objective,
+                "status": status,
+                "error": job.get("error") if status != "completed" else None,
+                "netPl": validation.get("netPl"),
+                "completedAt": job.get("completedAt") or datetime.now(UTC).isoformat(),
+            }
+            results = list(MANUAL_HYPEROPT_WORKFLOW_STATE.get("results", []))
+            results.append(result)
+            MANUAL_HYPEROPT_WORKFLOW_STATE.update({
+                "results": results,
+                "launchStatus": "started" if status == "completed" else "failed",
+                "launchError": result["error"],
+            })
+            if status != "completed":
+                any_failed = True
+            persist_auto_hyperopt_state()
+
+        cancelled = MANUAL_HYPEROPT_WORKFLOW_STATE.get("cancelRequested") is True
+        final_status = "stopped" if cancelled else ("failed" if any_failed else "completed")
+        MANUAL_HYPEROPT_WORKFLOW_STATE.update({
+            "status": final_status,
+            "completedAt": datetime.now(UTC).isoformat(),
+            "phase": "complete" if not cancelled else "stopped",
+            "message": (
+                "Workflow stopped by request."
+                if cancelled
+                else (
+                    "One or more items failed; the remaining items were attempted."
+                    if any_failed
+                    else "All workflow items completed successfully."
+                )
+            ),
+        })
+        persist_auto_hyperopt_state()
+
+    @app.get("/api/v1/hyperopt/manual-workflow")
+    async def get_manual_hyperopt_workflow() -> dict:
+        return dict(MANUAL_HYPEROPT_WORKFLOW_STATE)
+
+    @app.post("/api/v1/hyperopt/manual-workflow/start")
+    async def start_manual_hyperopt_workflow(
+        payload: dict,
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict:
+        validate_write_access(user_role, csrf_token, session_token)
+        mode = str(payload.get("mode") or "")
+        if mode not in {"objective", "pairs"}:
+            raise HTTPException(status_code=400, detail="mode must be objective or pairs")
+        if (
+            MANUAL_HYPEROPT_WORKFLOW_STATE.get("status") in {"queued", "running"}
+            or automatic_hyperopt_is_running()
+            or research_job_is_active()
+        ):
+            raise HTTPException(status_code=409, detail="Another Hyperopt workflow is already running")
+        try:
+            date.fromisoformat(str(payload.get("startDate", "")))
+            date.fromisoformat(str(payload.get("endDate", "")))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="A valid historical date range is required") from exc
+        if payload["startDate"] > payload["endDate"]:
+            raise HTTPException(status_code=400, detail="startDate must not be after endDate")
+
+        pairs_payload: list[dict[str, str]] = []
+        if mode == "pairs":
+            raw_pairs = payload.get("pairs")
+            if not isinstance(raw_pairs, list) or not raw_pairs:
+                raise HTTPException(status_code=400, detail="At least one pair is required")
+            seen: set[str] = set()
+            for item in raw_pairs:
+                if not isinstance(item, dict):
+                    continue
+                pair = normalize_pair(str(item.get("pair", "")))
+                timeframe = str(item.get("timeframe") or payload.get("timeframe") or "M15").upper()
+                strategy_class = str(
+                    item.get("strategyClass")
+                    or payload.get("strategyClass")
+                    or strategy_config_for_pair(pair).get("strategyClass")
+                    or "ForexMasterStrategy"
+                )
+                scope = hyperopt_scope(pair, strategy_class, timeframe)
+                if scope not in seen:
+                    seen.add(scope)
+                    pairs_payload.append({
+                        "pair": pair,
+                        "timeframe": timeframe,
+                        "strategyClass": strategy_class,
+                    })
+        objectives: list[str] = []
+        if mode == "objective":
+            objectives = [str(item) for item in payload.get("objectives", []) if str(item)]
+            if not objectives:
+                raise HTTPException(status_code=400, detail="At least one objective is required")
+
+        MANUAL_HYPEROPT_WORKFLOW_STATE.clear()
+        MANUAL_HYPEROPT_WORKFLOW_STATE.update({
+            "status": "queued",
+            "mode": mode,
+            "pairs": pairs_payload,
+            "objectives": objectives,
+            "payload": dict(payload),
+            "results": [],
+            "position": 0,
+            "total": len(objectives) if mode == "objective" else len(pairs_payload),
+            "cancelRequested": False,
+            "startedAt": datetime.now(UTC).isoformat(),
+        })
+        persist_auto_hyperopt_state()
+        asyncio.create_task(run_manual_hyperopt_workflow())
+        return dict(MANUAL_HYPEROPT_WORKFLOW_STATE)
+
+    @app.post("/api/v1/hyperopt/manual-workflow/stop")
+    async def stop_manual_hyperopt_workflow(
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict:
+        validate_write_access(user_role, csrf_token, session_token)
+        current_pair = str(MANUAL_HYPEROPT_WORKFLOW_STATE.get("currentPair") or "")
+        payload = MANUAL_HYPEROPT_WORKFLOW_STATE.get("payload")
+        payload = dict(payload) if isinstance(payload, dict) else {}
+        if current_pair:
+            pair_payload = next(
+                (item for item in MANUAL_HYPEROPT_WORKFLOW_STATE.get("pairs", [])
+                 if isinstance(item, dict)
+                 and normalize_pair(str(item.get("pair", ""))) == current_pair),
+                None,
+            )
+            if not pair_payload:
+                pair_payload = {
+                    "pair": current_pair,
+                    "timeframe": payload.get("timeframe", "M15"),
+                    "strategyClass": payload.get("strategyClass", "ForexMasterStrategy"),
+                }
+            scope = hyperopt_scope(
+                current_pair,
+                str(pair_payload.get("strategyClass") or payload.get("strategyClass") or "ForexMasterStrategy"),
+                str(pair_payload.get("timeframe") or payload.get("timeframe") or "M15"),
+            )
+            job = HYPEROPT_JOBS.get(scope)
+            if job and job.get("status") == "running":
+                await stop_hyperopt({
+                    "pair": current_pair,
+                    "strategyClass": str(pair_payload.get("strategyClass") or payload.get("strategyClass") or "ForexMasterStrategy"),
+                    "timeframe": str(pair_payload.get("timeframe") or payload.get("timeframe") or "M15"),
+                })
+        MANUAL_HYPEROPT_WORKFLOW_STATE["cancelRequested"] = True
+        MANUAL_HYPEROPT_WORKFLOW_STATE["status"] = "stopped"
+        persist_auto_hyperopt_state()
+        return dict(MANUAL_HYPEROPT_WORKFLOW_STATE)
 
     @app.get("/api/v1/hyperopt/loss-functions")
     async def hyperopt_loss_functions() -> dict:

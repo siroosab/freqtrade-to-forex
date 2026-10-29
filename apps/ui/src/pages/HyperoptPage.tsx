@@ -13,12 +13,15 @@ import {
   getHyperoptReports,
   getHyperoptStatus,
   getMarketQuote,
+  getManualHyperoptWorkflow,
   getSetupStatus,
   getStrategyReview,
   runBacktest,
   saveStrategyReview,
   startHyperopt,
+  startManualHyperoptWorkflow,
   stopHyperopt,
+  stopManualHyperoptWorkflow,
 } from '../api/mockApi'
 import { useUiStore } from '../store/useUiStore'
 
@@ -170,6 +173,7 @@ export function HyperoptPage() {
   const [workers, setWorkers] = useState<number | null>(null)
   const [lossFunction, setLossFunction] = useState('ForexWinRateProfitHyperOptLoss')
   const [autoObjectiveRun, setAutoObjectiveRun] = useState<AutoObjectiveRun | null>(null)
+  const [selectedBatchPairs, setSelectedBatchPairs] = useState<string[]>([])
   const autoObjectiveCancelledRef = useRef(false)
   const autoObjectiveJobRunningRef = useRef(false)
   const autoObjectiveScopeRef = useRef<{ pair: string; strategyClass: string; timeframe: string } | null>(null)
@@ -219,6 +223,15 @@ export function HyperoptPage() {
     queryFn: getAutoHyperoptSchedule,
     refetchInterval: (query) => query.state.data?.queue.status === 'running' ? 1500 : 5000,
   })
+  const manualWorkflowQuery = useQuery({
+    queryKey: ['manual-hyperopt-workflow'],
+    queryFn: getManualHyperoptWorkflow,
+    refetchInterval: (query) => (
+      ['queued', 'running'].includes(query.state.data?.status ?? '')
+        ? 1000
+        : 5000
+    ),
+  })
   const cacheQuery = useQuery({
     queryKey: ['candle-cache', pair, timeframe],
     queryFn: () => getCandleCacheInventory(pair, timeframe),
@@ -228,6 +241,15 @@ export function HyperoptPage() {
   useEffect(() => {
     if (pairs.length && !pairs.includes(pair)) setPair(pairs[0])
   }, [pairs, pair])
+  useEffect(() => {
+    setSelectedBatchPairs((current) => (
+      current.length
+        ? current.filter((item) => pairs.includes(item))
+        : pairs.length
+          ? [pairs[0]]
+          : []
+    ))
+  }, [pairs])
 
   useEffect(() => {
     const strategies = strategiesQuery.data
@@ -445,6 +467,7 @@ export function HyperoptPage() {
   )
   const researchBusy = running
     || autoObjectiveRun?.status === 'running'
+    || ['queued', 'running'].includes(manualWorkflowQuery.data?.status ?? '')
     || backtestRunning
     || hyperoptMutation.isPending
     || backtestMutation.isPending
@@ -557,101 +580,39 @@ export function HyperoptPage() {
     hyperoptMutation.mutate(createOptimizationPayload(lossFunction))
   }
 
-  const runAutomaticObjectives = async () => {
+  const runServerAutomaticObjectives = () => {
     const objectives = lossFunctionsQuery.data?.options ?? []
-    if (objectives.length === 0) return
-
-    const initialPayload = createOptimizationPayload(objectives[0])
-    autoObjectiveCancelledRef.current = false
-    autoObjectiveJobRunningRef.current = false
-    autoObjectiveScopeRef.current = {
-      pair: initialPayload.pair,
-      strategyClass: initialPayload.strategyClass,
-      timeframe: initialPayload.timeframe,
-    }
-    setAutoObjectiveRun({
-      status: 'running',
-      currentObjective: objectives[0],
-      currentIndex: 1,
-      total: objectives.length,
+    if (!objectives.length) return
+    void startManualHyperoptWorkflow({
+      mode: 'objective',
+      objectives,
+      ...createOptimizationPayload(objectives[0]),
+    }).then(() => {
+      void manualWorkflowQuery.refetch()
     })
+  }
 
-    for (let index = 0; index < objectives.length; index += 1) {
-      if (autoObjectiveCancelledRef.current) {
-        setAutoObjectiveRun((current) => current ? { ...current, status: 'stopped' } : current)
-        return
-      }
-
-      const objective = objectives[index]
-      setAutoObjectiveRun({
-        status: 'running',
-        currentObjective: objective,
-        currentIndex: index + 1,
-        total: objectives.length,
-      })
-
-      try {
-        await startHyperopt({
-          ...initialPayload,
-          hyperoptLoss: objective,
-          resetPrevious: index === 0,
-        })
-        autoObjectiveJobRunningRef.current = true
-
-        if (autoObjectiveCancelledRef.current) {
-          await stopHyperopt(initialPayload.pair, initialPayload.strategyClass, initialPayload.timeframe)
-        }
-
-        let jobStatus = await getHyperoptStatus(
-          initialPayload.pair,
-          initialPayload.strategyClass,
-          initialPayload.timeframe,
-        )
-        while (jobStatus.status === 'running') {
-          await new Promise((resolve) => window.setTimeout(resolve, 1000))
-          jobStatus = await getHyperoptStatus(
-            initialPayload.pair,
-            initialPayload.strategyClass,
-            initialPayload.timeframe,
-          )
-        }
-        autoObjectiveJobRunningRef.current = false
-
-        if (autoObjectiveCancelledRef.current || jobStatus.status === 'stopped') {
-          setAutoObjectiveRun((current) => current ? { ...current, status: 'stopped' } : current)
-          void queryClient.invalidateQueries({
-            queryKey: ['hyperopt-status', initialPayload.pair, initialPayload.timeframe, initialPayload.strategyClass],
-          })
-          return
-        }
-        if (jobStatus.status !== 'completed') {
-          throw new Error(jobStatus.error || `Hyperopt ended with status "${jobStatus.status}"`)
-        }
-        await Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: ['hyperopt-status', initialPayload.pair, initialPayload.timeframe, initialPayload.strategyClass],
-          }),
-          queryClient.invalidateQueries({
-            queryKey: ['hyperopt-report', initialPayload.pair, initialPayload.timeframe, initialPayload.strategyClass],
-          }),
-          queryClient.invalidateQueries({
-            queryKey: ['hyperopt-reports', initialPayload.pair, initialPayload.timeframe, initialPayload.strategyClass],
-          }),
-        ])
-      } catch (error) {
-        autoObjectiveJobRunningRef.current = false
-        const message = error instanceof Error ? error.message : String(error)
-        setAutoObjectiveRun((current) => current
-          ? { ...current, status: 'failed', error: message }
-          : current)
-        return
-      }
-    }
-
-    setAutoObjectiveRun((current) => current ? { ...current, status: 'completed' } : current)
+  const runPairBatchHyperopt = () => {
+    if (!selectedBatchPairs.length) return
+    void startManualHyperoptWorkflow({
+      mode: 'pairs',
+      pairs: selectedBatchPairs.map((selectedPair) => ({
+        pair: selectedPair,
+        timeframe,
+        strategyClass,
+      })),
+      ...createOptimizationPayload(lossFunction),
+    }).then(() => {
+      void manualWorkflowQuery.refetch()
+    })
   }
 
   const stopOptimization = () => {
+    if (['queued', 'running', 'stopped'].includes(manualWorkflowQuery.data?.status ?? '')) {
+      void stopManualHyperoptWorkflow().then(() => {
+        void manualWorkflowQuery.refetch()
+      })
+    }
     if (autoObjectiveRun?.status === 'running') {
       autoObjectiveCancelledRef.current = true
       setAutoObjectiveRun((current) => current ? { ...current, cancelRequested: true } : current)
@@ -1258,7 +1219,7 @@ export function HyperoptPage() {
           <div className="hyperopt-action-bar">
             <div className="hyperopt-action-heading">
               <div className="hyperopt-action-copy">
-                <strong>{running || autoObjectiveRun?.status === 'running' ? '🔄 Optimization in progress' : '🚀 Ready to optimize?'}</strong>
+                <strong>{running || autoObjectiveRun?.status === 'running' || ['queued', 'running'].includes(manualWorkflowQuery.data?.status ?? '') ? '🔄 Optimization in progress' : '🚀 Ready to optimize?'}</strong>
                 <small>
                   {running
                     ? 'Stop the current run if you need to change course.'
@@ -1292,6 +1253,56 @@ export function HyperoptPage() {
                 </label>
               </div>
             </div>
+            <details className="hyperopt-batch-selector">
+              <summary>🎯 Choose pairs for sequential Hyperopt</summary>
+              <div className="hyperopt-batch-pairs" role="group" aria-label="Pairs to Hyperopt sequentially">
+                {pairs.map((selectedPair) => (
+                  <label key={selectedPair}>
+                    <input
+                      type="checkbox"
+                      checked={selectedBatchPairs.includes(selectedPair)}
+                      onChange={(event) => setSelectedBatchPairs((current) => (
+                        event.target.checked
+                          ? [...current.filter((item) => item !== selectedPair), selectedPair]
+                          : current.filter((item) => item !== selectedPair)
+                      ))}
+                    />
+                    <span>{selectedPair}</span>
+                  </label>
+                ))}
+              </div>
+              <small>📅 Every pair uses the historical date range above. Missing data is downloaded first; errors do not stop the sequence.</small>
+            </details>
+            {manualWorkflowQuery.data && manualWorkflowQuery.data.status !== 'idle' && (
+              <div className={`hyperopt-workflow-status ${manualWorkflowQuery.data.status}`} aria-live="polite">
+                <div>
+                  <strong>
+                    {manualWorkflowQuery.data.status === 'running' || manualWorkflowQuery.data.status === 'queued'
+                      ? manualWorkflowQuery.data.mode === 'objective'
+                        ? '🏆 Auto Objective workflow'
+                        : '🎯 Sequential pair Hyperopt'
+                      : manualWorkflowQuery.data.status === 'completed'
+                        ? '✅ Workflow completed'
+                        : manualWorkflowQuery.data.status === 'stopped'
+                          ? '🛑 Workflow stopped'
+                          : '⚠️ Workflow stopped with issues'}
+                  </strong>
+                  <span>
+                    {manualWorkflowQuery.data.position ?? 0}/{manualWorkflowQuery.data.total ?? 0}
+                    {manualWorkflowQuery.data.currentPair ? ` · ${manualWorkflowQuery.data.currentPair}` : ''}
+                    {manualWorkflowQuery.data.currentObjective ? ` · ${formatHyperoptObjective(manualWorkflowQuery.data.currentObjective)}` : ''}
+                  </span>
+                </div>
+                <small>{manualWorkflowQuery.data.phase ? `Phase: ${manualWorkflowQuery.data.phase}` : manualWorkflowQuery.data.message}</small>
+                {manualWorkflowQuery.data.results.length > 0 && (
+                  <progress
+                    max={manualWorkflowQuery.data.total ?? 1}
+                    value={Math.min(manualWorkflowQuery.data.results.length, manualWorkflowQuery.data.total ?? 1)}
+                    aria-label="Workflow progress"
+                  />
+                )}
+              </div>
+            )}
             {running && statusQuery.data && (
               <div className="hyperopt-run-progress" aria-live="polite">
                 <div className="hyperopt-run-progress-label">
@@ -1341,18 +1352,28 @@ export function HyperoptPage() {
               <button
                 className="secondary-action hyperopt-auto-objective-action"
                 type="button"
-                onClick={() => { void runAutomaticObjectives() }}
+                onClick={runServerAutomaticObjectives}
                 disabled={!scopeEnabled || !dateRangeValid || !costSettingsValid || !positionSizeValid || !hyperoptStopLossValid || !emaTrendTimeframeValid || quoteQuery.isPending || quoteQuery.isError || setupQuery.isPending || setupQuery.isError || researchBusy || lossFunctionsQuery.isPending || lossFunctionsQuery.isError || !lossFunctionsQuery.data?.options.length}
               >
-                {autoObjectiveRun?.status === 'running'
-                  ? `⏳ Objective ${autoObjectiveRun.currentIndex}/${autoObjectiveRun.total}`
+                {manualWorkflowQuery.data?.mode === 'objective' && ['queued', 'running'].includes(manualWorkflowQuery.data.status)
+                  ? `⏳ Objective ${manualWorkflowQuery.data.position ?? 0}/${manualWorkflowQuery.data.total ?? 0}`
                   : '🏆 Auto Objective'}
+              </button>
+              <button
+                className="secondary-action hyperopt-pair-batch-action"
+                type="button"
+                onClick={runPairBatchHyperopt}
+                disabled={!scopeEnabled || !dateRangeValid || !costSettingsValid || !positionSizeValid || !hyperoptStopLossValid || !emaTrendTimeframeValid || quoteQuery.isPending || quoteQuery.isError || setupQuery.isPending || setupQuery.isError || researchBusy || !selectedBatchPairs.length || !strategies.length}
+              >
+                {manualWorkflowQuery.data?.mode === 'pairs' && ['queued', 'running'].includes(manualWorkflowQuery.data.status)
+                  ? `⏳ Pair ${manualWorkflowQuery.data.position ?? 0}/${manualWorkflowQuery.data.total ?? 0}`
+                  : '🎯 Hyperopt All Pairs'}
               </button>
               <button
                 className="secondary-action hyperopt-stop-action"
                 type="button"
                 onClick={stopOptimization}
-                disabled={(!running && autoObjectiveRun?.status !== 'running') || stopMutation.isPending || autoObjectiveRun?.cancelRequested === true}
+                disabled={(!running && autoObjectiveRun?.status !== 'running' && !['queued', 'running'].includes(manualWorkflowQuery.data?.status ?? '')) || stopMutation.isPending || autoObjectiveRun?.cancelRequested === true}
               >
                 {stopMutation.isPending || autoObjectiveRun?.cancelRequested
                   ? '⏳ Stopping…'

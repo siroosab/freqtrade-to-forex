@@ -7729,6 +7729,92 @@
   color: #fde68a;
 }
 
+.hyperopt-pair-batch-action {
+  border: 1px solid rgba(167, 139, 250, 0.38);
+  background: linear-gradient(145deg, rgba(76, 29, 149, 0.46), rgba(30, 41, 59, 0.38));
+  color: #ddd6fe;
+}
+
+.hyperopt-batch-selector {
+  border: 1px solid rgba(167, 139, 250, 0.22);
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.38);
+  padding: 10px 12px;
+}
+
+.hyperopt-batch-selector summary {
+  cursor: pointer;
+  color: #ddd6fe;
+  font-size: 0.78rem;
+  font-weight: 750;
+}
+
+.hyperopt-batch-pairs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.hyperopt-batch-pairs label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 9px;
+  background: rgba(2, 6, 23, 0.32);
+  color: #e2e8f0;
+  font-size: 0.76rem;
+}
+
+.hyperopt-batch-pairs input {
+  accent-color: #a78bfa;
+}
+
+.hyperopt-batch-selector > small {
+  display: block;
+  margin-top: 9px;
+  color: #94a3b8;
+  font-size: 0.68rem;
+}
+
+.hyperopt-workflow-status {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid rgba(167, 139, 250, 0.28);
+  border-radius: 12px;
+  background: linear-gradient(90deg, rgba(76, 29, 149, 0.18), rgba(14, 116, 144, 0.12));
+}
+
+.hyperopt-workflow-status > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: #e2e8f0;
+}
+
+.hyperopt-workflow-status strong {
+  color: #ddd6fe;
+}
+
+.hyperopt-workflow-status span,
+.hyperopt-workflow-status small {
+  color: #94a3b8;
+  font-size: 0.72rem;
+}
+
+.hyperopt-workflow-status.completed {
+  border-color: rgba(52, 211, 153, 0.34);
+}
+
+.hyperopt-workflow-status.failed,
+.hyperopt-workflow-status.stopped,
+.hyperopt-workflow-status.interrupted {
+  border-color: rgba(248, 113, 113, 0.28);
+}
+
 .hyperopt-stop-action {
   border: 1px solid rgba(248, 113, 113, 0.26);
   background: linear-gradient(145deg, rgba(127, 29, 29, 0.44), rgba(69, 10, 10, 0.32));
