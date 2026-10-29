@@ -174,6 +174,8 @@ export function HyperoptPage() {
   const [lossFunction, setLossFunction] = useState('ForexWinRateProfitHyperOptLoss')
   const [autoObjectiveRun, setAutoObjectiveRun] = useState<AutoObjectiveRun | null>(null)
   const [selectedBatchPairs, setSelectedBatchPairs] = useState<string[]>([])
+  const [batchWorkflowError, setBatchWorkflowError] = useState('')
+  const [batchWorkflowStarting, setBatchWorkflowStarting] = useState(false)
   const autoObjectiveCancelledRef = useRef(false)
   const autoObjectiveJobRunningRef = useRef(false)
   const autoObjectiveScopeRef = useRef<{ pair: string; strategyClass: string; timeframe: string } | null>(null)
@@ -583,28 +585,56 @@ export function HyperoptPage() {
   const runServerAutomaticObjectives = () => {
     const objectives = lossFunctionsQuery.data?.options ?? []
     if (!objectives.length) return
+    setBatchWorkflowError('')
     void startManualHyperoptWorkflow({
       mode: 'objective',
       objectives,
       ...createOptimizationPayload(objectives[0]),
     }).then(() => {
       void manualWorkflowQuery.refetch()
-    })
+    }).catch((error) => setBatchWorkflowError(error instanceof Error ? error.message : 'Could not start Auto Objective'))
   }
 
   const runPairBatchHyperopt = () => {
     if (!selectedBatchPairs.length) return
-    void startManualHyperoptWorkflow({
-      mode: 'pairs',
-      pairs: selectedBatchPairs.map((selectedPair) => ({
-        pair: selectedPair,
-        timeframe,
-        strategyClass,
-      })),
-      ...createOptimizationPayload(lossFunction),
-    }).then(() => {
-      void manualWorkflowQuery.refetch()
-    })
+    setBatchWorkflowError('')
+    setBatchWorkflowStarting(true)
+    void Promise.allSettled(selectedBatchPairs.map((selectedPair) => getMarketQuote(selectedPair)))
+      .then(async (quoteResults) => {
+        const pairSpreads: Record<string, number> = {}
+        const quoteErrors: string[] = []
+        quoteResults.forEach((result, index) => {
+          const selectedPair = selectedBatchPairs[index]
+          if (result.status === 'rejected') {
+            quoteErrors.push(selectedPair)
+            return
+          }
+          if (typeof result.value.spread === 'number' && Number.isFinite(result.value.spread) && result.value.spread >= 0) {
+            pairSpreads[selectedPair] = result.value.spread
+          } else {
+            quoteErrors.push(selectedPair)
+          }
+        })
+        if (Object.keys(pairSpreads).length === 0) {
+          throw new Error(`No valid broker spread was available for: ${quoteErrors.join(', ')}`)
+        }
+        await startManualHyperoptWorkflow({
+          mode: 'pairs',
+          pairs: selectedBatchPairs.map((selectedPair) => ({
+            pair: selectedPair,
+            timeframe,
+            strategyClass,
+          })),
+          pairSpreads,
+          quoteErrors,
+          ...createOptimizationPayload(lossFunction),
+        })
+        await manualWorkflowQuery.refetch()
+      })
+      .catch((error) => {
+        setBatchWorkflowError(error instanceof Error ? error.message : 'Could not start Hyperopt All Pairs')
+      })
+      .finally(() => setBatchWorkflowStarting(false))
   }
 
   const stopOptimization = () => {
@@ -823,9 +853,17 @@ export function HyperoptPage() {
             </button>
           </div>
           <p>{pair} · {timeframe} · {strategyClass || 'Select a strategy'}</p>
-          <div className="settings-grid">
+          <section className="cost-position-parent-panel" aria-label="Backtest execution settings">
+            <div className="cost-position-panel-heading">
+              <span className="cost-position-icon" aria-hidden="true">💱</span>
+              <div>
+                <strong>Trading costs & position sizing</strong>
+                <small>🔧 Shared execution settings</small>
+              </div>
+            </div>
+            <div className="settings-grid cost-position-settings-grid">
             <label className="field-block">
-              <span>Spread (price units)</span>
+              <span>💱 Spread (price units)</span>
               <input
                 type="number"
                 min="0"
@@ -836,22 +874,22 @@ export function HyperoptPage() {
               <small>Default: current broker spread ({quoteQuery.data?.spread ?? 'loading'}). Applied as half-spread at entry and exit.</small>
             </label>
             <label className="field-block">
-              <span>Slippage (price units)</span>
+              <span>⚡ Slippage (price units)</span>
               <input type="number" min="0" step="any" value={slippage} onChange={(event) => setSlippage(event.target.value)} />
               <small>Default: 0. Applied adversely at entry and exit.</small>
             </label>
             <label className="field-block">
-              <span>Financing rate per day (%)</span>
+              <span>📅 Financing rate per day (%)</span>
               <input type="number" min="0" step="any" value={financingRatePerDay} onChange={(event) => setFinancingRatePerDay(event.target.value)} />
               <small>Default: 0. Debited from longs and credited to shorts.</small>
             </label>
             <label className="field-block">
-              <span>Commission per side (%)</span>
+              <span>💰 Commission per side (%)</span>
               <input type="number" min="0" step="any" value={commissionRatePercent} onChange={(event) => setCommissionRatePercent(event.target.value)} />
               <small>Default: 0. Charged on notional at entry and exit.</small>
             </label>
             <label className="field-block">
-              <span>Initial position sizing</span>
+              <span>⚖️ Initial position sizing</span>
               <select value={positionSizeMode} onChange={(event) => setPositionSizeMode(event.target.value as typeof positionSizeMode)}>
                 <option value="risk">Risk-based (default)</option>
                 <option value="units">Fixed units</option>
@@ -868,11 +906,14 @@ export function HyperoptPage() {
             )}
             {positionSizeMode === 'account_amount' && (
               <label className="field-block">
-                <span>Initial notional ({quoteQuery.data?.accountCurrency ?? 'account currency'})</span>
+                <span>💵 Initial notional ({quoteQuery.data?.accountCurrency ?? 'account currency'})</span>
                 <input type="number" min="0.01" step="any" value={accountAmount} onChange={(event) => setAccountAmount(event.target.value)} />
                 <small>Default: 1,000 {quoteQuery.data?.accountCurrency ?? 'account currency'}, converted to units using live currency conversion.</small>
               </label>
             )}
+            </div>
+          </section>
+          <div className="settings-grid stop-loss-settings-grid">
             <label className="field-block">
               <span>
                 {approvedTrailingStopLossMatches
@@ -999,29 +1040,37 @@ export function HyperoptPage() {
             </div>
             <span className="pill neutral">✨ Manual Hyperopt</span>
           </div>
-          <div className="settings-grid">
+          <section className="cost-position-parent-panel" aria-label="Hyperopt execution settings">
+            <div className="cost-position-panel-heading">
+              <span className="cost-position-icon" aria-hidden="true">💱</span>
+              <div>
+                <strong>Trading costs & position sizing</strong>
+                <small>🔧 Identical settings for every selected pair</small>
+              </div>
+            </div>
+            <div className="settings-grid cost-position-settings-grid">
             <label className="field-block">
-              <span>Spread (price units)</span>
+              <span>💱 Spread (price units)</span>
               <input type="number" min="0" step="any" value={effectiveSpread} onChange={(event) => setSpreadOverride({ pair, value: event.target.value })} />
               <small>Default: current broker spread ({quoteQuery.data?.spread ?? 'loading'}).</small>
             </label>
             <label className="field-block">
-              <span>Slippage (price units)</span>
+              <span>⚡ Slippage (price units)</span>
               <input type="number" min="0" step="any" value={slippage} onChange={(event) => setSlippage(event.target.value)} />
               <small>Default: 0.</small>
             </label>
             <label className="field-block">
-              <span>Financing rate per day (%)</span>
+              <span>📅 Financing rate per day (%)</span>
               <input type="number" min="0" step="any" value={financingRatePerDay} onChange={(event) => setFinancingRatePerDay(event.target.value)} />
               <small>Default: 0.</small>
             </label>
             <label className="field-block">
-              <span>Commission per side (%)</span>
+              <span>💰 Commission per side (%)</span>
               <input type="number" min="0" step="any" value={commissionRatePercent} onChange={(event) => setCommissionRatePercent(event.target.value)} />
               <small>Default: 0.</small>
             </label>
             <label className="field-block">
-              <span>Initial position sizing</span>
+              <span>⚖️ Initial position sizing</span>
               <select value={positionSizeMode} onChange={(event) => setPositionSizeMode(event.target.value as typeof positionSizeMode)}>
                 <option value="risk">Risk-based (default)</option>
                 <option value="units">Fixed units</option>
@@ -1038,12 +1087,14 @@ export function HyperoptPage() {
             )}
             {positionSizeMode === 'account_amount' && (
               <label className="field-block">
-                <span>Initial notional ({quoteQuery.data?.accountCurrency ?? 'account currency'})</span>
+                <span>💵 Initial notional ({quoteQuery.data?.accountCurrency ?? 'account currency'})</span>
                 <input type="number" min="0.01" step="any" value={accountAmount} onChange={(event) => setAccountAmount(event.target.value)} />
                 <small>Default: 1,000 {quoteQuery.data?.accountCurrency ?? 'account currency'}.</small>
               </label>
             )}
-            <div className="hyperopt-stop-distance-group">
+            </div>
+          </section>
+          <div className="hyperopt-stop-distance-group">
               <div className="hyperopt-stop-distance-heading">
                 <span aria-hidden="true">🛡️</span>
                 <div>
@@ -1209,7 +1260,6 @@ export function HyperoptPage() {
                 Select M15, M30, H1, or H4 above the strategy timeframe, or disable the EMA condition.
               </p>
             )}
-          </div>
           {quoteQuery.error && <p role="alert">Could not load the default broker spread: {quoteQuery.error.message}</p>}
           {setupQuery.error && <p role="alert">Could not load the account risk default: {setupQuery.error.message}</p>}
           {statusQuery.data?.error && <p role="alert">Hyperopt failed: {statusQuery.data.error}</p>}
@@ -1340,6 +1390,11 @@ export function HyperoptPage() {
                       : `⚠️ Auto Objective stopped at ${formatHyperoptObjective(autoObjectiveRun.currentObjective)}: ${autoObjectiveRun.error}`}
               </p>
             )}
+            {batchWorkflowError && (
+              <p className="hyperopt-batch-error" role="alert">
+                ⚠️ {batchWorkflowError}
+              </p>
+            )}
             <div className="hyperopt-action-buttons">
               <button
                 className="primary-action hyperopt-start-action"
@@ -1363,10 +1418,12 @@ export function HyperoptPage() {
                 className="secondary-action hyperopt-pair-batch-action"
                 type="button"
                 onClick={runPairBatchHyperopt}
-                disabled={!scopeEnabled || !dateRangeValid || !costSettingsValid || !positionSizeValid || !hyperoptStopLossValid || !emaTrendTimeframeValid || quoteQuery.isPending || quoteQuery.isError || setupQuery.isPending || setupQuery.isError || researchBusy || !selectedBatchPairs.length || !strategies.length}
+                disabled={!scopeEnabled || !dateRangeValid || !costSettingsValid || !positionSizeValid || !hyperoptStopLossValid || !emaTrendTimeframeValid || quoteQuery.isPending || quoteQuery.isError || setupQuery.isPending || setupQuery.isError || researchBusy || batchWorkflowStarting || !selectedBatchPairs.length || !strategies.length}
               >
                 {manualWorkflowQuery.data?.mode === 'pairs' && ['queued', 'running'].includes(manualWorkflowQuery.data.status)
                   ? `⏳ Pair ${manualWorkflowQuery.data.position ?? 0}/${manualWorkflowQuery.data.total ?? 0}`
+                  : batchWorkflowStarting
+                  ? '⏳ Fetching pair spreads…'
                   : '🎯 Hyperopt All Pairs'}
               </button>
               <button

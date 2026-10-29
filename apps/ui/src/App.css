@@ -4144,6 +4144,68 @@
   margin-bottom: 18px;
 }
 
+.cost-position-parent-panel {
+  margin-bottom: 18px;
+  padding: 16px;
+  border: 1px solid rgba(56, 189, 248, 0.24);
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 100% 0, rgba(14, 165, 233, 0.09), transparent 38%),
+    linear-gradient(145deg, rgba(8, 47, 73, 0.22), rgba(2, 6, 23, 0.42));
+}
+
+.cost-position-panel-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.cost-position-panel-heading > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cost-position-panel-heading strong {
+  color: #e0f2fe;
+  font-size: 0.88rem;
+}
+
+.cost-position-panel-heading small {
+  color: #7dd3fc;
+  font-size: 0.72rem;
+}
+
+.cost-position-icon {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 1px solid rgba(125, 211, 252, 0.28);
+  border-radius: 12px;
+  background: rgba(14, 116, 144, 0.18);
+  font-size: 1.05rem;
+}
+
+.cost-position-settings-grid {
+  margin-bottom: 0;
+}
+
+.stop-loss-settings-grid {
+  align-items: start;
+}
+
+.hyperopt-batch-error {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(251, 113, 133, 0.32);
+  border-radius: 10px;
+  background: rgba(127, 29, 29, 0.16);
+  color: #fecaca;
+  font-size: 0.78rem;
+}
+
 .settings-intro {
   margin: 8px 0 0;
   color: #94a3b8;
