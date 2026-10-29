@@ -1262,7 +1262,7 @@ export function HyperoptPage() {
                 <small>
                   {running
                     ? 'Stop the current run if you need to change course.'
-                    : 'Choose the run size, then start or stop an optimization.'}
+                    : 'Choose the run size.'}
                 </small>
               </div>
               <div className="hyperopt-run-settings">
