@@ -696,7 +696,7 @@ export async function getHyperoptLossFunctions(): Promise<{ default: string; opt
 }
 
 export async function getManualHyperoptWorkflow(): Promise<ManualHyperoptWorkflow> {
-  const response = await fetch(buildApiUrl('/api/v1/hyperopt/manual-workflow'))
+  const response = await fetchWorkflowEndpoint('/api/v1/hyperopt/manual-workflow', { method: 'GET' })
   if (!response.ok) return throwApiError(response, 'Hyperopt workflow status unavailable')
   return response.json() as Promise<ManualHyperoptWorkflow>
 }
@@ -704,7 +704,7 @@ export async function getManualHyperoptWorkflow(): Promise<ManualHyperoptWorkflo
 export async function startManualHyperoptWorkflow(
   payload: Record<string, unknown>,
 ): Promise<ManualHyperoptWorkflow> {
-  const response = await fetch(buildApiUrl('/api/v1/hyperopt/manual-workflow/start'), {
+  const response = await fetchWorkflowEndpoint('/api/v1/hyperopt/manual-workflow/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -714,7 +714,7 @@ export async function startManualHyperoptWorkflow(
 }
 
 export async function stopManualHyperoptWorkflow(): Promise<ManualHyperoptWorkflow> {
-  const response = await fetch(buildApiUrl('/api/v1/hyperopt/manual-workflow/stop'), {
+  const response = await fetchWorkflowEndpoint('/api/v1/hyperopt/manual-workflow/stop', {
     method: 'POST',
   })
   if (!response.ok) return throwApiError(response, 'Hyperopt workflow stop rejected')
@@ -924,6 +924,27 @@ const fallbackData = {
 
 export function buildApiUrl(path: string) {
   return `${API_BASE_URL}${path}`
+}
+
+function buildWorkflowApiUrlCandidates(path: string): string[] {
+  const candidates = [buildApiUrl(path)]
+  if (typeof window !== 'undefined') {
+    const hostname = window.location.hostname || '127.0.0.1'
+    const alternateOrigin = `${window.location.protocol}//${hostname}:8090`
+    const alternateUrl = `${alternateOrigin}${path}`
+    if (!candidates.includes(alternateUrl)) candidates.push(alternateUrl)
+  }
+  return candidates
+}
+
+async function fetchWorkflowEndpoint(path: string, init: RequestInit): Promise<Response> {
+  let lastResponse: Response | null = null
+  for (const url of buildWorkflowApiUrlCandidates(path)) {
+    const response = await fetch(url, init)
+    if (response.ok || response.status !== 404) return response
+    lastResponse = response
+  }
+  return lastResponse ?? fetch(buildApiUrl(path), init)
 }
 
 export function createManualClientOrderId() {
