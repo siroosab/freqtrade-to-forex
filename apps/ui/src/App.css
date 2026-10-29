@@ -6869,11 +6869,6 @@
   background: linear-gradient(135deg, #0284c7, #7c3aed);
 }
 
-.hyperopt-step-badge.step-2 {
-  border-color: rgba(251, 191, 36, 0.48);
-  background: linear-gradient(135deg, #d97706, #ea580c);
-}
-
 .hyperopt-step-badge.step-3 {
   border-color: rgba(244, 114, 182, 0.48);
   background: linear-gradient(135deg, #db2777, #9333ea);
@@ -6889,7 +6884,7 @@
   background: linear-gradient(135deg, #4f46e5, #2563eb);
 }
 
-.hyperopt-step-badge.step-7 {
+.hyperopt-step-badge.step-6 {
   border-color: rgba(250, 204, 21, 0.5);
   background: linear-gradient(135deg, #ca8a04, #16a34a);
 }
@@ -7451,6 +7446,11 @@
   gap: 14px;
 }
 
+.hyperopt-ema-condition-heading > div {
+  flex: 1;
+  min-width: 0;
+}
+
 .hyperopt-ema-condition-heading h4 {
   margin: 0;
   color: #a5f3fc;
@@ -7503,7 +7503,7 @@
   color: #fcd34d;
 }
 
-.hyperopt-stop-distance-heading > span {
+.hyperopt-stop-distance-heading > span[aria-hidden="true"] {
   display: grid;
   width: 36px;
   height: 36px;
@@ -7517,6 +7517,8 @@
 
 .hyperopt-stop-distance-heading > div {
   display: grid;
+  flex: 1;
+  min-width: 0;
   gap: 3px;
 }
 
@@ -7579,7 +7581,7 @@
   margin-bottom: 13px;
 }
 
-.hyperopt-exit-options-heading > span {
+.hyperopt-exit-options-heading > span[aria-hidden="true"] {
   display: grid;
   width: 38px;
   height: 38px;
@@ -7589,6 +7591,11 @@
   border-radius: 13px;
   background: rgba(124, 58, 237, 0.18);
   font-size: 1.1rem;
+}
+
+.hyperopt-exit-options-heading > div {
+  flex: 1;
+  min-width: 0;
 }
 
 .hyperopt-exit-options-heading h4 {
@@ -7996,6 +8003,172 @@
   .hyperopt-action-buttons > button {
     min-width: 0;
     width: 100%;
+  }
+}
+
+@media (max-width: 760px) {
+  .hyperopt-research-parent {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .hyperopt-research-parent > .panel,
+  .hyperopt-optimization-panel {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .hyperopt-scope-fields,
+  .hyperopt-date-fields,
+  .cost-position-settings-grid,
+  .stop-loss-settings-grid,
+  .hyperopt-stop-distance-fields,
+  .hyperopt-exit-options-fields,
+  .hyperopt-ema-condition-fields,
+  .hyperopt-run-settings {
+    grid-template-columns: 1fr;
+  }
+
+  .hyperopt-scope-fields,
+  .hyperopt-date-fields,
+  .hyperopt-stop-distance-fields,
+  .hyperopt-exit-options-fields,
+  .hyperopt-run-settings {
+    width: 100%;
+  }
+
+  .hyperopt-scope-panel .panel-header,
+  .hyperopt-backtest-header,
+  .hyperopt-panel-header,
+  .cost-position-panel-heading,
+  .hyperopt-stop-distance-heading,
+  .hyperopt-exit-options-heading,
+  .hyperopt-ema-condition-heading,
+  .hyperopt-ready-row {
+    flex-wrap: wrap;
+  }
+
+  .hyperopt-scope-panel .panel-header > div,
+  .hyperopt-backtest-header > div,
+  .hyperopt-panel-header > div,
+  .hyperopt-ready-row > strong {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .hyperopt-step-badge {
+    max-width: 100%;
+    margin-left: 0;
+    white-space: nowrap;
+  }
+
+  .hyperopt-panel-header-actions,
+  .hyperopt-backtest-header > button {
+    width: 100%;
+  }
+
+  .hyperopt-backtest-header > button {
+    justify-content: center;
+  }
+
+  .hyperopt-ready-row {
+    align-items: flex-start;
+  }
+
+  .hyperopt-action-copy {
+    width: 100%;
+  }
+
+  .hyperopt-action-bar {
+    overflow: hidden;
+  }
+
+  .hyperopt-action-heading,
+  .hyperopt-action-buttons {
+    width: 100%;
+  }
+
+  .hyperopt-batch-pairs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .hyperopt-workflow-status > div,
+  .hyperopt-workflow-status strong {
+    min-width: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .hyperopt-research-parent {
+    padding: 4px;
+    border-radius: 14px;
+  }
+
+  .hyperopt-research-parent > .panel,
+  .hyperopt-date-range,
+  .hyperopt-cache-summary,
+  .cost-position-parent-panel,
+  .hyperopt-stop-distance-group,
+  .hyperopt-exit-options-group,
+  .hyperopt-ema-condition-group,
+  .hyperopt-action-bar {
+    border-radius: 12px;
+  }
+
+  .hyperopt-research-parent .panel {
+    padding: 12px;
+  }
+
+  .panel-header.compact {
+    gap: 8px;
+  }
+
+  .panel-header h3 {
+    font-size: 1rem;
+    line-height: 1.35;
+  }
+
+  .hyperopt-date-range,
+  .cost-position-parent-panel,
+  .hyperopt-stop-distance-group,
+  .hyperopt-exit-options-group,
+  .hyperopt-ema-condition-group {
+    padding: 12px;
+  }
+
+  .hyperopt-date-range-heading,
+  .hyperopt-cache-heading,
+  .hyperopt-stop-distance-heading,
+  .hyperopt-exit-options-heading,
+  .hyperopt-ema-condition-heading {
+    align-items: flex-start;
+  }
+
+  .hyperopt-date-range-timezone {
+    flex: 0 0 auto;
+  }
+
+  .hyperopt-step-badge {
+    padding: 7px 9px;
+    font-size: 0.76rem;
+  }
+
+  .hyperopt-step-badge strong {
+    font-size: 0.72rem;
+  }
+
+  .hyperopt-batch-pairs {
+    grid-template-columns: 1fr;
+  }
+
+  .hyperopt-action-buttons {
+    grid-template-columns: 1fr;
+  }
+
+  .field-block select,
+  .field-block input {
+    width: 100%;
+    max-width: 100%;
   }
 
   .hyperopt-run-progress-label,

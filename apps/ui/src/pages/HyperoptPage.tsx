@@ -809,7 +809,6 @@ export function HyperoptPage() {
                 <strong>Trading costs & position sizing</strong>
                 <small>🔧 Shared execution settings</small>
               </div>
-              <span className="hyperopt-step-badge step-2" aria-label="Step 2">2️⃣ <strong>Step 2</strong></span>
             </div>
             <div className="settings-grid cost-position-settings-grid">
             <label className="field-block">
@@ -999,7 +998,6 @@ export function HyperoptPage() {
                 <strong>Trading costs & position sizing</strong>
                 <small>🔧 Identical settings for every selected pair</small>
               </div>
-              <span className="hyperopt-step-badge step-2" aria-label="Step 2">2️⃣ <strong>Step 2</strong></span>
             </div>
             <div className="settings-grid cost-position-settings-grid">
             <label className="field-block">
@@ -1227,7 +1225,7 @@ export function HyperoptPage() {
               <div className="hyperopt-action-copy">
                 <div className="hyperopt-ready-row">
                   <strong>{running || autoObjectiveRun?.status === 'running' || ['queued', 'running'].includes(manualWorkflowQuery.data?.status ?? '') ? '🔄 Optimization in progress' : '🚀 Ready to optimize?'}</strong>
-                  <span className="hyperopt-step-badge step-7" aria-label="Step 7">7️⃣ <strong>Step 7</strong></span>
+                  <span className="hyperopt-step-badge step-6" aria-label="Step 6">6️⃣ <strong>Step 6</strong></span>
                 </div>
                 <small>
                   {running
