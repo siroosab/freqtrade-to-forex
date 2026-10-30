@@ -366,6 +366,40 @@ def test_hyperopt_report_deletion_persists_and_removes_current_report(tmp_path):
         assert history.json()["reports"] == []
 
 
+def test_deleting_current_hyperopt_report_promotes_remaining_result(tmp_path):
+    database_path = tmp_path / "hyperopt-report-promotion.sqlite"
+    create_app(database_path)
+    scope = "EUR/USD|ForexMasterStrategy|M15"
+    older = {"dataRevision": "revision-1", "status": "completed", "strategyClass": "ForexMasterStrategy"}
+    newer = {"dataRevision": "revision-2", "status": "completed", "strategyClass": "ForexMasterStrategy"}
+    with sqlite3.connect(database_path) as database:
+        database.execute(
+            "INSERT INTO strategy_hyperopt_reports(scope, completed_at, report_json) VALUES (?, ?, ?)",
+            (scope, "2026-10-24T12:00:00+00:00", json.dumps(newer)),
+        )
+        for revision, completed_at, item in (
+            ("revision-1", "2026-10-23T12:00:00+00:00", older),
+            ("revision-2", "2026-10-24T12:00:00+00:00", newer),
+        ):
+            database.execute(
+                "INSERT INTO strategy_hyperopt_history(scope, data_revision, completed_at, report_json) VALUES (?, ?, ?, ?)",
+                (scope, revision, completed_at, json.dumps(item)),
+            )
+
+    with TestClient(create_app(database_path)) as test_client:
+        headers = _auth_headers(test_client)
+        query = "?pair=EUR%2FUSD&timeframe=M15&strategy_class=ForexMasterStrategy"
+        response = test_client.delete(
+            f"/api/v1/hyperopt/reports{query}&data_revision=revision-2", headers=headers
+        )
+        assert response.status_code == 200, response.text
+        history = test_client.get(f"/api/v1/hyperopt/reports{query}").json()["reports"]
+        assert [entry["report"]["dataRevision"] for entry in history] == ["revision-1"]
+        current = test_client.get(f"/api/v1/hyperopt/report{query}").json()
+        assert current["available"] is True
+        assert current["report"]["dataRevision"] == "revision-1"
+
+
 def test_auto_hyperopt_approval_mode_defaults_to_automatic_and_persists(tmp_path):
     database_path = tmp_path / "auto-hyperopt-approval-mode.sqlite"
     schedule_app = create_app(database_path)

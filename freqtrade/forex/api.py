@@ -8764,19 +8764,40 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 (scope_key,),
             ).fetchone()
             current_report_is_deleted = False
+            promoted_entry: dict[str, object] | None = None
             if current_row:
                 current_report = json.loads(current_row[1])
                 current_revision = str(current_report.get("dataRevision") or current_row[0])
                 if current_revision == data_revision:
                     current_report_is_deleted = True
-                    revision_db.execute(
-                        "DELETE FROM strategy_hyperopt_reports WHERE scope = ?",
+                    # Keep the newest remaining result as the scope's current report.
+                    remaining = revision_db.execute(
+                        "SELECT completed_at, report_json FROM strategy_hyperopt_history "
+                        "WHERE scope = ? ORDER BY completed_at DESC, data_revision DESC LIMIT 1",
                         (scope_key,),
-                    )
+                    ).fetchone()
+                    if remaining:
+                        revision_db.execute(
+                            "INSERT OR REPLACE INTO strategy_hyperopt_reports(scope, completed_at, report_json) VALUES (?, ?, ?)",
+                            (scope_key, remaining[0], remaining[1]),
+                        )
+                        promoted_entry = {
+                            "completedAt": remaining[0],
+                            "report": json.loads(remaining[1]),
+                        }
+                    else:
+                        revision_db.execute(
+                            "DELETE FROM strategy_hyperopt_reports WHERE scope = ?",
+                            (scope_key,),
+                        )
             revision_db.commit()
 
         if current_report_is_deleted:
-            HYPEROPT_REPORTS.pop(scope_key, None)
+            if promoted_entry is not None:
+                HYPEROPT_REPORTS[scope_key] = promoted_entry
+            else:
+                HYPEROPT_REPORTS.pop(scope_key, None)
+            PENDING_HYPEROPT_RESULTS.pop(scope_key, None)
         return {"pair": normalized_pair, "dataRevision": data_revision, "deleted": True}
 
     @app.get("/api/v1/strategy/review")

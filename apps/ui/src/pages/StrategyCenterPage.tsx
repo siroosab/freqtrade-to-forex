@@ -41,6 +41,17 @@ function emaLabel(report: HyperoptReport): string {
   return ema?.enabled ? `${ema.timeframe} · EMA ${ema.timeperiod}` : 'EMA Off'
 }
 
+async function fetchStrategyReview(pair: string, timeframe: string, strategyClass: string) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await getStrategyReview(pair, timeframe, strategyClass)
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)))
+    }
+  }
+  return null
+}
+
 export function StrategyCenterPage() {
   const queryClient = useQueryClient()
   const selectedPairs = useUiStore((state) => state.selectedInstruments)
@@ -61,6 +72,7 @@ export function StrategyCenterPage() {
   const reportsQuery = useQuery({
     queryKey: ['hyperopt-dashboard', pairs.join(','), strategies.join(',')],
     enabled: strategies.length > 0,
+    refetchOnMount: 'always',
     queryFn: async () => {
       const scopes = pairs.flatMap((pair) => TIMEFRAMES.flatMap((timeframe) =>
         strategies.map((strategyClass) => ({ pair, timeframe, strategyClass }))))
@@ -74,7 +86,7 @@ export function StrategyCenterPage() {
             pair: scope.pair,
             reports: [],
           })),
-          getStrategyReview(scope.pair, scope.timeframe, scope.strategyClass).catch(() => null),
+          fetchStrategyReview(scope.pair, scope.timeframe, scope.strategyClass),
         ])
         return { reportResponse, historyResponse, reviewResponse, scopeIndex }
       }))
@@ -89,16 +101,17 @@ export function StrategyCenterPage() {
           && runtimeRevision.strategyClass === (reportResponse.report.strategyClass ?? reportResponse.report.strategy)
         )
         const approvedDataRevision = runtimeRevision?.hyperopt?.dataRevision
+        const matchesApproved = (report: HyperoptReport) => (
+          typeof approvedDataRevision === 'string'
+            ? report.dataRevision === approvedDataRevision || report.hyperoptId === approvedDataRevision
+            : report.dataRevision === reportResponse.report?.dataRevision
+        )
         const historyReports = historyResponse.reports.length
           ? historyResponse.reports.map((entry) => ({
               ...entry.report,
               executedAt: entry.report.executedAt ?? entry.completedAt,
               scopeIndex,
-              active: active && (
-                typeof approvedDataRevision === 'string'
-                  ? entry.report.dataRevision === approvedDataRevision
-                  : entry.report.dataRevision === reportResponse.report?.dataRevision
-              ),
+              active: active && matchesApproved(entry.report),
             }))
           : [{ ...reportResponse.report, executedAt: reportResponse.completedAt ?? reportResponse.report.executedAt, scopeIndex, active }]
         return historyReports
@@ -278,7 +291,7 @@ export function StrategyCenterPage() {
                     const runId = item.hyperoptId ?? item.dataRevision
                     const expanded = expandedRunIds.has(runId)
                     return <Fragment key={`${runId}-${item.scopeIndex}`}>
-                    <tr>
+                    <tr className={item.active ? 'hyperopt-row-active' : undefined}>
                       <td><span className={`hyperopt-rank ${originalRank === 1 ? 'best' : ''}`}>{originalRank === 1 ? '🏆' : originalRank}</span></td>
                       <td><strong className="hyperopt-pair-cell" style={{ color: paletteColor(item.pair, PAIR_COLORS) }}>{item.active ? '🟢 ' : ''}{item.pair}</strong><small className="table-subvalue hyperopt-timeframe-value">{item.timeframe}</small></td>
                       <td><span className="hyperopt-strategy-cell" style={{ color: paletteColor(strategyName, STRATEGY_COLORS) }}>{item.active ? '🟢 ' : ''}{strategyName}</span></td>
@@ -305,7 +318,7 @@ export function StrategyCenterPage() {
                             aria-label={item.active ? `Active approved result for ${strategyName}, ${item.pair}, ${item.timeframe}` : `Approve result for ${strategyName}, ${item.pair}, ${item.timeframe}`}
                             title={item.active ? 'Active approved result' : 'Approve this result'}
                           >
-                            <span aria-hidden="true">{reviewMutation.isPending ? '⏳' : '✅'}</span>
+                            <span aria-hidden="true">{reviewMutation.isPending ? '⏳' : item.active ? '🟢' : '✅'}</span>
                           </button>
                           <button
                             type="button"

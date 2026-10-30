@@ -9067,6 +9067,8 @@
 .hyperopt-row-action:focus-visible { outline:2px solid #38bdf8; outline-offset:2px; }
 .hyperopt-row-action.approve { border:1px solid rgba(74,222,128,.32); background:rgba(22,101,52,.22); }
 .hyperopt-row-action.approve.active { border-color:rgba(74,222,128,.8); background:rgba(22,101,52,.42); cursor:default; }
+.hyperopt-results-table tr.hyperopt-row-active td { background:rgba(22,101,52,.16); }
+.hyperopt-results-table tr.hyperopt-row-active td:first-child { box-shadow:inset 3px 0 0 #4ade80; }
 .hyperopt-row-action.delete { border:1px solid rgba(251,113,133,.28); background:rgba(127,29,29,.18); }
 .hyperopt-row-action:disabled { opacity:.55; cursor:not-allowed; }
 .hyperopt-results-table th { font-size:.82rem; }
