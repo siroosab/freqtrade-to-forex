@@ -142,7 +142,7 @@ export function StrategyCenterPage() {
     (pairFilter === 'All' || item.pair === pairFilter)
     && (timeframeFilter === 'All' || item.timeframe === timeframeFilter)
     && (strategyFilter === 'All' || (item.strategyClass ?? item.strategy) === strategyFilter)
-    && (objectiveFilter === 'All' || item.hyperoptLoss === objectiveFilter || item.objective === objectiveFilter)
+    && (objectiveFilter === 'All' || item.hyperoptLoss === objectiveFilter)
     && (!startDateFilter || (item.startDate ?? item.executedAt ?? '').slice(0, 10) >= startDateFilter)
     && (!endDateFilter || (item.endDate ?? item.executedAt ?? '').slice(0, 10) <= endDateFilter)
   ), [reports, pairFilter, timeframeFilter, strategyFilter, objectiveFilter, startDateFilter, endDateFilter])
@@ -166,7 +166,7 @@ export function StrategyCenterPage() {
         case 'rank': comparison = (defaultRank.get(left) ?? 0) - (defaultRank.get(right) ?? 0); break
         case 'pair': comparison = textCollator.compare(left.pair, right.pair) || textCollator.compare(left.timeframe, right.timeframe); break
         case 'strategy': comparison = textCollator.compare(left.strategyClass ?? left.strategy, right.strategyClass ?? right.strategy); break
-        case 'objective': comparison = textCollator.compare(objectiveLabel(left.objective || left.hyperoptLoss), objectiveLabel(right.objective || right.hyperoptLoss)); break
+        case 'objective': comparison = textCollator.compare(objectiveLabel(left.hyperoptLoss), objectiveLabel(right.hyperoptLoss)); break
         case 'ema': comparison = Number(Boolean(left.emaTrendCondition?.enabled)) - Number(Boolean(right.emaTrendCondition?.enabled)); break
         case 'pl': comparison = numberValue(left.validation.netPl) - numberValue(right.validation.netPl); break
         case 'winRate': comparison = numberValue(left.validation.winRate) - numberValue(right.validation.winRate); break
@@ -295,7 +295,7 @@ export function StrategyCenterPage() {
                       <td><span className={`hyperopt-rank ${originalRank === 1 ? 'best' : ''}`}>{originalRank === 1 ? '🏆' : originalRank}</span></td>
                       <td><strong className="hyperopt-pair-cell" style={{ color: paletteColor(item.pair, PAIR_COLORS) }}>{item.active ? '🟢 ' : ''}{item.pair}</strong><small className="table-subvalue hyperopt-timeframe-value">{item.timeframe}</small></td>
                       <td><span className="hyperopt-strategy-cell" style={{ color: paletteColor(strategyName, STRATEGY_COLORS) }}>{item.active ? '🟢 ' : ''}{strategyName}</span></td>
-                      <td><span className="objective-pill">🏆 {objectiveLabel(item.objective || item.hyperoptLoss)}</span></td>
+                      <td><span className="objective-pill">🏆 {objectiveLabel(item.hyperoptLoss)}</span></td>
                       <td><span className={`ema-filter-badge ${item.emaTrendCondition?.enabled ? 'ema-on' : 'ema-off'}`}>{item.emaTrendCondition?.enabled ? `📈 ${emaLabel(item)}` : '📉 EMA Off'}</span></td>
                       <td><strong className={`hyperopt-pl-value ${netPl >= 0 ? 'positive' : 'negative'}`}>{netPl >= 0 ? '+' : '-'}{Math.abs(netPl).toFixed(2)}</strong></td>
                       <td><span className={`hyperopt-win-badge ${winRate >= 50 ? 'positive' : 'negative'}`}>{winRate.toFixed(2)}%</span></td>
@@ -363,7 +363,7 @@ export function StrategyCenterPage() {
                             <span><small>🕒 Hyperopt executed</small><strong>{item.executedAt ? new Date(item.executedAt).toLocaleString() : 'Not recorded'}</strong></span>
                             <span><small>🗓️ Research range</small><strong>{item.startDate && item.endDate ? `${item.startDate} → ${item.endDate} UTC` : item.historyMode === 'days' ? `Rolling ${item.historyValue} days` : item.historyMode === 'candles' ? `${item.historyValue} requested candles` : 'Not recorded'}</strong></span>
                             <span><small>🕯️ Hyperopt candles</small><strong>{item.candleCount ?? item.steps ?? 'Not recorded'}</strong></span>
-                            <span><small>🏆 Objective</small><strong>{objectiveLabel(item.objective || item.hyperoptLoss)}</strong></span>
+                            <span><small>🏆 Objective</small><strong>{objectiveLabel(item.hyperoptLoss)}</strong></span>
                             <span><small>🛑 Stop loss</small><strong>{item.stopLoss ? `${item.stopLoss.mode}: ${item.stopLoss.value}${item.stopLoss.unit ? ` ${item.stopLoss.unit}` : ''}${item.stopLoss.optimized ? ' (optimized)' : ''}` : 'Not recorded'}</strong></span>
                           </div>
                         </td>
