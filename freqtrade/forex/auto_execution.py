@@ -431,6 +431,7 @@ class OandaAutoStrategyExecutor:
             raise AutoExecutionError(f"OANDA returned no current quote for {pair}")
         price = price_values[0]
         if not price.tradeable:
+            self._mark_processed(instrument, candle_time)
             raise AutoExecutionError(f"{pair} is not currently tradeable")
         strategy_trades = [trade for trade in open_trades if trade.get("instrument") == instrument]
         automated_trades = [trade for trade in strategy_trades if _is_automated_trade(trade)]

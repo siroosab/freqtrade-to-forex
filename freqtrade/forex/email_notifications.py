@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import email.message
+import hashlib
+import html
 import json
 import os
 import re
@@ -10,6 +12,7 @@ import smtplib
 import ssl
 import tempfile
 from pathlib import Path
+from typing import Mapping
 
 
 GMAIL_SMTP_HOST = "smtp.gmail.com"
@@ -25,6 +28,112 @@ EMAIL_EVENT_TYPES = (
     "manual_order_failed",
     "manual_trade_closed",
 )
+
+EMAIL_DUPLICATE_WINDOW_SECONDS = 30 * 60
+
+
+def notification_fingerprint(
+    event_type: str,
+    title: str,
+    details: Mapping[str, object],
+) -> str:
+    """Build a stable key that ignores timestamps and presentation-only fields."""
+    ignored_keys = {"time", "updated", "timestamp", "cycle", "cycle time"}
+    stable_details = [
+        (str(key).strip().lower(), str(value).strip())
+        for key, value in sorted(details.items(), key=lambda item: str(item[0]).lower())
+        if str(key).strip().lower() not in ignored_keys
+    ]
+    payload = json.dumps(
+        {"eventType": event_type, "title": title, "details": stable_details},
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def is_duplicate_email_notification(
+    sent_at_by_fingerprint: dict[str, float],
+    fingerprint: str,
+    now: float,
+    window_seconds: int = EMAIL_DUPLICATE_WINDOW_SECONDS,
+) -> bool:
+    expired = [
+        key
+        for key, sent_at in sent_at_by_fingerprint.items()
+        if now - sent_at >= window_seconds
+    ]
+    for key in expired:
+        sent_at_by_fingerprint.pop(key, None)
+    previous = sent_at_by_fingerprint.get(fingerprint)
+    if previous is not None and now - previous < window_seconds:
+        return True
+    sent_at_by_fingerprint[fingerprint] = now
+    return False
+
+
+def build_email_notification_html(
+    title: str,
+    details: Mapping[str, object],
+    *,
+    event_type: str = "",
+) -> str:
+    normalized_title = title.casefold()
+    if (
+        "failed" in event_type
+        or event_type.endswith("_error")
+        or "failed" in normalized_title
+        or "blocked" in normalized_title
+        or "error" in normalized_title
+    ):
+        accent = "#dc2626"
+        icon = "&#9888;"
+        eyebrow = "ACTION REQUIRED"
+    elif "closed" in normalized_title or "completed" in normalized_title or "opened" in normalized_title:
+        accent = "#059669"
+        icon = "&#9989;"
+        eyebrow = "TRADE UPDATE"
+    else:
+        accent = "#2563eb"
+        icon = "&#8505;"
+        eyebrow = "SYSTEM NOTIFICATION"
+
+    rows = []
+    for key, value in details.items():
+        display_value = html.escape(str(value)).replace("\n", "<br>")
+        rows.append(
+            "<tr>"
+            "<td style=\"width:34%;padding:12px 14px;border-bottom:1px solid #e2e8f0;"
+            "color:#64748b;font-size:13px;font-weight:700;vertical-align:top\">"
+            f"{html.escape(str(key))}</td>"
+            "<td style=\"padding:12px 14px;border-bottom:1px solid #e2e8f0;"
+            "color:#0f172a;font-size:14px;line-height:1.45\">"
+            f"{display_value}</td>"
+            "</tr>"
+        )
+
+    return (
+        "<div style=\"margin:0;padding:24px;background:#f1f5f9;"
+        "font-family:Segoe UI,Arial,sans-serif;color:#0f172a\">"
+        "<div style=\"max-width:680px;margin:auto;background:#ffffff;border-radius:16px;"
+        "overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 8px 24px rgba(15,23,42,.08)\">"
+        "<div style=\"padding:22px 24px;background:#0f172a;color:#ffffff;border-top:5px solid "
+        f"{accent}\">"
+        "<div style=\"font-size:11px;letter-spacing:1.4px;font-weight:800;color:#cbd5e1\">"
+        f"{eyebrow}</div>"
+        "<div style=\"margin-top:9px;font-size:22px;font-weight:800;line-height:1.25\">"
+        f"<span style=\"margin-right:8px\">{icon}</span>{html.escape(title)}</div>"
+        "<div style=\"margin-top:7px;font-size:13px;color:#94a3b8\">FX Control</div>"
+        "</div>"
+        "<div style=\"padding:18px 20px 20px\">"
+        "<table role=\"presentation\" style=\"width:100%;border-collapse:collapse;"
+        "border-radius:10px;overflow:hidden\">"
+        + "".join(rows)
+        + "</table></div>"
+        "<div style=\"padding:14px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;"
+        "color:#64748b;font-size:12px\">Automated notification from FX Control</div>"
+        "</div></div>"
+    )
 
 
 class EmailNotificationError(ValueError):

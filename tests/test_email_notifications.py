@@ -14,8 +14,11 @@ from freqtrade.forex.email_notifications import (
     GMAIL_SMTP_HOST,
     GMAIL_SMTP_PORT,
     EmailNotificationError,
+    build_email_notification_html,
     default_email_notification_settings,
+    is_duplicate_email_notification,
     load_email_notification_settings,
+    notification_fingerprint,
     save_email_notification_settings,
     send_gmail_email,
     validate_email_notification_settings,
@@ -221,6 +224,50 @@ def test_gmail_authentication_error_does_not_expose_app_password(monkeypatch):
             "<p>Hello</p>",
         )
     assert "abcdefghijklmnop" not in str(error.value)
+
+
+def test_duplicate_email_notification_is_suppressed_by_stable_fingerprint():
+    sent_at = {}
+    details = {
+        "Pair": "SUGAR/USD",
+        "Side": "—",
+        "Status": "blocked",
+        "Reason": "SUGAR/USD is not currently tradeable",
+        "Time": "2026-10-29T19:39:18+00:00",
+    }
+    fingerprint = notification_fingerprint(
+        "auto_trade_failed",
+        "Automatic trade was not completed",
+        details,
+    )
+
+    assert not is_duplicate_email_notification(sent_at, fingerprint, 1000.0, 1800)
+    details["Time"] = "2026-10-29T19:40:00+00:00"
+    repeated_fingerprint = notification_fingerprint(
+        "auto_trade_failed",
+        "Automatic trade was not completed",
+        details,
+    )
+    assert repeated_fingerprint == fingerprint
+    assert is_duplicate_email_notification(sent_at, repeated_fingerprint, 1200.0, 1800)
+    assert not is_duplicate_email_notification(sent_at, repeated_fingerprint, 3000.0, 1800)
+
+
+def test_email_html_is_structured_escaped_and_status_styled():
+    html_message = build_email_notification_html(
+        "Automatic trade was not completed",
+        {
+            "Pair": "SUGAR/USD",
+            "Reason": "Trade blocked <script>alert(1)</script>",
+        },
+        event_type="auto_trade_failed",
+    )
+
+    assert "ACTION REQUIRED" in html_message
+    assert "#dc2626" in html_message
+    assert "SUGAR/USD" in html_message
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_message
+    assert "FX Control" in html_message
 
 
 def test_email_notification_api_saves_app_password_without_returning_it(monkeypatch, tmp_path):

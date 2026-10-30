@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time as stdlib_time
 import uuid
 from contextlib import suppress
 from contextvars import ContextVar
@@ -54,8 +55,11 @@ from freqtrade.forex.email_notifications import (
     GMAIL_SMTP_HOST,
     GMAIL_SMTP_PORT,
     EmailNotificationError,
+    build_email_notification_html,
     default_email_notification_settings,
+    is_duplicate_email_notification,
     load_email_notification_settings,
+    notification_fingerprint,
     save_email_notification_settings,
     send_gmail_email,
     validate_email_notification_settings,
@@ -651,6 +655,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     app.state.trailing_recovery_tasks = {}
     app.state.trailing_recovery_status = {}
     app.state.email_notification_tasks = set()
+    app.state.email_notification_sent_at = {}
     strategy_execution_state_path = Path(
         os.environ.get(
             "OANDA_AUTO_EXECUTION_STATE_PATH",
@@ -858,19 +863,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 event_type,
             )
             return
-        rows = "".join(
-            "<tr><th style=\"padding:8px;text-align:left;color:#64748b\">"
-            f"{html.escape(str(key))}</th><td style=\"padding:8px;color:#0f172a\">"
-            f"{html.escape(str(value))}</td></tr>"
-            for key, value in details.items()
-        )
-        message = (
-            "<div style=\"font-family:Arial,sans-serif;max-width:640px;margin:auto\">"
-            "<div style=\"padding:20px;border-radius:16px;background:#0f172a;color:#f8fafc\">"
-            f"<h2 style=\"margin:0\">{html.escape(title)}</h2>"
-            "<p style=\"color:#94a3b8\">FX Control event notification</p></div>"
-            "<table style=\"width:100%;border-collapse:collapse;margin-top:12px\">"
-            f"{rows}</table></div>"
+        message = build_email_notification_html(
+            title,
+            details,
+            event_type=event_type,
         )
         try:
             await asyncio.to_thread(
@@ -897,6 +893,18 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             or not isinstance(events, dict)
             or events.get(event_type) is not True
         ):
+            return
+        fingerprint = notification_fingerprint(event_type, title, details)
+        if is_duplicate_email_notification(
+            app.state.email_notification_sent_at,
+            fingerprint,
+            stdlib_time.time(),
+        ):
+            logger.info(
+                "Suppressing duplicate %s email notification for 30 minutes: %s",
+                event_type,
+                title,
+            )
             return
         task = asyncio.create_task(notify_email_event(event_type, title, details))
         app.state.email_notification_tasks.add(task)
