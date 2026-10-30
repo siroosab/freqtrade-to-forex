@@ -278,7 +278,7 @@ export function StrategyCenterPage() {
           </section>
 
           <section className="panel hyperopt-results-panel">
-            <div className="panel-header"><div><p className="eyebrow">Saved Hyperopt rankings</p><h3>📊 Best configurations</h3></div><span className="pill neutral">Sorted by {sortLabel} {tableSort.direction === 'asc' ? '↑' : '↓'}</span></div>
+            <div className="panel-header"><div><p className="eyebrow">Saved Hyperopt rankings</p><h3>📊 Best configurations</h3></div><div className="hyperopt-panel-tools"><span className="pill neutral">Sorted by {sortLabel} {tableSort.direction === 'asc' ? '↑' : '↓'}</span><button type="button" className="quiet-button" onClick={() => void reportsQuery.refetch()} disabled={reportsQuery.isFetching} title="Reload saved results without refreshing the page">{reportsQuery.isFetching ? '⏳ Refreshing…' : '🔄 Refresh'}</button></div></div>
             <div className="strategy-table-wrap">
               <table className="positions-table hyperopt-results-table">
                 <thead><tr><th>{sortHeader('rank', 'Rank')}</th><th>{sortHeader('pair', 'Pair · timeframe')}</th><th>{sortHeader('strategy', 'Strategy')}</th><th>{sortHeader('objective', 'Objective')}</th><th>{sortHeader('ema', 'EMA filter')}</th><th>{sortHeader('pl', 'Validation P/L')}</th><th>{sortHeader('winRate', 'Win rate')}</th><th>{sortHeader('trades', 'Trades')}</th><th><span className="hyperopt-sort-header">Actions</span></th></tr></thead>
@@ -363,6 +363,7 @@ export function StrategyCenterPage() {
                             <span><small>🕒 Hyperopt executed</small><strong>{item.executedAt ? new Date(item.executedAt).toLocaleString() : 'Not recorded'}</strong></span>
                             <span><small>🗓️ Research range</small><strong>{item.startDate && item.endDate ? `${item.startDate} → ${item.endDate} UTC` : item.historyMode === 'days' ? `Rolling ${item.historyValue} days` : item.historyMode === 'candles' ? `${item.historyValue} requested candles` : 'Not recorded'}</strong></span>
                             <span><small>🕯️ Hyperopt candles</small><strong>{item.candleCount ?? item.steps ?? 'Not recorded'}</strong></span>
+                            <span><small>🏆 Objective</small><strong>{objectiveLabel(item.objective || item.hyperoptLoss)}</strong></span>
                             <span><small>🛑 Stop loss</small><strong>{item.stopLoss ? `${item.stopLoss.mode}: ${item.stopLoss.value}${item.stopLoss.unit ? ` ${item.stopLoss.unit}` : ''}${item.stopLoss.optimized ? ' (optimized)' : ''}` : 'Not recorded'}</strong></span>
                           </div>
                         </td>

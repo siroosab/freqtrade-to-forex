@@ -9062,6 +9062,7 @@
 .hyperopt-results-table th:last-child,
 .hyperopt-results-table td:last-child { width:150px; min-width:150px; text-align:center; white-space:nowrap; }
 .hyperopt-row-actions { display:flex; align-items:center; justify-content:center; gap:6px; }
+.hyperopt-panel-tools { display:flex; align-items:center; gap:10px; }
 .hyperopt-row-action { width:38px; height:38px; min-width:38px; display:inline-grid; place-items:center; padding:0; border-radius:10px; font-size:19px; line-height:1; cursor:pointer; transition:transform .15s ease, border-color .15s ease, background .15s ease; }
 .hyperopt-row-action:hover:not(:disabled) { transform:translateY(-1px) scale(1.04); }
 .hyperopt-row-action:focus-visible { outline:2px solid #38bdf8; outline-offset:2px; }
