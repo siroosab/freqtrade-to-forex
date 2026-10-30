@@ -9043,8 +9043,10 @@
   scrollbar-gutter: stable;
 }
 .hyperopt-results-table {
-  min-width: 1050px;
+  min-width: 900px;
 }
+.hyperopt-results-table th,
+.hyperopt-results-table td { padding-left:6px; padding-right:6px; }
 .hyperopt-results-table th { white-space:nowrap; }
 .hyperopt-results-table td { vertical-align:middle; }
 .table-subvalue { display:block; margin-top:4px; color:#7dd3fc; }
@@ -9060,8 +9062,8 @@
 /* Hyperopt dashboard ranking details */
 .hyperopt-results-table th { padding-top:14px; padding-bottom:14px; }
 .hyperopt-results-table th:last-child,
-.hyperopt-results-table td:last-child { width:150px; min-width:150px; text-align:center; white-space:nowrap; }
-.hyperopt-row-actions { display:flex; align-items:center; justify-content:center; gap:6px; }
+.hyperopt-results-table td:last-child { width:96px; min-width:96px; text-align:center; white-space:nowrap; }
+.hyperopt-row-actions { display:flex; align-items:center; justify-content:center; gap:4px; }
 .hyperopt-panel-tools { display:flex; align-items:center; gap:10px; }
 .hyperopt-row-action { width:38px; height:38px; min-width:38px; display:inline-grid; place-items:center; padding:0; border-radius:10px; font-size:19px; line-height:1; cursor:pointer; transition:transform .15s ease, border-color .15s ease, background .15s ease; }
 .hyperopt-row-action:hover:not(:disabled) { transform:translateY(-1px) scale(1.04); }
@@ -9085,7 +9087,7 @@
 .hyperopt-results-table tbody tr { border-bottom:1px solid rgba(148,163,184,.08); }
 .hyperopt-results-table tbody tr:hover { background:rgba(56,189,248,.08); }
 .hyperopt-detail-row td { padding:0 14px 14px !important; }
-.hyperopt-detail-grid { display:grid; grid-template-columns:repeat(5,minmax(140px,1fr)); gap:10px; padding:12px; border:1px solid rgba(56,189,248,.18); border-radius:12px; background:rgba(15,23,42,.72); }
+.hyperopt-detail-grid { display:grid; grid-template-columns:repeat(6,minmax(120px,1fr)); gap:10px; padding:12px; border:1px solid rgba(56,189,248,.18); border-radius:12px; background:rgba(15,23,42,.72); }
 .hyperopt-detail-grid span { display:flex; flex-direction:column; gap:5px; min-width:0; }
 .hyperopt-detail-grid small { color:#94a3b8; }
 .hyperopt-detail-grid strong { color:#e2e8f0; overflow-wrap:anywhere; font-size:.78rem; }
