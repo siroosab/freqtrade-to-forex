@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   deleteHyperoptReport,
   getAvailableStrategies,
@@ -42,6 +42,7 @@ function emaLabel(report: HyperoptReport): string {
 }
 
 export function StrategyCenterPage() {
+  const queryClient = useQueryClient()
   const selectedPairs = useUiStore((state) => state.selectedInstruments)
   const [pairFilter, setPairFilter] = useState('All')
   const [timeframeFilter, setTimeframeFilter] = useState('All')
@@ -87,12 +88,17 @@ export function StrategyCenterPage() {
           && runtimeRevision.timeframe.toUpperCase() === reportResponse.report.timeframe.toUpperCase()
           && runtimeRevision.strategyClass === (reportResponse.report.strategyClass ?? reportResponse.report.strategy)
         )
+        const approvedDataRevision = runtimeRevision?.hyperopt?.dataRevision
         const historyReports = historyResponse.reports.length
           ? historyResponse.reports.map((entry) => ({
               ...entry.report,
               executedAt: entry.report.executedAt ?? entry.completedAt,
               scopeIndex,
-              active: active && entry.report.dataRevision === reportResponse.report?.dataRevision,
+              active: active && (
+                typeof approvedDataRevision === 'string'
+                  ? entry.report.dataRevision === approvedDataRevision
+                  : entry.report.dataRevision === reportResponse.report?.dataRevision
+              ),
             }))
           : [{ ...reportResponse.report, executedAt: reportResponse.completedAt ?? reportResponse.report.executedAt, scopeIndex, active }]
         return historyReports
@@ -103,6 +109,7 @@ export function StrategyCenterPage() {
   const reviewMutation = useMutation({
     mutationFn: saveStrategyReview,
     onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['strategy-review'] })
       await reportsQuery.refetch()
     },
   })

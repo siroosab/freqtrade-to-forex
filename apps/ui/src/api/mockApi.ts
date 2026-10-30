@@ -240,6 +240,7 @@ export type StrategyReview = {
     strategyClass: string
     approvedAt: string
     hyperopt?: Record<string, unknown> & {
+      dataRevision?: string
       parameters?: Record<string, string | number | boolean>
       bestParameters?: Record<string, string | number | boolean>
       minimal_roi?: Record<string, number>
