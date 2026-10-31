@@ -12,9 +12,10 @@ import pandas as pd
 
 from freqtrade.forex.conditions import normalize_approved_ema_trend_condition
 from freqtrade.forex.config import OandaSettings
+from freqtrade.forex.market_calendar import get_active_calendar, instrument_schedule
 from freqtrade.forex.market_hours import market_schedule
 from freqtrade.forex.models import OandaHomeConversion, OandaInstrument, OandaPrice
-from freqtrade.forex.oanda import OandaAPIError, OandaClient
+from freqtrade.forex.oanda import OandaAPIError, OandaClient, OandaMarketNotTradeableError
 from freqtrade.forex.risk import units_for_fixed_risk
 from freqtrade.forex.strategy_execution import (
     FreqtradeStrategyAdapter,
@@ -61,6 +62,45 @@ def _risk_with_approved_stop_loss(
     if stop_pips is None:
         return risk
     return {**risk, "stopLoss": str(stop_pips), "stopLossMode": "pips"}
+
+
+def _market_closed_result(
+    pair: str,
+    timeframe: str,
+    reason: str,
+    *,
+    reopens_at: str | None = None,
+    **details: object,
+) -> dict[str, object]:
+    """A closed instrument is an expected state, not an error, so it is never emailed."""
+    result: dict[str, object] = {
+        "pair": pair,
+        "timeframe": timeframe,
+        "status": "market_closed",
+        "reason": reason,
+        **details,
+    }
+    if reopens_at:
+        result["nextMarketOpenAt"] = reopens_at
+    return result
+
+
+def _calendar_closure(instrument: str, now: datetime) -> tuple[str, str] | None:
+    """Return (reason, reopening time) when the calendar says this instrument is closed."""
+    if not get_active_calendar().custom:
+        return None
+    schedule = instrument_schedule(instrument, now)
+    if schedule is None or schedule["open"]:
+        return None
+    holiday = schedule["holidayName"]
+    reopens_at = schedule["nextTransitionAt"].isoformat()
+    reason = (
+        f"{instrument.replace('_', '/')} is closed for {holiday}; it reopens at {reopens_at}."
+        if holiday
+        else f"{instrument.replace('_', '/')} is outside its scheduled trading hours; "
+        f"it reopens at {reopens_at}."
+    )
+    return reason, reopens_at
 
 
 def _is_pre_close_window(now: datetime) -> bool:
@@ -243,6 +283,8 @@ class OandaAutoStrategyExecutor:
                     account,
                     open_trades,
                 )
+            except OandaMarketNotTradeableError as exc:
+                result = _market_closed_result(pair, timeframe, str(exc))
             except (AutoExecutionError, OandaAPIError, OSError, InvalidOperation, ValueError) as exc:
                 result = {
                     "pair": pair,
@@ -426,13 +468,24 @@ class OandaAutoStrategyExecutor:
                 parameters.get("stopLoss"),
                 use_approved_setting=True,
             )
+        closure = _calendar_closure(instrument, datetime.now(UTC))
+        if closure is not None:
+            self._mark_processed(instrument, candle_time)
+            return _market_closed_result(
+                pair, timeframe, closure[0], reopens_at=closure[1], candleTime=candle_time
+            )
         price_values = await self.client.get_prices((instrument,))
         if not price_values:
             raise AutoExecutionError(f"OANDA returned no current quote for {pair}")
         price = price_values[0]
         if not price.tradeable:
             self._mark_processed(instrument, candle_time)
-            raise AutoExecutionError(f"{pair} is not currently tradeable")
+            return _market_closed_result(
+                pair,
+                timeframe,
+                f"{pair} is not currently tradeable (market closed or halted at OANDA).",
+                candleTime=candle_time,
+            )
         strategy_trades = [trade for trade in open_trades if trade.get("instrument") == instrument]
         automated_trades = [trade for trade in strategy_trades if _is_automated_trade(trade)]
         take_profit_configured = bool(str(risk.get("takeProfit") or "").strip())
@@ -584,6 +637,15 @@ class OandaAutoStrategyExecutor:
                     "tag": _AUTO_TRADE_TAG,
                     "comment": "approved-strategy",
                 },
+            )
+        except OandaMarketNotTradeableError as exc:
+            return _market_closed_result(
+                pair,
+                timeframe,
+                str(exc),
+                signal=signal.value,
+                candleTime=candle_time,
+                signalPrice=signal_price,
             )
         except (OandaAPIError, OSError, InvalidOperation, ValueError) as exc:
             return {

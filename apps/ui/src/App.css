@@ -8914,6 +8914,58 @@
   background: rgba(127, 29, 29, 0.18);
 }
 
+.market-calendar-panel textarea {
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.74rem;
+}
+
+.market-calendar-details {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 10px;
+}
+
+.market-calendar-details > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.market-calendar-details table {
+  width: 100%;
+  margin-top: 10px;
+  border-collapse: collapse;
+  font-size: 0.74rem;
+}
+
+.market-calendar-details th,
+.market-calendar-details td {
+  padding: 4px 8px;
+  text-align: left;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.market-calendar-prompt {
+  max-height: 360px;
+  overflow: auto;
+  padding: 12px;
+  border-radius: 10px;
+  font-size: 0.72rem;
+  white-space: pre-wrap;
+  background: rgba(15, 23, 42, 0.5);
+}
+
+.market-calendar-upload {
+  display: grid;
+  gap: 12px;
+}
+
+.market-calendar-upload ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
 @media (max-width: 760px) {
   .email-connection-grid,
   .email-event-grid,

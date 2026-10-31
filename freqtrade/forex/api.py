@@ -67,6 +67,18 @@ from freqtrade.forex.email_notifications import (
 from freqtrade.forex.health import OandaHealthCheck
 from freqtrade.forex.historical import HistoricalCandleStore
 from freqtrade.forex.ledger import PaperLedger
+from freqtrade.forex.market_calendar import (
+    MarketCalendarError,
+    build_calendar,
+    calendar_summary,
+    delete_market_calendar,
+    get_active_calendar,
+    is_market_closed_reason,
+    load_market_calendar,
+    parse_calendar_text,
+    save_market_calendar,
+    set_active_calendar,
+)
 from freqtrade.forex.market_hours import market_open_cooldown, market_schedule
 from freqtrade.forex.models import OandaEnvironment, OandaInstrument
 from freqtrade.forex.oanda import (
@@ -691,6 +703,19 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         logger.exception("Email notification settings could not be loaded")
         email_notification_settings = default_email_notification_settings()
     app.state.email_notification_settings_path = email_notification_settings_path
+    market_calendar_path = Path(
+        os.environ.get(
+            "OANDA_MARKET_CALENDAR_PATH",
+            str(ledger_path.parent / "market-calendar.json"),
+        )
+    )
+    try:
+        set_active_calendar(load_market_calendar(market_calendar_path))
+    except MarketCalendarError:
+        logger.exception(
+            "Stored OANDA market calendar is invalid; using the built-in weekly schedule"
+        )
+        set_active_calendar(None)
     app.state.email_trade_close_monitor_task = None
     email_trade_close_monitor_state: dict[str, object] = {
         "initialized": False,
@@ -1760,6 +1785,18 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     for result in state.get("results", [])
                     if isinstance(result, dict) and result.get("status") != "already_processed"
                 ]
+                latest_status_by_pair: dict[object, object] = {}
+                for previous in previous_results:
+                    latest_status_by_pair.setdefault(previous.get("pair"), previous.get("status"))
+                # A closed market repeats every cycle; keep one entry until the state changes.
+                visible_results = [
+                    result
+                    for result in visible_results
+                    if not (
+                        result.get("status") == "market_closed"
+                        and latest_status_by_pair.get(result.get("pair")) == "market_closed"
+                    )
+                ]
                 state["results"] = (visible_results + previous_results)[:50]
                 state["lastError"] = None
                 state["lastCycleAt"] = datetime.now(timezone.utc).isoformat()
@@ -1786,7 +1823,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 "Time": state["lastCycleAt"],
                             },
                         )
-                    elif status in {"not_filled", "close_not_filled", "blocked"}:
+                    elif status in {"not_filled", "close_not_filled", "blocked"} and not (
+                        is_market_closed_reason(result.get("reason", ""))
+                    ):
                         queue_email_notification(
                             "auto_trade_failed",
                             "Automatic trade was not completed",
@@ -1843,14 +1882,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 state["lastError"] = str(exc)
                 state["lastCycleAt"] = datetime.now(timezone.utc).isoformat()
                 write_strategy_execution_state(state)
-                queue_email_notification(
-                    "auto_execution_error",
-                    "Automatic execution cycle failed",
-                    {
-                        "Reason": str(exc),
-                        "Time": state["lastCycleAt"],
-                    },
-                )
+                if not is_market_closed_reason(exc):
+                    queue_email_notification(
+                        "auto_execution_error",
+                        "Automatic execution cycle failed",
+                        {
+                            "Reason": str(exc),
+                            "Time": state["lastCycleAt"],
+                        },
+                    )
             await asyncio.sleep(15)
 
     def reset_pair_research_state(pair: str, strategy_class: str, timeframe: str) -> None:
@@ -2724,8 +2764,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         scheduled_open = bool(schedule["scheduledOpen"])
         broker_closed = scheduled_open and broker_tradeable is False
         is_open = scheduled_open and broker_tradeable is True
+        holiday_name = schedule.get("holidayName")
+        scheduled_reason = schedule.get("closureReason")
         closure_reason = (
-            "broker_closed" if broker_closed else "weekend" if not scheduled_open else None
+            "broker_closed"
+            if broker_closed
+            else (scheduled_reason or "weekend")
+            if not scheduled_open
+            else None
         )
         state = (
             "broker_closed"
@@ -2743,6 +2789,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "brokerTradeable": broker_tradeable,
             "brokerStatusKnown": broker_tradeable is not None,
             "closureReason": closure_reason,
+            "holidayName": None if broker_closed else holiday_name,
+            "nextTransitionReason": None
+            if broker_closed
+            else schedule.get("nextTransitionReason"),
             "updatedAt": datetime.now(UTC).isoformat(),
             "nextTransition": None if broker_closed else schedule["nextTransition"],
             "nextTransitionAt": None if broker_closed else schedule["nextTransitionAt"],
@@ -5207,6 +5257,93 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             raise HTTPException(
                 status_code=502, detail=f"Average-entry order rejected by broker: {exc}"
             ) from exc
+
+    def require_calendar_admin(user_role: str | None, session_token: str | None) -> None:
+        session_user = resolve_session_user(session_token)
+        if session_user is None:
+            raise HTTPException(status_code=401, detail="Missing or invalid session token")
+        if user_role != session_user["role"]:
+            raise HTTPException(
+                status_code=403, detail="Forbidden: session role does not match request role"
+            )
+        if user_role != "admin":
+            raise HTTPException(status_code=403, detail="Administrator role is required")
+
+    @app.get("/api/v1/markets/calendar")
+    async def get_market_calendar(
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict[str, object]:
+        require_calendar_admin(user_role, session_token)
+        return calendar_summary(get_active_calendar())
+
+    @app.post("/api/v1/markets/calendar")
+    async def save_market_calendar_endpoint(
+        payload: dict,
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict[str, object]:
+        validate_write_access(user_role, csrf_token, session_token)
+        if user_role != "admin":
+            raise HTTPException(status_code=403, detail="Administrator role is required")
+        content = payload.get("content")
+        validate_only = bool(payload.get("validateOnly", False))
+        try:
+            if not isinstance(content, str):
+                raise MarketCalendarError(["Send the calendar JSON text in the 'content' field"])
+            calendar = build_calendar(parse_calendar_text(content))
+            if not validate_only:
+                calendar = save_market_calendar(market_calendar_path, calendar)
+        except MarketCalendarError as exc:
+            record_audit_event(
+                "markets.calendar_rejected",
+                details={"issues": exc.issues[:5]},
+                role=user_role,
+                allowed=False,
+            )
+            raise HTTPException(
+                status_code=400, detail={"message": str(exc), "issues": exc.issues}
+            ) from exc
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500, detail=f"The calendar could not be saved: {exc}"
+            ) from exc
+        if not validate_only:
+            set_active_calendar(calendar)
+            record_audit_event(
+                "markets.calendar_updated",
+                details={
+                    "validUntil": calendar.valid_until.isoformat() if calendar.valid_until else None,
+                    "closureCount": len(calendar.closures),
+                },
+                role=user_role,
+                allowed=True,
+            )
+        summary = calendar_summary(calendar)
+        summary["validateOnly"] = validate_only
+        return summary
+
+    @app.delete("/api/v1/markets/calendar")
+    async def reset_market_calendar(
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict[str, object]:
+        validate_write_access(user_role, csrf_token, session_token)
+        if user_role != "admin":
+            raise HTTPException(status_code=403, detail="Administrator role is required")
+        try:
+            delete_market_calendar(market_calendar_path)
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500, detail=f"The calendar could not be removed: {exc}"
+            ) from exc
+        set_active_calendar(None)
+        record_audit_event(
+            "markets.calendar_reset", details={}, role=user_role, allowed=True
+        )
+        return calendar_summary(get_active_calendar())
 
     @app.get("/api/v1/notifications/email")
     async def get_email_notification_settings(

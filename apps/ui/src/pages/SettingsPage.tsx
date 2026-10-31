@@ -10,6 +10,7 @@ import {
   sendGmailSmtpTestEmail,
   type EmailNotificationEvent,
 } from '../api/mockApi'
+import { MarketCalendarPanel } from '../components/MarketCalendarPanel'
 import { useUiStore } from '../store/useUiStore'
 
 const emailEventDetails: Record<EmailNotificationEvent, { icon: string; title: string; description: string }> = {
@@ -26,12 +27,12 @@ const emailEventDetails: Record<EmailNotificationEvent, { icon: string; title: s
   auto_trade_failed: {
     icon: '⚠️',
     title: 'Trade blocked or not filled',
-    description: 'Failed automatic entries/exits with the broker or risk-policy reason.',
+    description: 'Failed automatic entries/exits with the broker or risk-policy reason. Closed-market and holiday skips are never emailed.',
   },
   auto_execution_error: {
     icon: '🚨',
     title: 'Automatic execution error',
-    description: 'Unexpected errors that stop an automatic execution cycle.',
+    description: 'Unexpected errors that stop an automatic execution cycle (not market-closed pauses).',
   },
   auto_hyperopt_started: {
     icon: '🔬',
@@ -385,6 +386,8 @@ export function SettingsPage() {
           </p>
         </div>
       </section>
+
+      <MarketCalendarPanel />
     </>
   )
 }

@@ -2307,3 +2307,42 @@ def test_approved_hyperopt_stop_loss_is_risk_default_until_operator_override(
     assert explicit_override.json()["stopLossOverride"] is True
     assert after_override.json()["stopLoss"] == "20"
     assert after_override.json()["stopLossSource"] == "operator-config"
+
+
+@pytest.mark.asyncio
+async def test_calendar_holiday_closure_returns_market_closed_without_ordering(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from freqtrade.forex.market_calendar import build_calendar, set_active_calendar
+
+    _strategy_directory(tmp_path, monkeypatch)
+    now = datetime.now(UTC)
+    start = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    end = (now + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    calendar = build_calendar(
+        {
+            "schemaVersion": 1,
+            "validFrom": (now - timedelta(days=30)).date().isoformat(),
+            "validUntil": (now + timedelta(days=30)).date().isoformat(),
+            "closuresTimezone": "UTC",
+            "weekly": {
+                "forex": {
+                    "timezone": "UTC",
+                    "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                    "open": "00:00",
+                    "close": "23:59",
+                }
+            },
+            "closures": [{"group": "forex", "name": "Test holiday", "start": start, "end": end}],
+        }
+    )
+    set_active_calendar(calendar)
+    try:
+        client = FakeOandaClient(_candles("long"))
+        results = await _executor(client).run_cycle()
+    finally:
+        set_active_calendar(None)
+
+    assert results[0]["status"] == "market_closed"
+    assert client.orders == []

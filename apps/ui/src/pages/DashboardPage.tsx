@@ -46,6 +46,7 @@ function formatExecutionResultStatus(status: string): { label: string; icon: str
     trailing_update_failed: { label: 'Trailing stop update failed', icon: '⚠️', tone: 'error' },
     pre_close_protection: { label: 'Pre-close protection active', icon: '🛡️', tone: 'warning' },
     market_open_cooldown: { label: 'Market-open pause active', icon: '🌅', tone: 'warning' },
+    market_closed: { label: 'Market closed (holiday or weekly break)', icon: '🌙', tone: 'neutral' },
     already_processed: { label: 'Already processed', icon: '🔁', tone: 'neutral' },
     no_entry: { label: 'No entry signal', icon: '⏸️', tone: 'neutral' },
   }
@@ -658,10 +659,10 @@ export function DashboardPage() {
                   ? `⚠️ FX closing soon · ${marketCountdown ?? 'under 1m'} · London ${londonTransition ?? '—'}`
                   : `🟢 FX market open · closes in ${marketCountdown ?? '—'} · London ${londonTransition ?? '—'}`
                 : marketStatus?.state === 'closed_weekly'
-                  ? `🌙 FX market closed · opens in ${marketCountdown ?? '—'} · London ${londonTransition ?? '—'}`
-                  : marketStatus?.state === 'broker_closed'
-                    ? '🏖️ Broker closed · holiday or halt possible'
-                    : marketStatus?.scheduledOpen
+                  ? `${marketStatus.closureReason === 'holiday' ? `🎌 FX holiday closure${marketStatus.holidayName ? ` · ${marketStatus.holidayName}` : ''}` : '🌙 FX market closed'} · opens in ${marketCountdown ?? '—'} ·                   London ${londonTransition ?? '—'}`
+                                   : marketStatus?.state === 'broker_closed'
+                                     ? '🏖️ Broker closed · holiday or halt possible'
+                                     : marketStatus?.scheduledOpen
                       ? `🟡 Broker status unknown · scheduled close in ${marketCountdown ?? '—'} · London ${londonTransition ?? '—'}`
                       : `🌙 FX market closed · opens in ${marketCountdown ?? '—'} · London ${londonTransition ?? '—'}`}
           </div>
@@ -984,9 +985,9 @@ export function DashboardPage() {
                 <div className="pre-close-protection-banner" role="status" aria-live="polite">
                   <strong>🌅 MARKET-OPEN PAUSE ON</strong>
                   <span>
-                    Automatic entries pause for the first hour after the weekly FX market opens,
-                    to reduce reopening volatility and avoid stale candles from market holidays.
-                    {marketOpenCountdown ? ` Entries resume in approximately ${marketOpenCountdown}.` : ' The timer activates at Sunday 17:00 New York time.'}
+                    Automatic entries pause for the first hour after the FX market opens, including
+                    reopenings after holiday closures, to reduce reopening volatility and avoid stale candles.
+                    {marketOpenCountdown ? ` Entries resume in approximately ${marketOpenCountdown}.` : ' The timer starts at the next market open from the OANDA calendar.'}
                   </span>
                 </div>
               )}
@@ -1001,8 +1002,8 @@ export function DashboardPage() {
                   </strong>
                   <span>
                     {autoExecution?.enabled
-                      ? 'No new strategy entries in the final 3 hours; pending orders are cancelled and profitable open trades get a close trailing stop.'
-                      : 'This safeguard will run while automation is enabled: pause entries, cancel pending orders, and tighten profitable trades during the final 3 hours.'}
+                      ? 'No new strategy entries in the final 3 hours before the weekly close or a holiday/early close; pending orders are cancelled and profitable open trades get a close trailing stop.'
+                      : 'This safeguard will run while automation is enabled: pause entries, cancel pending orders, and tighten profitable trades during the final 3 hours before a weekly or holiday close.'}
                   </span>
                 </div>
               )}

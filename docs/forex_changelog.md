@@ -14,6 +14,18 @@
 
 # تاریخچه پیشرفت پروژه فارکس
 
+## OANDA market-hours calendar
+
+- ماژول `freqtrade/forex/market_calendar.py`: تقویم هفتگی، تعطیلات و early close از JSON
+  (ساخته‌شده توسط ChatGPT از دو صفحه‌ی OANDA UK)، با اعتبارسنجی، ذخیره‌ی اتمیک
+  (`OANDA_MARKET_CALENDAR_PATH`) و خطاهای قابل فهم. فایل نامعتبر هرگز جایگزین تقویم قبلی نمی‌شود.
+- endpointهای ادمین `GET/POST/DELETE /api/v1/markets/calendar` (`validateOnly` برای پیش‌نمایش).
+- `market_schedule`، cooldown بعد از بازگشایی و محافظ pre-close اکنون تعطیلات را رعایت می‌کنند.
+- executor وضعیت `market_closed` برمی‌گرداند؛ برای نماد بسته ایمیل خطا ارسال نمی‌شود و
+  نتیجه‌ی تکراری در لیست ثبت نمی‌شود.
+- Settings: پنل «Market hours & holiday calendar» با آپلود/paste، نمایش expandable و راهنمای
+  انگلیسی + prompt ChatGPT. Dashboard: نام تعطیلی در بنر و متن محافظ‌ها.
+
 ## 2026-09-23 — Operational hardening
 
 - `PaperLedger.backup_to` با SQLite online backup و جایگزینی اتمیک اضافه شد.

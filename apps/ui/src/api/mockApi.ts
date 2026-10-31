@@ -81,7 +81,9 @@ export type MarketStatus = {
   scheduledOpen: boolean
   brokerTradeable: boolean | null
   brokerStatusKnown: boolean
-  closureReason: 'broker_closed' | 'weekend' | null
+  closureReason: 'broker_closed' | 'weekend' | 'holiday' | null
+  holidayName?: string | null
+  nextTransitionReason?: 'weekly' | 'holiday' | null
   updatedAt: string
   nextTransition: 'open' | 'close' | null
   nextTransitionAt: string | null
@@ -1239,6 +1241,70 @@ export async function saveEmailNotificationSettings(
     throw new Error(`Could not save email notifications: ${detail}`)
   }
   return response.json() as Promise<EmailNotificationSettings>
+}
+
+export type MarketCalendarDocument = {
+  schemaVersion: number
+  source: string
+  generatedAt: string | null
+  validFrom: string | null
+  validUntil: string | null
+  closuresTimezone: string
+  weekly: Record<string, { timezone: string; days: string[]; open: string; close: string }>
+  closures: Array<{ group: string; name: string; start: string; end: string }>
+}
+export type MarketCalendarSummary = {
+  status: 'built_in' | 'active' | 'expiring' | 'expired'
+  message: string
+  source: string
+  validFrom: string | null
+  validUntil: string | null
+  daysRemaining: number | null
+  uploadedAt: string | null
+  closureCount: number
+  warnings: string[]
+  calendar: MarketCalendarDocument | null
+  validateOnly?: boolean
+}
+
+async function readCalendarError(response: Response): Promise<string[]> {
+  try {
+    const body = (await response.json()) as { detail?: string | { message?: string; issues?: string[] } }
+    if (typeof body.detail === 'string') return [body.detail]
+    if (body.detail?.issues?.length) return body.detail.issues
+    if (body.detail?.message) return [body.detail.message]
+  } catch { /* fall through to the status */ }
+  return [`HTTP ${response.status}`]
+}
+
+export class MarketCalendarRequestError extends Error {
+  issues: string[]
+  constructor(issues: string[]) {
+    super(issues.join('; '))
+    this.issues = issues
+  }
+}
+
+export async function getMarketCalendar(): Promise<MarketCalendarSummary> {
+  const response = await fetch(buildApiUrl('/api/v1/markets/calendar'))
+  if (!response.ok) throw new MarketCalendarRequestError(await readCalendarError(response))
+  return response.json() as Promise<MarketCalendarSummary>
+}
+
+export async function submitMarketCalendar(content: string, validateOnly: boolean): Promise<MarketCalendarSummary> {
+  const response = await fetch(buildApiUrl('/api/v1/markets/calendar'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content, validateOnly }),
+  })
+  if (!response.ok) throw new MarketCalendarRequestError(await readCalendarError(response))
+  return response.json() as Promise<MarketCalendarSummary>
+}
+
+export async function resetMarketCalendar(): Promise<MarketCalendarSummary> {
+  const response = await fetch(buildApiUrl('/api/v1/markets/calendar'), { method: 'DELETE' })
+  if (!response.ok) throw new MarketCalendarRequestError(await readCalendarError(response))
+  return response.json() as Promise<MarketCalendarSummary>
 }
 
 export async function sendGmailSmtpTestEmail(settings: {
