@@ -4,6 +4,8 @@ import { persist, createJSONStorage } from 'zustand/middleware'
 type ExecutionMode = 'Dry-run' | 'Practice' | 'Live' | 'Backtest'
 type UserRole = 'viewer' | 'operator' | 'admin'
 type AlertLevel = 'info' | 'warning' | 'critical'
+export type UiColorPalette = 'ocean' | 'forest' | 'violet'
+export type UiColorMode = 'dark' | 'light'
 
 type UiAlert = {
   id: string
@@ -63,8 +65,12 @@ type UiState = {
   accountFeed: AccountFeed | null
   ordersFeed: OrdersFeed | null
   selectedInstruments: string[]
+  colorPalette: UiColorPalette
+  colorMode: UiColorMode
   setConnectionState: (state: UiState['connectionState']) => void
   setUserRole: (role: UserRole) => void
+  setColorPalette: (palette: UiColorPalette) => void
+  setColorMode: (mode: UiColorMode) => void
   addAlert: (alert: Omit<UiAlert, 'id' | 'time'>) => void
   setMarketFeed: (snapshot: MarketFeed) => void
   setAccountFeed: (snapshot: AccountFeed) => void
@@ -120,8 +126,12 @@ export const useUiStore = create<UiState>()(
       accountFeed: null,
       ordersFeed: null,
       selectedInstruments: DEFAULT_INSTRUMENTS,
+      colorPalette: 'ocean',
+      colorMode: 'dark',
       setConnectionState: (state) => set({ connectionState: state }),
       setUserRole: (role) => set({ userRole: role }),
+      setColorPalette: (palette) => set({ colorPalette: palette }),
+      setColorMode: (mode) => set({ colorMode: mode }),
       addAlert: (alert) =>
         set((state) => ({
           alerts: [{ id: `${alert.title}-${Date.now()}`, time: new Date().toISOString(), ...alert }, ...state.alerts].slice(0, 8),
@@ -148,6 +158,8 @@ export const useUiStore = create<UiState>()(
       storage: createJSONStorage(() => safeStorage),
       partialize: (state) => ({
         selectedInstruments: state.selectedInstruments,
+        colorPalette: state.colorPalette,
+        colorMode: state.colorMode,
       }),
       version: 1,
     },
