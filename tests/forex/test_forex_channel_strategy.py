@@ -30,10 +30,18 @@ def test_channel_strategy_builds_parallel_channels_and_signals() -> None:
     df = strategy.populate_exit_trend(df, {"pair": "EUR/USD"})
 
     assert {1, -1}.issubset(set(df["channel_type"]))
+    assert set(df["channel_type"]) <= {1, -1, 2}
+    assert {1, -1}.issubset(set(df["channel_type"]))
     inside = df.dropna(subset=["channel_upper"])
+    # No gaps: the channel exists on every candle after warm-up.
     assert len(inside) == len(df) - strategy.channel_length.value + 1
-    assert (inside["close"] <= inside["channel_upper"] + 1e-9).all()
-    assert (inside["close"] >= inside["channel_lower"] - 1e-9).all()
+    assert inside.index.max() - inside.index.min() + 1 == len(inside)
+    # Mid line is continuous: each move equals the previous bar's segment slope.
+    step = inside["channel_mid"].diff().iloc[1:]
+    assert np.allclose(step, inside["channel_slope"].shift(1).iloc[1:], atol=1e-9)
+    # Upper and lower are parallel and enclose every candle.
+    assert (inside["channel_upper"] > inside["channel_mid"]).all()
+    assert (inside["channel_lower"] < inside["channel_mid"]).all()
     assert (inside["high"] <= inside["channel_upper"] + 1e-9).all()
     assert (inside["low"] >= inside["channel_lower"] - 1e-9).all()
     assert df["enter_long"].any()

@@ -1,4 +1,4 @@
-"""Forex strategy that trades parallel regression channels (up, down, range, undefined)."""
+"""Forex strategy that trades one continuous parallel channel (up, down, range)."""
 
 import numpy as np
 import talib.abstract as ta
@@ -8,7 +8,7 @@ from pandas import DataFrame, Series
 from freqtrade.forex.features import apply_entry_signals, copy_strategy_parameters
 from freqtrade.strategy import DecimalParameter, IntParameter, IStrategy
 
-CHANNEL_UNDEFINED = 0
+_HOLD = 0
 CHANNEL_UP = 1
 CHANNEL_DOWN = -1
 CHANNEL_RANGE = 2
@@ -67,61 +67,97 @@ def classify_candidates(
     range_drift: float,
     min_r2: float,
 ) -> np.ndarray:
-    """Per-bar candidate channel type from window drift measured in ATR units."""
+    """Per-bar candidate type; ``_HOLD`` means "keep the current channel direction"."""
     with np.errstate(divide="ignore", invalid="ignore"):
         drift = slope * (length - 1) / atr
-    types = np.full(len(slope), CHANNEL_UNDEFINED, dtype=int)
-    types[(drift >= trend_drift) & (r2 >= min_r2)] = CHANNEL_UP
-    types[(drift <= -trend_drift) & (r2 >= min_r2)] = CHANNEL_DOWN
+        strong = r2 >= min_r2
+    types = np.full(len(slope), _HOLD, dtype=int)
+    types[(drift >= trend_drift) & strong] = CHANNEL_UP
+    types[(drift <= -trend_drift) & strong] = CHANNEL_DOWN
     types[np.abs(drift) <= range_drift] = CHANNEL_RANGE
     return types
 
 
 def build_channels(
+    high: np.ndarray,
+    low: np.ndarray,
+    atr: np.ndarray,
     cand_type: np.ndarray,
     slope: np.ndarray,
     end_value: np.ndarray,
-    up_offset: np.ndarray,
-    dn_offset: np.ndarray,
+    length: int,
     confirm_bars: int,
+    shrink_atr: float = 0.05,
+    min_half_atr: float = 0.5,
 ) -> dict[str, np.ndarray]:
-    """Draw a continuous channel and track its confirmed type.
+    """Build one continuous channel that only ever changes direction.
 
-    The two parallel lines exist on every bar (like an Ichimoku cloud): the regression
-    line of the trailing window, widened to enclose all of its candles. A new type only
-    replaces the current one after persisting for ``confirm_bars`` bars; until then the
-    previous type stays, and the market is ``undefined`` when no type was ever confirmed
-    or the candidate is undefined for that long.
+    The channel is a centre line with a fixed slope per segment plus two parallel
+    lines. When a new direction is confirmed (``confirm_bars``) the centre line keeps
+    its current value and only its slope changes, so consecutive channels always join.
+    Half-widths widen instantly to enclose each candle and narrow gradually
+    (``shrink_atr`` * ATR per bar) toward the trailing ``length``-bar requirement.
     """
     size = len(cand_type)
-    ch_type = np.zeros(size, dtype=int)
+    ch_type = np.full(size, CHANNEL_RANGE, dtype=int)
+    ch_slope = np.full(size, np.nan)
+    mid = np.full(size, np.nan)
+    upper = np.full(size, np.nan)
+    lower = np.full(size, np.nan)
     changed = np.zeros(size, dtype=bool)
-    active = CHANNEL_UNDEFINED
-    pending_type = CHANNEL_UNDEFINED
+
+    valid = np.flatnonzero(np.isfinite(slope) & np.isfinite(atr))
+    if len(valid) == 0:
+        return {
+            "channel_type": ch_type,
+            "channel_slope": ch_slope,
+            "channel_mid": mid,
+            "channel_upper": upper,
+            "channel_lower": lower,
+            "channel_change": changed,
+        }
+
+    start = int(valid[0])
+    active = cand_type[start] if cand_type[start] != _HOLD else CHANNEL_RANGE
+    step = slope[start] if active in (CHANNEL_UP, CHANNEL_DOWN) else 0.0
+    centre = end_value[start]
+    up_half = max(high[start] - centre, min_half_atr * atr[start])
+    dn_half = max(centre - low[start], min_half_atr * atr[start])
+    res_high = np.zeros(size)
+    res_low = np.zeros(size)
+    pending_type = _HOLD
     pending_count = 0
 
-    for i in range(size):
-        if np.isnan(slope[i]):
-            continue
-        cand = cand_type[i]
-        if cand == active:
-            pending_count = 0
-        else:
-            if cand == pending_type:
-                pending_count += 1
-            else:
-                pending_type = cand
-                pending_count = 1
-            if pending_count >= confirm_bars:
-                active = cand
+    for i in range(start, size):
+        if i > start:
+            centre += step
+            cand = cand_type[i]
+            if cand in (_HOLD, active):
                 pending_count = 0
-                changed[i] = active != CHANNEL_UNDEFINED
+            else:
+                pending_count = pending_count + 1 if cand == pending_type else 1
+                pending_type = cand
+                if pending_count >= confirm_bars:
+                    active = cand
+                    pending_count = 0
+                    step = slope[i] if active in (CHANNEL_UP, CHANNEL_DOWN) else 0.0
+                    changed[i] = active != CHANNEL_RANGE
+            res_high[i] = high[i] - centre
+            res_low[i] = centre - low[i]
+            first = max(start, i - length + 1)
+            floor = min_half_atr * atr[i]
+            target_up = max(res_high[first : i + 1].max(), floor)
+            target_dn = max(res_low[first : i + 1].max(), floor)
+            up_half = max(target_up, up_half - shrink_atr * atr[i])
+            dn_half = max(target_dn, dn_half - shrink_atr * atr[i])
+        else:
+            res_high[i] = high[i] - centre
+            res_low[i] = centre - low[i]
         ch_type[i] = active
-
-    ch_slope = slope.copy()
-    mid = end_value.copy()
-    upper = end_value + up_offset
-    lower = end_value - dn_offset
+        ch_slope[i] = step
+        mid[i] = centre
+        upper[i] = centre + up_half
+        lower[i] = centre - dn_half
 
     return {
         "channel_type": ch_type,
@@ -178,7 +214,7 @@ class ForexChannelStrategy(IStrategy):
             "channel_lower": {"color": "red"},
         },
         "subplots": {
-            "Channel type (1 up, -1 down, 2 range, 0 undefined)": {
+            "Channel type (1 up, -1 down, 2 range)": {
                 "channel_type": {"color": "blue"},
             },
         },
@@ -207,7 +243,7 @@ class ForexChannelStrategy(IStrategy):
             float(self.min_r2.value),
         )
         channels = build_channels(
-            cand, slope, end_value, up_off, dn_off, int(self.confirm_bars.value)
+            high, low, atr, cand, slope, end_value, length, int(self.confirm_bars.value)
         )
         for name, values in channels.items():
             dataframe[name] = values
