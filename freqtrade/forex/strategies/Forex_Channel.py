@@ -195,6 +195,7 @@ class ForexChannelStrategy(IStrategy):
     confirm_bars = IntParameter(1, 10, default=3, space="buy")
     pivot_len = IntParameter(2, 10, default=4, space="buy")
     touch_frac = DecimalParameter(0.1, 0.5, default=0.25, decimals=2, space="buy")
+    use_change_entries = IntParameter(0, 1, default=1, space="buy")
     use_pullback_entries = IntParameter(0, 1, default=1, space="buy")
     hyperopt_search_bounds = {
         "channel_length": (30, 150),
@@ -204,6 +205,7 @@ class ForexChannelStrategy(IStrategy):
         "confirm_bars": (1, 10),
         "pivot_len": (2, 10),
         "touch_frac": (0.1, 0.5),
+        "use_change_entries": (0, 1),
         "use_pullback_entries": (0, 1),
     }
 
@@ -262,7 +264,9 @@ class ForexChannelStrategy(IStrategy):
         changed = dataframe["channel_change"].astype(bool)
         long_signal = changed & channel_type.eq(CHANNEL_UP)
         short_signal = changed & channel_type.eq(CHANNEL_DOWN)
-
+        if not int(self.use_change_entries.value):
+            long_signal = long_signal & False
+            short_signal = short_signal & False
         if int(self.use_pullback_entries.value):
             width = dataframe["channel_upper"] - dataframe["channel_lower"]
             drift_back = dataframe["channel_slope"] * pivot

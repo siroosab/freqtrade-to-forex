@@ -49,6 +49,23 @@ def test_channel_strategy_builds_parallel_channels_and_signals() -> None:
     assert df.loc[df["channel_type"].eq(1) & df["channel_change"], "enter_long"].all()
 
 
+def test_channel_change_entries_can_be_switched_off() -> None:
+    def entries(**values):
+        strategy = load_strategy("ForexChannelStrategy", "15m", "EUR/USD", parameter_values=values)
+        df = strategy.populate_indicators(_frame(), {"pair": "EUR/USD"})
+        return strategy.populate_entry_trend(df, {"pair": "EUR/USD"}), df
+
+    both, _ = entries()
+    neither, _ = entries(use_change_entries=0, use_pullback_entries=0)
+    pullback_only, df = entries(use_change_entries=0)
+
+    assert both["enter_long"].any()
+    assert not neither["enter_long"].any() and not neither["enter_short"].any()
+    on_change = df["channel_change"].astype(bool)
+    assert not (pullback_only["enter_long"] & on_change & ~both["enter_long"]).any()
+    assert pullback_only["enter_long"].sum() <= both["enter_long"].sum()
+
+
 def test_channel_strategy_exposes_hyperopt_parameters() -> None:
     strategy = load_strategy(
         "ForexChannelStrategy", "15m", "EUR/USD", parameter_values={"channel_length": 40}
