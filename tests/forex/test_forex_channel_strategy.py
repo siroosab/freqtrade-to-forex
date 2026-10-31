@@ -1,0 +1,45 @@
+import numpy as np
+import pandas as pd
+
+from freqtrade.forex.strategy_execution import load_strategy
+
+
+def _frame() -> pd.DataFrame:
+    rng = np.random.default_rng(1)
+    n = 900
+    trend = np.concatenate(
+        [np.linspace(0, 6, 300), np.linspace(6, -2, 300), np.full(300, -2.0)]
+    )
+    close = 100 + trend + np.sin(np.arange(n) / 4) * 0.4 + rng.normal(0, 0.05, n)
+    return pd.DataFrame(
+        {
+            "date": pd.date_range("2026-01-01", periods=n, freq="15min", tz="UTC"),
+            "open": close,
+            "high": close + 0.2,
+            "low": close - 0.2,
+            "close": close,
+            "volume": 1.0,
+        }
+    )
+
+
+def test_channel_strategy_builds_parallel_channels_and_signals() -> None:
+    strategy = load_strategy("ForexChannelStrategy", "15m", "EUR/USD")
+    df = strategy.populate_indicators(_frame(), {"pair": "EUR/USD"})
+    df = strategy.populate_entry_trend(df, {"pair": "EUR/USD"})
+    df = strategy.populate_exit_trend(df, {"pair": "EUR/USD"})
+
+    assert {1, -1}.issubset(set(df["channel_type"]))
+    inside = df.dropna(subset=["channel_upper"])
+    assert (inside["channel_upper"] >= inside["channel_lower"]).all()
+    assert df["enter_long"].any()
+    assert df["enter_short"].any()
+    assert df.loc[df["channel_type"].eq(1) & df["channel_change"], "enter_long"].all()
+
+
+def test_channel_strategy_exposes_hyperopt_parameters() -> None:
+    strategy = load_strategy(
+        "ForexChannelStrategy", "15m", "EUR/USD", parameter_values={"channel_length": 40}
+    )
+    assert strategy.channel_length.value == 40
+    assert set(strategy.hyperopt_search_bounds) >= {"channel_length", "trend_drift"}
