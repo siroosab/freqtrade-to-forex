@@ -311,6 +311,13 @@ setting `FOREX_STRATEGIES_DIR` to that folder. The built-in EMA strategy can
 also be selected with `--strategy ema`. To bypass and replace cached candles,
 add `--refresh-data`. `cache-clear` accepts optional `--pair` and `--timeframe`
 filters; without them, it clears the entire candle cache.
+
+The built-in `ForexHybridStrategy` combines Forex Master band-reversal entries
+with chained-EMA direction filters and exits on either the opposite band or an
+EMA bias reversal. It is an experimental 15-minute strategy: its default ROI
+schedule is disabled and its stoploss is 2%, so validate and tune risk settings
+for the selected pair, spread, and leverage before live use.
+
 The non-interactive config-only step can also be rerun safely:
 
 ```bash

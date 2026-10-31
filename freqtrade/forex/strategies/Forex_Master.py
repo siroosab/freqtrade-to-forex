@@ -4,6 +4,8 @@ from copy import deepcopy
 
 import pandas as pd
 from pandas import DataFrame
+
+from freqtrade.forex.features import add_chained_ema_indicators, apply_entry_signals
 from freqtrade.strategy import DecimalParameter, IntParameter, IStrategy
 
 
@@ -139,4 +141,57 @@ class ForexMasterStrategy(IStrategy):
             & (previous_close > lower_exit.shift(1))
             & (dataframe["adx_fast"] >= dataframe["adx_slow"])
         ).fillna(False)
+        return dataframe
+
+
+class ForexHybridStrategy(ForexMasterStrategy):
+    """Trade Master band reversals only when the chained EMA structure agrees."""
+
+    minimal_roi = {}
+    stoploss = -0.02
+
+    ema_chain_timeperiod = IntParameter(3, 14, default=7, space="buy")
+    ema_alignment_threshold = IntParameter(15, 25, default=18, space="buy")
+    hyperopt_search_bounds = {
+        **ForexMasterStrategy.hyperopt_search_bounds,
+        "ema_chain_timeperiod": (3, 30),
+        "ema_alignment_threshold": (10, 29),
+    }
+
+    def __init__(self, config: dict | None = None) -> None:
+        super().__init__(config)
+        self.ema_chain_timeperiod = deepcopy(type(self).ema_chain_timeperiod)
+        self.ema_alignment_threshold = deepcopy(type(self).ema_alignment_threshold)
+
+    def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        dataframe = super().populate_indicators(dataframe, metadata)
+        add_chained_ema_indicators(
+            dataframe,
+            ema_count=30,
+            timeperiod=int(self.ema_chain_timeperiod.value),
+        )
+        dataframe["ema_midpoint"] = (dataframe["ema_x_2"] + dataframe["ema_x_31"]) / 2
+        threshold = self.ema_alignment_threshold.value
+        dataframe["ema_bullish"] = (
+            (dataframe["close"] > dataframe["ema_midpoint"])
+            & (dataframe["count_low"] >= threshold)
+            & (dataframe["count_low"] > dataframe["count_hi"])
+        )
+        dataframe["ema_bearish"] = (
+            (dataframe["close"] < dataframe["ema_midpoint"])
+            & (dataframe["count_hi"] >= threshold)
+            & (dataframe["count_hi"] > dataframe["count_low"])
+        )
+        return dataframe
+
+    def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        dataframe = super().populate_entry_trend(dataframe, metadata)
+        long_signal = dataframe["enter_long"] & dataframe["ema_bullish"].fillna(False)
+        short_signal = dataframe["enter_short"] & dataframe["ema_bearish"].fillna(False)
+        return apply_entry_signals(dataframe, long_signal, short_signal, self.timeframe)
+
+    def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        dataframe = super().populate_exit_trend(dataframe, metadata)
+        dataframe["exit_long"] |= dataframe["ema_bearish"].fillna(False)
+        dataframe["exit_short"] |= dataframe["ema_bullish"].fillna(False)
         return dataframe

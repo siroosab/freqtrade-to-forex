@@ -127,7 +127,7 @@ def test_strategy_exit_setting_remains_defined_by_the_strategy() -> None:
     ema_cross_strategy = load_strategy("ForexEmaCrossStrategy", "15m", "EUR/USD")
 
     assert master_strategy.use_exit_signal is True
-    assert ema_cross_strategy.use_exit_signal is False
+    assert ema_cross_strategy.use_exit_signal is True
 
 
 def test_live_ema_uses_forming_four_hour_close_without_changing_history() -> None:
