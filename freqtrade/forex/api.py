@@ -10175,6 +10175,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         def icons() -> FileResponse:
             return FileResponse(ui_dir / "icons.svg")
 
+        # Client-side routes (e.g. /login, /market) must serve the SPA on direct load/reload.
+        @app.get("/{spa_path:path}", response_class=HTMLResponse, include_in_schema=False)
+        def spa_fallback(spa_path: str) -> Response:
+            if spa_path == "api" or spa_path.startswith(("api/", "assets/")):
+                raise HTTPException(status_code=404, detail="Not Found")
+            return HTMLResponse(_render_ui_index(ui_index))
+
     return app
 
 
