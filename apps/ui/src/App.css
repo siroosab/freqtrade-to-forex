@@ -9048,7 +9048,9 @@
 .hyperopt-filter-panel { margin-bottom: 18px; border-color: rgba(148,163,184,.16); background: linear-gradient(145deg, rgba(23,38,65,.96), rgba(17,29,49,.92)); }
 .hyperopt-filter-heading { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
 .hyperopt-filter-heading div { display:flex; align-items:center; gap:8px; color:#e2e8f0; }
-.hyperopt-filter-heading small { color:#94a3b8; }
+.hyperopt-filter-heading small { color:#94a3b8; margin-inline-start:auto; margin-inline-end:12px; }
+.hyperopt-filter-panel .inline-error { margin-bottom:14px; display:flex; flex-direction:column; align-items:flex-start; gap:6px; }
+.hyperopt-filter-panel .inline-error p { margin:0; }
 .hyperopt-filters { display:grid; grid-template-columns:repeat(4,minmax(120px,1fr)) repeat(2,minmax(150px,1fr)) auto; gap:12px; align-items:end; }
 .hyperopt-filters label { display:flex; flex-direction:column; gap:7px; color:#94a3b8; font-size:.72rem; font-weight:700; }
 .hyperopt-filters select,

@@ -96,20 +96,22 @@ export function StrategyCenterPage() {
       const scopes = pairs.flatMap((pair) => TIMEFRAMES.flatMap((timeframe) =>
         strategies.map((strategyClass) => ({ pair, timeframe, strategyClass }))))
       const responses = await Promise.all(scopes.map(async (scope, scopeIndex) => {
+        let failed = false
         const [reportResponse, historyResponse, reviewResponse] = await Promise.all([
-          withRetry(() => getHyperoptReport(scope.pair, scope.strategyClass, scope.timeframe)).catch(() => ({
-            pair: scope.pair,
-            available: false as const,
-          })),
-          withRetry(() => getHyperoptReports(scope.pair, scope.strategyClass, scope.timeframe)).catch(() => ({
-            pair: scope.pair,
-            reports: [],
-          })),
+          withRetry(() => getHyperoptReport(scope.pair, scope.strategyClass, scope.timeframe)).catch(() => {
+            failed = true
+            return { pair: scope.pair, available: false as const }
+          }),
+          withRetry(() => getHyperoptReports(scope.pair, scope.strategyClass, scope.timeframe)).catch(() => {
+            failed = true
+            return { pair: scope.pair, reports: [] }
+          }),
           fetchStrategyReview(scope.pair, scope.timeframe, scope.strategyClass),
         ])
-        return { reportResponse, historyResponse, reviewResponse, scopeIndex }
+        return { reportResponse, historyResponse, reviewResponse, scopeIndex, failed }
       }))
-      return responses.flatMap(({ reportResponse, historyResponse, reviewResponse, scopeIndex }) => {
+      const failedScopes = responses.filter((item) => item.failed).length
+      const rows = responses.flatMap(({ reportResponse, historyResponse, reviewResponse, scopeIndex }) => {
         if (!reportResponse.available || !reportResponse.report) return []
         const runtimeRevision = reviewResponse?.approvedRevision
         const active = Boolean(
@@ -135,6 +137,7 @@ export function StrategyCenterPage() {
           : [{ ...reportResponse.report, executedAt: reportResponse.completedAt ?? reportResponse.report.executedAt, scopeIndex, active }]
         return historyReports
       })
+      return { rows, failedScopes, totalScopes: scopes.length }
     },
   })
 
@@ -152,7 +155,22 @@ export function StrategyCenterPage() {
     },
   })
 
-  const reports = reportsQuery.data ?? []
+  const reports = reportsQuery.data?.rows ?? []
+  const failedScopes = reportsQuery.data?.failedScopes ?? 0
+  const isRefreshing = reportsQuery.isFetching || savedPairsQuery.isFetching || strategyCatalogQuery.isFetching
+  const loadErrors = [
+    strategyCatalogQuery.isError && 'Strategy list could not be loaded.',
+    lossFunctionsQuery.isError && 'Objective list could not be loaded.',
+    savedPairsQuery.isError && 'Saved pairs could not be loaded; only selected pairs are shown.',
+    reportsQuery.isError && 'Saved Hyperopt results could not be loaded.',
+    failedScopes > 0 && `${failedScopes} of ${reportsQuery.data?.totalScopes ?? 0} result requests failed; some saved results may be missing.`,
+  ].filter((message): message is string => Boolean(message))
+  const refreshAll = () => {
+    void strategyCatalogQuery.refetch()
+    void lossFunctionsQuery.refetch()
+    void savedPairsQuery.refetch()
+    void queryClient.invalidateQueries({ queryKey: ['hyperopt-dashboard'] })
+  }
   const availablePairs = ['All', ...Array.from(new Set(reports.map((item) => item.pair))).sort()]
   const availableStrategies = ['All', ...Array.from(new Set(reports.map((item) => item.strategyClass ?? item.strategy))).sort()]
   const availableObjectives = ['All', ...(lossFunctionsQuery.data?.options ?? [])]
@@ -240,7 +258,14 @@ export function StrategyCenterPage() {
         <div className="hyperopt-filter-heading">
           <div><span>🎛️</span><strong>Analytical filters</strong></div>
           <small>{filtered.length} saved results</small>
+          <button type="button" className="quiet-button" onClick={refreshAll} disabled={isRefreshing}>{isRefreshing ? '⏳ Refreshing…' : '🔄 Refresh'}</button>
         </div>
+        {loadErrors.length > 0 && (
+          <div className="inline-error" role="alert">
+            {loadErrors.map((message) => <p key={message}>⚠️ {message}</p>)}
+            <button type="button" className="quiet-button" onClick={refreshAll} disabled={isRefreshing}>Retry</button>
+          </div>
+        )}
         <div className="hyperopt-filters">
           <label>Pair<select value={pairFilter} onChange={(event) => setPairFilter(event.target.value)}>{availablePairs.map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Timeframe<select value={timeframeFilter} onChange={(event) => setTimeframeFilter(event.target.value)}>{['All', ...TIMEFRAMES].map((value) => <option key={value}>{value}</option>)}</select></label>
