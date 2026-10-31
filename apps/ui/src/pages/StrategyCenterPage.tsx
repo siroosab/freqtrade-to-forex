@@ -6,15 +6,13 @@ import {
   getHyperoptLossFunctions,
   getHyperoptReport,
   getHyperoptReports,
-  getHyperoptSavedPairs,
+  getHyperoptSavedScopes,
   getStrategyReview,
   saveStrategyReview,
   type HyperoptReport,
 } from '../api/mockApi'
-import { useUiStore } from '../store/useUiStore'
 
 const TIMEFRAMES = ['M15', 'M30', 'H1', 'H4']
-const DEFAULT_PAIRS = ['AUD/USD', 'USD/JPY', 'EUR/USD', 'GBP/USD']
 const PAIR_COLORS = ['#38bdf8', '#fbbf24', '#4ade80', '#c084fc', '#fb7185', '#22d3ee', '#a3e635', '#f97316']
 const STRATEGY_COLORS = ['#c4b5fd', '#67e8f9', '#86efac', '#fde68a', '#fda4af', '#93c5fd', '#d8b4fe', '#6ee7b7']
 
@@ -68,7 +66,6 @@ async function fetchStrategyReview(pair: string, timeframe: string, strategyClas
 
 export function StrategyCenterPage() {
   const queryClient = useQueryClient()
-  const selectedPairs = useUiStore((state) => state.selectedInstruments)
   const [pairFilter, setPairFilter] = useState('All')
   const [timeframeFilter, setTimeframeFilter] = useState('All')
   const [strategyFilter, setStrategyFilter] = useState('All')
@@ -80,21 +77,17 @@ export function StrategyCenterPage() {
 
   const strategyCatalogQuery = useQuery({ queryKey: ['strategy-catalog'], queryFn: getAvailableStrategies })
   const lossFunctionsQuery = useQuery({ queryKey: ['hyperopt-loss-functions'], queryFn: getHyperoptLossFunctions })
-  const savedPairsQuery = useQuery({ queryKey: ['hyperopt-saved-pairs'], queryFn: getHyperoptSavedPairs, refetchOnMount: 'always' })
-  const pairs = Array.from(new Set([
-    ...(selectedPairs.length ? selectedPairs : DEFAULT_PAIRS),
-    ...(savedPairsQuery.data ?? []),
-  ]))
-  const strategies = strategyCatalogQuery.data?.map((item) => item.name) ?? []
+  const savedScopesQuery = useQuery({ queryKey: ['hyperopt-saved-pairs'], queryFn: getHyperoptSavedScopes, refetchOnMount: 'always' })
+  const savedScopes = savedScopesQuery.data
+  const scopeKey = (savedScopes ?? []).map((item) => `${item.pair}|${item.strategyClass}|${item.timeframe}`).join(',')
 
   const reportsQuery = useQuery({
-    queryKey: ['hyperopt-dashboard', pairs.join(','), strategies.join(',')],
-    enabled: strategies.length > 0,
+    queryKey: ['hyperopt-dashboard', scopeKey],
+    enabled: savedScopes !== undefined,
     placeholderData: keepPreviousData,
     refetchOnMount: 'always',
     queryFn: async () => {
-      const scopes = pairs.flatMap((pair) => TIMEFRAMES.flatMap((timeframe) =>
-        strategies.map((strategyClass) => ({ pair, timeframe, strategyClass }))))
+      const scopes = savedScopes ?? []
       const responses = await Promise.all(scopes.map(async (scope, scopeIndex) => {
         let failed = false
         const [reportResponse, historyResponse, reviewResponse] = await Promise.all([
@@ -157,18 +150,18 @@ export function StrategyCenterPage() {
 
   const reports = reportsQuery.data?.rows ?? []
   const failedScopes = reportsQuery.data?.failedScopes ?? 0
-  const isRefreshing = reportsQuery.isFetching || savedPairsQuery.isFetching || strategyCatalogQuery.isFetching
+  const isRefreshing = reportsQuery.isFetching || savedScopesQuery.isFetching || strategyCatalogQuery.isFetching
   const loadErrors = [
     strategyCatalogQuery.isError && 'Strategy list could not be loaded.',
     lossFunctionsQuery.isError && 'Objective list could not be loaded.',
-    savedPairsQuery.isError && 'Saved pairs could not be loaded; only selected pairs are shown.',
+    savedScopesQuery.isError && 'Saved results list could not be loaded.',
     reportsQuery.isError && 'Saved Hyperopt results could not be loaded.',
     failedScopes > 0 && `${failedScopes} of ${reportsQuery.data?.totalScopes ?? 0} result requests failed; some saved results may be missing.`,
   ].filter((message): message is string => Boolean(message))
   const refreshAll = () => {
     void strategyCatalogQuery.refetch()
     void lossFunctionsQuery.refetch()
-    void savedPairsQuery.refetch()
+    void savedScopesQuery.refetch()
     void queryClient.invalidateQueries({ queryKey: ['hyperopt-dashboard'] })
   }
   const availablePairs = ['All', ...Array.from(new Set(reports.map((item) => item.pair))).sort()]
@@ -268,7 +261,7 @@ export function StrategyCenterPage() {
         )}
         <div className="hyperopt-filters">
           <label>Pair<select value={pairFilter} onChange={(event) => setPairFilter(event.target.value)}>{availablePairs.map((value) => <option key={value}>{value}</option>)}</select></label>
-          <label>Timeframe<select value={timeframeFilter} onChange={(event) => setTimeframeFilter(event.target.value)}>{['All', ...TIMEFRAMES].map((value) => <option key={value}>{value}</option>)}</select></label>
+          <label>Timeframe<select value={timeframeFilter} onChange={(event) => setTimeframeFilter(event.target.value)}>{['All', ...Array.from(new Set([...TIMEFRAMES, ...reports.map((item) => item.timeframe)]))].map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Strategy<select value={strategyFilter} onChange={(event) => setStrategyFilter(event.target.value)}>{availableStrategies.map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>🏆 Objective<select value={objectiveFilter} onChange={(event) => setObjectiveFilter(event.target.value)}>{availableObjectives.map((value) => <option key={value} value={value}>{value === 'All' ? value : `🏆 ${objectiveLabel(value)}`}</option>)}</select></label>
           <label>🟢 Start date<input type="date" value={startDateFilter} max={endDateFilter || undefined} onChange={(event) => setStartDateFilter(event.target.value)} /></label>

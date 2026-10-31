@@ -8852,10 +8852,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     async def hyperopt_saved_pairs() -> dict:
         with AUTO_HYPEROPT_DB_LOCK:
             rows = revision_db.execute(
-                "SELECT DISTINCT scope FROM strategy_hyperopt_history"
+                "SELECT scope FROM strategy_hyperopt_history "
+                "UNION SELECT scope FROM strategy_hyperopt_reports"
             ).fetchall()
-        pairs = {str(scope).split("|", 1)[0] for (scope,) in rows if scope}
-        return {"pairs": sorted(pairs)}
+        scopes = []
+        for (scope,) in rows:
+            parts = str(scope or "").split("|")
+            if len(parts) == 3:
+                scopes.append({"pair": parts[0], "strategyClass": parts[1], "timeframe": parts[2]})
+        scopes.sort(key=lambda item: (item["pair"], item["strategyClass"], item["timeframe"]))
+        return {"pairs": sorted({item["pair"] for item in scopes}), "scopes": scopes}
 
     @app.get("/api/v1/hyperopt/reports")
     async def hyperopt_reports(
