@@ -666,6 +666,12 @@ export async function getHyperoptReport(pair: string, strategyClass: string, tim
   return response.json() as Promise<{ pair: string; available: boolean; completedAt?: string; report?: HyperoptReport }>
 }
 
+export async function getHyperoptSavedPairs(): Promise<string[]> {
+  const response = await fetch(buildApiUrl('/api/v1/hyperopt/saved-pairs'))
+  if (!response.ok) return throwApiError(response, 'Saved Hyperopt pairs unavailable')
+  return ((await response.json()) as { pairs: string[] }).pairs
+}
+
 export async function getHyperoptReports(pair: string, strategyClass: string, timeframe: string): Promise<{ pair: string; reports: HyperoptReportHistoryEntry[] }> {
   const params = new URLSearchParams({ pair, strategy_class: strategyClass, timeframe })
   const response = await fetch(buildApiUrl(`/api/v1/hyperopt/reports?${params.toString()}`))

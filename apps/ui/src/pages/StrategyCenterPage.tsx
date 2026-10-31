@@ -6,6 +6,7 @@ import {
   getHyperoptLossFunctions,
   getHyperoptReport,
   getHyperoptReports,
+  getHyperoptSavedPairs,
   getStrategyReview,
   saveStrategyReview,
   type HyperoptReport,
@@ -66,7 +67,11 @@ export function StrategyCenterPage() {
 
   const strategyCatalogQuery = useQuery({ queryKey: ['strategy-catalog'], queryFn: getAvailableStrategies })
   const lossFunctionsQuery = useQuery({ queryKey: ['hyperopt-loss-functions'], queryFn: getHyperoptLossFunctions })
-  const pairs = selectedPairs.length ? selectedPairs : DEFAULT_PAIRS
+  const savedPairsQuery = useQuery({ queryKey: ['hyperopt-saved-pairs'], queryFn: getHyperoptSavedPairs, refetchOnMount: 'always' })
+  const pairs = Array.from(new Set([
+    ...(selectedPairs.length ? selectedPairs : DEFAULT_PAIRS),
+    ...(savedPairsQuery.data ?? []),
+  ]))
   const strategies = strategyCatalogQuery.data?.map((item) => item.name) ?? []
 
   const reportsQuery = useQuery({
