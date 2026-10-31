@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   deleteHyperoptReport,
   getAvailableStrategies,
@@ -42,6 +42,19 @@ function emaLabel(report: HyperoptReport): string {
   return ema?.enabled ? `${ema.timeframe} · EMA ${ema.timeperiod}` : 'EMA Off'
 }
 
+async function withRetry<T>(task: () => Promise<T>): Promise<T> {
+  let lastError: unknown
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await task()
+    } catch (error) {
+      lastError = error
+      await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)))
+    }
+  }
+  throw lastError
+}
+
 async function fetchStrategyReview(pair: string, timeframe: string, strategyClass: string) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
@@ -77,17 +90,18 @@ export function StrategyCenterPage() {
   const reportsQuery = useQuery({
     queryKey: ['hyperopt-dashboard', pairs.join(','), strategies.join(',')],
     enabled: strategies.length > 0,
+    placeholderData: keepPreviousData,
     refetchOnMount: 'always',
     queryFn: async () => {
       const scopes = pairs.flatMap((pair) => TIMEFRAMES.flatMap((timeframe) =>
         strategies.map((strategyClass) => ({ pair, timeframe, strategyClass }))))
       const responses = await Promise.all(scopes.map(async (scope, scopeIndex) => {
         const [reportResponse, historyResponse, reviewResponse] = await Promise.all([
-          getHyperoptReport(scope.pair, scope.strategyClass, scope.timeframe).catch(() => ({
+          withRetry(() => getHyperoptReport(scope.pair, scope.strategyClass, scope.timeframe)).catch(() => ({
             pair: scope.pair,
             available: false as const,
           })),
-          getHyperoptReports(scope.pair, scope.strategyClass, scope.timeframe).catch(() => ({
+          withRetry(() => getHyperoptReports(scope.pair, scope.strategyClass, scope.timeframe)).catch(() => ({
             pair: scope.pair,
             reports: [],
           })),

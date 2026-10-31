@@ -297,6 +297,8 @@ export function HyperoptPage() {
     void queryClient.invalidateQueries({
       queryKey: ['hyperopt-reports', pair, timeframe, strategyClass],
     })
+    void queryClient.invalidateQueries({ queryKey: ['hyperopt-dashboard'] })
+    void queryClient.invalidateQueries({ queryKey: ['hyperopt-saved-pairs'] })
   }, [pair, queryClient, statusQuery.data?.report?.dataRevision, statusQuery.data?.status, strategyClass, timeframe])
   useEffect(() => {
     const revision = reviewQuery.data?.approvedRevision
