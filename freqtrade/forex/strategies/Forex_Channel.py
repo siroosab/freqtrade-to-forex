@@ -78,56 +78,34 @@ def classify_candidates(
 
 
 def build_channels(
-    close: np.ndarray,
     cand_type: np.ndarray,
     slope: np.ndarray,
     end_value: np.ndarray,
     up_offset: np.ndarray,
     dn_offset: np.ndarray,
     confirm_bars: int,
-    break_tolerance: float,
 ) -> dict[str, np.ndarray]:
-    """Run the channel state machine.
+    """Draw a continuous channel and track its confirmed type.
 
-    A channel is anchored when a new candidate type persists for ``confirm_bars`` bars,
-    then extended as two parallel lines. Same-type breakouts re-anchor the lines; a
-    different type must persist before it replaces the channel. Until then the market
-    stays ``undefined`` (no channel drawn).
+    The two parallel lines exist on every bar (like an Ichimoku cloud): the regression
+    line of the trailing window, widened to enclose all of its candles. A new type only
+    replaces the current one after persisting for ``confirm_bars`` bars; until then the
+    previous type stays, and the market is ``undefined`` when no type was ever confirmed
+    or the candidate is undefined for that long.
     """
-    size = len(close)
+    size = len(cand_type)
     ch_type = np.zeros(size, dtype=int)
-    ch_slope = np.full(size, np.nan)
-    mid = np.full(size, np.nan)
-    upper = np.full(size, np.nan)
-    lower = np.full(size, np.nan)
     changed = np.zeros(size, dtype=bool)
-
     active = CHANNEL_UNDEFINED
-    anchor_index = 0
-    anchor_mid = anchor_slope = anchor_up = anchor_dn = 0.0
     pending_type = CHANNEL_UNDEFINED
     pending_count = 0
 
-    def anchor(index: int) -> None:
-        nonlocal anchor_index, anchor_mid, anchor_slope, anchor_up, anchor_dn
-        anchor_index = index
-        anchor_mid = end_value[index]
-        anchor_slope = slope[index]
-        anchor_up = up_offset[index]
-        anchor_dn = dn_offset[index]
-
     for i in range(size):
-        cand = cand_type[i]
         if np.isnan(slope[i]):
             continue
-        if active == cand:
+        cand = cand_type[i]
+        if cand == active:
             pending_count = 0
-            if active != CHANNEL_UNDEFINED:
-                line = anchor_mid + anchor_slope * (i - anchor_index)
-                width = anchor_up + anchor_dn
-                tol = break_tolerance * width
-                if close[i] > line + anchor_up + tol or close[i] < line - anchor_dn - tol:
-                    anchor(i)
         else:
             if cand == pending_type:
                 pending_count += 1
@@ -137,16 +115,13 @@ def build_channels(
             if pending_count >= confirm_bars:
                 active = cand
                 pending_count = 0
-                if active != CHANNEL_UNDEFINED:
-                    anchor(i)
-                    changed[i] = True
+                changed[i] = active != CHANNEL_UNDEFINED
         ch_type[i] = active
-        if active != CHANNEL_UNDEFINED:
-            line = anchor_mid + anchor_slope * (i - anchor_index)
-            ch_slope[i] = anchor_slope
-            mid[i] = line
-            upper[i] = line + anchor_up
-            lower[i] = line - anchor_dn
+
+    ch_slope = slope.copy()
+    mid = end_value.copy()
+    upper = end_value + up_offset
+    lower = end_value - dn_offset
 
     return {
         "channel_type": ch_type,
@@ -232,14 +207,7 @@ class ForexChannelStrategy(IStrategy):
             float(self.min_r2.value),
         )
         channels = build_channels(
-            close,
-            cand,
-            slope,
-            end_value,
-            up_off,
-            dn_off,
-            int(self.confirm_bars.value),
-            break_tolerance=0.1,
+            cand, slope, end_value, up_off, dn_off, int(self.confirm_bars.value)
         )
         for name, values in channels.items():
             dataframe[name] = values

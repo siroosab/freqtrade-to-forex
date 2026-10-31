@@ -31,7 +31,11 @@ def test_channel_strategy_builds_parallel_channels_and_signals() -> None:
 
     assert {1, -1}.issubset(set(df["channel_type"]))
     inside = df.dropna(subset=["channel_upper"])
-    assert (inside["channel_upper"] >= inside["channel_lower"]).all()
+    assert len(inside) == len(df) - strategy.channel_length.value + 1
+    assert (inside["close"] <= inside["channel_upper"] + 1e-9).all()
+    assert (inside["close"] >= inside["channel_lower"] - 1e-9).all()
+    assert (inside["high"] <= inside["channel_upper"] + 1e-9).all()
+    assert (inside["low"] >= inside["channel_lower"] - 1e-9).all()
     assert df["enter_long"].any()
     assert df["enter_short"].any()
     assert df.loc[df["channel_type"].eq(1) & df["channel_change"], "enter_long"].all()
