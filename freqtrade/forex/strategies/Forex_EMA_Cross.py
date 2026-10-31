@@ -2,12 +2,11 @@
 
 from copy import deepcopy
 
-import talib.abstract as ta
 from pandas import DataFrame
 from technical import qtpylib
-
-from freqtrade.forex.features import add_chained_ema_indicators, apply_entry_signals
-from freqtrade.strategy import CategoricalParameter, IntParameter, IStrategy
+import talib.abstract as ta
+from freqtrade.forex.features import add_chained_ema_indicators
+from freqtrade.strategy import CategoricalParameter, IStrategy, IntParameter
 
 
 class ForexEmaCrossStrategy(IStrategy):
@@ -27,42 +26,39 @@ class ForexEmaCrossStrategy(IStrategy):
     }
     stoploss = -0.50
     process_only_new_candles = True
-    use_exit_signal = True
-
-    entry_fast_ema_index = CategoricalParameter(
-        list(range(2, 8)),
-        default=4,
-        space="buy",
-    )
-    entry_slow_ema_index = CategoricalParameter(
-        list(range(8, 22)),
-        default=15,
-        space="buy",
-    )
+    use_exit_signal = False
+    #Entry
+    #entry_fast_ema_index = CategoricalParameter(
+    #    list(range(5, 7)),
+    #    default=6,
+    #    space="buy",
+    #)
+    
     entry_ema_timeperiod = CategoricalParameter(  #ema_timeperiod
-        list(range(7, 22)),
+        list(range(7, 21)),
         default=14,
         space="buy",
     )
     count_reset_threshold = IntParameter(13, 18, default=16, space="buy")
     count_mx_threshold = IntParameter(15, 25, default=18, space="buy")
+   
 
     #Exit
     exit_fast_ema_index = CategoricalParameter(
-        list(range(2, 5)),
-        default=3,
+        list(range(3, 5)),
+        default=5,
         space="sell",
         optimize=False,
     )
     exit_slow_ema_index = CategoricalParameter(
-        list(range(5, 8)),
-        default=6,
+        list(range(7, 10)),
+        default=10,
         space="sell",
         optimize=False,
     )
     exit_ema_timeperiod = CategoricalParameter(  #ema_timeperiod
-        list(range(2, 7)),
-        default=4,
+        list(range(2, 5)),
+        default=3,
         space="sell",
         optimize=False,
     )
@@ -70,11 +66,10 @@ class ForexEmaCrossStrategy(IStrategy):
     def __init__(self, config: dict | None = None) -> None:
         super().__init__(config or {})
         for parameter_name in (
-            "entry_fast_ema_index",
-            "entry_slow_ema_index",
+            #"entry_fast_ema_index",
+            #"entry_slow_ema_index",
             "entry_ema_timeperiod",
             "count_reset_threshold",
-            "count_mx_threshold",
             "exit_fast_ema_index",
             "exit_slow_ema_index",
             "exit_ema_timeperiod",
@@ -108,20 +103,43 @@ class ForexEmaCrossStrategy(IStrategy):
         dataframe["EM_AV"]=(dataframe["ema_x_31"]+dataframe["ema_x_2"])/2
         return dataframe
 
+    
+
+    
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        fast_ema = dataframe[f"ema_x_{self.entry_fast_ema_index.value}"]
-        slow_ema = dataframe[f"ema_x_{self.entry_slow_ema_index.value}"]
-        long_signal = (
-            qtpylib.crossed_above(fast_ema, slow_ema)
+        from freqtrade.timeframe import timeframe_to_seconds
+        gap_seconds = dataframe["date"].diff().dt.total_seconds()
+        timeframe_seconds = timeframe_to_seconds(self.timeframe)
+        
+        two_recent_gaps_ok = (
+            gap_seconds.eq(timeframe_seconds)
+            & gap_seconds.shift(1).eq(timeframe_seconds)
         )
-        short_signal = (
-            qtpylib.crossed_below(fast_ema, slow_ema)
+        dataframe["enter_long"] = (
+        (dataframe["count_hi"] < self.count_mx_threshold.value)
+        & (dataframe["count_hi"].shift(1)>=self.count_mx_threshold.value)
+        &(dataframe["close"]>dataframe["EM_AV"])
+        &(two_recent_gaps_ok)
         )
-        return apply_entry_signals(dataframe, long_signal, short_signal, self.timeframe)
+
+        dataframe["enter_short"] = (
+        (dataframe["count_low"] < self.count_mx_threshold.value)
+        & (dataframe["count_low"].shift(1)>=self.count_mx_threshold.value)
+        &(dataframe["close"]<dataframe["EM_AV"])
+        &(two_recent_gaps_ok)
+        )
+
+        return dataframe
 
     def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        fast_ema = dataframe[f"exit_ema_x_{self.exit_fast_ema_index.value}"]
-        slow_ema = dataframe[f"exit_ema_x_{self.exit_slow_ema_index.value}"]
-        dataframe["exit_long"] = qtpylib.crossed_below(fast_ema, slow_ema).fillna(False)
-        dataframe["exit_short"] = qtpylib.crossed_above(fast_ema, slow_ema).fillna(False)
+        #fast_ema = dataframe[f"exit_ema_x_{self.exit_fast_ema_index.value}"]
+        #slow_ema = dataframe[f"exit_ema_x_{self.exit_slow_ema_index.value}"]
+        #dataframe["exit_long"] = (qtpylib.crossed_below(fast_ema, slow_ema).fillna(False)&(False))
+        #dataframe["exit_short"] = (qtpylib.crossed_above(fast_ema, slow_ema).fillna(False)&(False))
+        dataframe["exit_long"] = (
+        False
+        )
+        dataframe["exit_short"] = (
+        False
+        )
         return dataframe
