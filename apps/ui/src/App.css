@@ -9017,8 +9017,8 @@
 .chart-legend { color:#94a3b8; font-size:.72rem; }
 .chart-legend i { width:8px; height:8px; border-radius:50%; display:inline-block; margin-inline-end:5px; background:#4ade80; box-shadow:0 0 8px rgba(74,222,128,.55); }
 .chart-legend.win i { background:#38bdf8; box-shadow:0 0 8px rgba(56,189,248,.55); }
-.hyperopt-bar-chart { height:270px; display:flex; align-items:flex-end; gap:10px; padding:24px 12px 8px; border-bottom:1px solid rgba(148,163,184,.12); direction:ltr; }
-.hyperopt-bar-column { flex:1; min-width:44px; height:100%; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; gap:5px; }
+.hyperopt-bar-chart { height:270px; display:flex; align-items:flex-end; gap:10px; padding:24px 12px 8px; border-bottom:1px solid rgba(148,163,184,.12); direction:ltr; overflow-x:auto; overflow-y:hidden; overscroll-behavior-inline:contain; scrollbar-gutter:stable; }
+.hyperopt-bar-column { flex:1 0 44px; min-width:44px; height:100%; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; gap:5px; }
 .hyperopt-bar-value { color:#cbd5e1; font-size:.68rem; }
 .hyperopt-bar { width:100%; max-width:48px; min-height:4px; border-radius:7px 7px 3px 3px; transition:height .3s ease; }
 .hyperopt-bar.positive { background:linear-gradient(180deg,#4ade80,#15803d); box-shadow:0 0 16px rgba(74,222,128,.16); }
