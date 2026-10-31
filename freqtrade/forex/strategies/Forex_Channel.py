@@ -87,16 +87,16 @@ def build_channels(
     end_value: np.ndarray,
     length: int,
     confirm_bars: int,
-    shrink_atr: float = 0.05,
     min_half_atr: float = 0.5,
 ) -> dict[str, np.ndarray]:
-    """Build one continuous channel that only ever changes direction.
+    """Build one continuous channel made of straight, parallel segments.
 
-    The channel is a centre line with a fixed slope per segment plus two parallel
-    lines. When a new direction is confirmed (``confirm_bars``) the centre line keeps
-    its current value and only its slope changes, so consecutive channels always join.
-    Half-widths widen instantly to enclose each candle and narrow gradually
-    (``shrink_atr`` * ATR per bar) toward the trailing ``length``-bar requirement.
+    Inside a segment the centre line has a fixed slope and the upper/lower lines keep a
+    fixed distance from it, so all three are straight and parallel. A new segment starts
+    only when a new direction is confirmed (``confirm_bars``) or a candle leaves the
+    channel. The centre line keeps its value at that point (only slope changes), so
+    segments always join. Offsets are fitted so the trailing ``length`` candles
+    (including the breakout candle) are enclosed.
     """
     size = len(cand_type)
     ch_type = np.full(size, CHANNEL_RANGE, dtype=int)
@@ -119,19 +119,33 @@ def build_channels(
 
     start = int(valid[0])
     active = cand_type[start] if cand_type[start] != _HOLD else CHANNEL_RANGE
-    step = slope[start] if active in (CHANNEL_UP, CHANNEL_DOWN) else 0.0
+    step = 0.0
     centre = end_value[start]
-    up_half = max(high[start] - centre, min_half_atr * atr[start])
-    dn_half = max(centre - low[start], min_half_atr * atr[start])
-    res_high = np.zeros(size)
-    res_low = np.zeros(size)
+    up_half = dn_half = 0.0
     pending_type = _HOLD
     pending_count = 0
+
+    def fit(i: int, new_step: float) -> tuple[float, float]:
+        first = max(start, i - length + 1)
+        back = np.arange(first - i, 1)
+        line = centre + new_step * back
+        floor = min_half_atr * atr[i]
+        return (
+            max(float((high[first : i + 1] - line).max()), floor),
+            max(float((line - low[first : i + 1]).max()), floor),
+        )
+
+    def segment_step(i: int) -> float:
+        return slope[i] if active in (CHANNEL_UP, CHANNEL_DOWN) else 0.0
+
+    step = segment_step(start)
+    up_half, dn_half = fit(start, step)
 
     for i in range(start, size):
         if i > start:
             centre += step
             cand = cand_type[i]
+            reanchor = False
             if cand in (_HOLD, active):
                 pending_count = 0
             else:
@@ -140,19 +154,13 @@ def build_channels(
                 if pending_count >= confirm_bars:
                     active = cand
                     pending_count = 0
-                    step = slope[i] if active in (CHANNEL_UP, CHANNEL_DOWN) else 0.0
+                    reanchor = True
                     changed[i] = active != CHANNEL_RANGE
-            res_high[i] = high[i] - centre
-            res_low[i] = centre - low[i]
-            first = max(start, i - length + 1)
-            floor = min_half_atr * atr[i]
-            target_up = max(res_high[first : i + 1].max(), floor)
-            target_dn = max(res_low[first : i + 1].max(), floor)
-            up_half = max(target_up, up_half - shrink_atr * atr[i])
-            dn_half = max(target_dn, dn_half - shrink_atr * atr[i])
-        else:
-            res_high[i] = high[i] - centre
-            res_low[i] = centre - low[i]
+            if high[i] > centre + up_half or low[i] < centre - dn_half:
+                reanchor = True
+            if reanchor:
+                step = segment_step(i)
+                up_half, dn_half = fit(i, step)
         ch_type[i] = active
         ch_slope[i] = step
         mid[i] = centre

@@ -44,6 +44,10 @@ def test_channel_strategy_builds_parallel_channels_and_signals() -> None:
     assert (inside["channel_lower"] < inside["channel_mid"]).all()
     assert (inside["high"] <= inside["channel_upper"] + 1e-9).all()
     assert (inside["low"] >= inside["channel_lower"] - 1e-9).all()
+    # Straight and parallel: width and slope rarely change.
+    width = inside["channel_upper"] - inside["channel_lower"]
+    assert (width.diff().abs() > 1e-9).mean() < 0.1
+    assert (inside["channel_slope"].diff().abs() > 1e-12).mean() < 0.1
     assert df["enter_long"].any()
     assert df["enter_short"].any()
     assert df.loc[df["channel_type"].eq(1) & df["channel_change"], "enter_long"].all()
