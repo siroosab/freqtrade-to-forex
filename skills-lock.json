@@ -7,6 +7,12 @@
       "skillPath": "skills/frontend-design/SKILL.md",
       "computedHash": "106acf230014cbb43ca34e6410371321b56ca742f9ee0442e8ec05bf02eb0384"
     },
+    "research": {
+      "source": "xbklairith/kisune",
+      "sourceType": "github",
+      "skillPath": "trading/skills/research/SKILL.md",
+      "computedHash": "36d586ca8a7eaebef36fb9004cad5cba48ff6c5ec5831f154e438700e5db9dad"
+    },
     "ui-ux-pro-max": {
       "source": "nextlevelbuilder/ui-ux-pro-max-skill",
       "sourceType": "github",
