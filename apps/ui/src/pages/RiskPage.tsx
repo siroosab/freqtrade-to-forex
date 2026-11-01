@@ -108,7 +108,7 @@ function hyperoptParametersSummary(hyperopt: ApprovedHyperopt | null): string {
 
 export function RiskPage() {
   const queryClient = useQueryClient()
-  const { data, isLoading, isError } = useQuery({ queryKey: ['risk'], queryFn: getRiskSummary, refetchInterval: 10000 })
+  const { data, isLoading, isError, error } = useQuery({ queryKey: ['risk'], queryFn: getRiskSummary, refetchInterval: 10000 })
   const portfolioQuery = useQuery({ queryKey: ['portfolio-risk-summary'], queryFn: getPortfolioRiskSummary, refetchInterval: 5000, retry: false })
   const portfolioConfigQuery = useQuery({ queryKey: ['portfolio-risk-config'], queryFn: getPortfolioRiskConfig, retry: false })
   const [portfolioDraft, setPortfolioDraft] = useState<PortfolioRiskConfig | null>(null)
@@ -458,18 +458,20 @@ export function RiskPage() {
     <>
       <header className="topbar">
         <div><p className="eyebrow">CONTROL CENTER / RISK</p><h2>Controls and exposure</h2><p className="settings-intro">Every order passes through these limits before it reaches the broker.</p></div>
-        <span className={`status-pill ${data?.killSwitch ? 'negative' : 'online'}`}>{data?.killSwitch ? 'Kill switch active' : 'Risk controls clear'}</span>
+        <span className={`status-pill ${isError || data?.killSwitch ? 'negative' : isLoading ? 'neutral' : 'online'}`}>
+          {isError ? 'Risk status unavailable' : isLoading ? 'Checking risk status' : data?.killSwitch ? 'Kill switch active' : 'Risk controls clear'}
+        </span>
       </header>
 
       <section className="panel page-panel portfolio-risk-panel" aria-label="Portfolio-wide risk controls">
         <div className="panel-header compact">
           <div><p className="eyebrow">🌐 ACCOUNT-WIDE · LIVE OANDA</p><h3>Portfolio risk cockpit</h3></div>
-          <span className={`pill ${portfolioQuery.data?.stopped || portfolioQuery.data?.killSwitch ? 'negative' : 'positive'}`}>
-            {portfolioQuery.isLoading ? 'Connecting live risk…' : portfolioQuery.data?.stopped || portfolioQuery.data?.killSwitch ? '⛔ Trading stopped' : '✅ Trading armed'}
+          <span className={`pill ${portfolioQuery.isError || portfolioQuery.data?.stopped || portfolioQuery.data?.killSwitch ? 'negative' : portfolioQuery.isLoading ? 'neutral' : 'positive'}`}>
+            {portfolioQuery.isError ? 'Live risk unavailable' : portfolioQuery.isLoading ? 'Checking live risk…' : portfolioQuery.data?.stopped || portfolioQuery.data?.killSwitch ? '⛔ Trading stopped' : '✅ Trading armed'}
           </span>
         </div>
         <div className="portfolio-risk-layout">
-          <div className="portfolio-risk-gauges">
+          {portfolioQuery.data && !portfolioQuery.isError && <div className="portfolio-risk-gauges">
             {[
               ['Open trades', portfolioQuery.data?.openTrades ?? 0, portfolioConfig?.maxOpenTrades ?? 5, '#60a5fa', false],
               ['Drawdown', portfolioQuery.data?.drawdownPercent ?? 0, portfolioConfig?.maxDrawdownPercent ?? 10, '#fb7185', true],
@@ -487,7 +489,7 @@ export function RiskPage() {
                 <span>{String(label)}</span><small>{numericValue.toFixed(percent ? 2 : 0)} / {numericLimit}{percent ? '%' : ''}</small>
               </div>
             })}
-          </div>
+          </div>}
           {portfolioConfig && <div className="portfolio-risk-controls">
             <div className="portfolio-risk-control"><label><span>Maximum open trades</span><strong>{portfolioConfig.maxOpenTrades}</strong></label><input aria-label="Maximum open trades" type="range" min="1" max="100" step="1" value={portfolioConfig.maxOpenTrades} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, maxOpenTrades: Number(event.target.value) })} /></div>
             <div className="portfolio-risk-control"><label><span>Maximum drawdown</span><strong>{portfolioConfig.maxDrawdownPercent}%</strong></label><input aria-label="Maximum drawdown" type="range" min="0.1" max="100" step="0.1" value={portfolioConfig.maxDrawdownPercent} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, maxDrawdownPercent: Number(event.target.value) })} /></div>
@@ -503,10 +505,10 @@ export function RiskPage() {
           </div>}
         </div>
         {portfolioQuery.isError && <p className="risk-helper risk-trade-status--error" role="alert">Live portfolio risk could not be loaded. New-trade creation is blocked while the server cannot verify account limits.</p>}
-        {portfolioQuery.data?.stopReason && <div className="portfolio-risk-stop-banner"><strong>Portfolio stop active</strong><span>{portfolioQuery.data.stopReason}</span></div>}
+        {!portfolioQuery.isError && portfolioQuery.data?.stopReason && <div className="portfolio-risk-stop-banner"><strong>Portfolio stop active</strong><span>{portfolioQuery.data.stopReason}</span></div>}
       </section>
 
-      {data && <section className="risk-snapshot" aria-label="Risk snapshot">
+      {data && !isError && <section className="risk-snapshot" aria-label="Risk snapshot">
         <div><span>Daily loss</span><strong>{data.dailyLoss}</strong><small>Policy limit</small></div>
         <div><span>Max exposure</span><strong>{data.maxExposure}</strong><small>Across open positions</small></div>
         <div><span>Margin level</span><strong>{data.marginLevel}</strong><small>Account health</small></div>
@@ -898,7 +900,7 @@ export function RiskPage() {
 
       {configQuery.isError && <div className="panel page-panel"><p role="alert">Risk config could not be loaded from the backend.</p></div>}
       {isLoading && <div className="panel page-panel"><p>Loading risk data from backend…</p></div>}
-      {isError && <div className="panel page-panel"><p>Backend risk endpoint unavailable; fallback data is being used.</p></div>}
+      {isError && <div className="panel page-panel"><p role="alert">{error instanceof Error ? error.message : 'Live account risk summary unavailable. Check the server connection and try again.'}</p></div>}
     </>
   )
 }

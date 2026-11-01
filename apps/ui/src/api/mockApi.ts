@@ -838,17 +838,6 @@ const fallbackData = {
       { title: 'Order validation', detail: 'Client order ID confirmed and idempotency check passed.' },
     ] satisfies AlertItem[],
   } satisfies MarketSummary,
-  risk: {
-    dailyLoss: '$1,420.20',
-    maxExposure: '$45,000.00',
-    marginLevel: '130.4%',
-    killSwitch: false,
-    exposureByPair: [
-      { pair: 'EUR/USD', value: '$15.4k' },
-      { pair: 'GBP/USD', value: '$12.9k' },
-      { pair: 'USD/JPY', value: '$8.1k' },
-    ],
-  } satisfies RiskSummary,
   settings: {
     environment: 'Practice',
     broker: 'OANDA',
@@ -1182,7 +1171,9 @@ export async function getOrdersChart(pair = 'EUR/USD', timeframe = 'M15', count 
 }
 
 export async function getRiskSummary(): Promise<RiskSummary> {
-  return safeFetchWithFallback<RiskSummary>('/api/v1/account/risk', 'risk')
+  const response = await fetch(buildApiUrl('/api/v1/account/risk'))
+  if (!response.ok) throw new Error('Live account risk summary unavailable')
+  return response.json() as Promise<RiskSummary>
 }
 
 export async function getPortfolioSummary(): Promise<PortfolioSummary> {

@@ -1,21 +1,21 @@
 :root {
-  --theme-accent-rgb: 14, 165, 233;
-  --theme-accent: #38bdf8;
-  --theme-accent-action: #0284c7;
+  --theme-accent-rgb: 131, 200, 179;
+  --theme-accent: #83c8b3;
+  --theme-accent-action: #3b8275;
   --theme-accent-soft: rgba(var(--theme-accent-rgb), 0.12);
   --theme-accent-border: rgba(var(--theme-accent-rgb), 0.28);
 }
 
 :root[data-color-palette='forest'] {
-  --theme-accent-rgb: 16, 185, 129;
-  --theme-accent: #6ee7b7;
-  --theme-accent-action: #047857;
+  --theme-accent-rgb: 102, 189, 147;
+  --theme-accent: #66bd93;
+  --theme-accent-action: #317153;
 }
 
 :root[data-color-palette='violet'] {
-  --theme-accent-rgb: 139, 92, 246;
-  --theme-accent: #c4b5fd;
-  --theme-accent-action: #6d28d9;
+  --theme-accent-rgb: 182, 161, 229;
+  --theme-accent: #b6a1e5;
+  --theme-accent-action: #7651b5;
 }
 
 .eyebrow,

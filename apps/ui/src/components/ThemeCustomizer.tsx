@@ -1,9 +1,9 @@
 import { useUiStore, type UiColorMode, type UiColorPalette } from '../store/useUiStore'
 
 const palettes: Array<{ id: UiColorPalette; label: string; colors: [string, string] }> = [
-  { id: 'ocean', label: 'Ocean', colors: ['#0ea5e9', '#7c3aed'] },
-  { id: 'forest', label: 'Forest', colors: ['#059669', '#34d399'] },
-  { id: 'violet', label: 'Violet', colors: ['#7c3aed', '#c084fc'] },
+  { id: 'ocean', label: 'Ocean', colors: ['#3b8275', '#83c8b3'] },
+  { id: 'forest', label: 'Forest', colors: ['#317153', '#66bd93'] },
+  { id: 'violet', label: 'Violet', colors: ['#7651b5', '#b6a1e5'] },
 ]
 
 const colorModes: Array<{ id: UiColorMode; label: string }> = [

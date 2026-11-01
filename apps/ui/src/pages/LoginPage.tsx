@@ -36,7 +36,7 @@ export function LoginPage() {
     <main className="setup-shell login-shell">
       <section className="setup-card login-card" aria-labelledby="login-title">
         <div className="login-heading">
-          <span className="login-mark" aria-hidden="true">📈</span>
+          <span className="login-mark" aria-hidden="true">FX</span>
           <p className="login-kicker">FOREX OPERATIONS</p>
           <h1 id="login-title">Welcome back</h1>
           <p>Sign in to securely manage your trading workspace.</p>
@@ -85,7 +85,7 @@ export function LoginPage() {
           </label>
           {error && <p className="login-alert" role="alert">⚠️ {error}</p>}
           <button className="login-submit" disabled={isSubmitting} type="submit">
-            {isSubmitting ? 'Signing in…' : <>Sign in <span aria-hidden="true">→</span></>}
+            {isSubmitting ? 'Signing in…' : 'Sign in'}
           </button>
         </form>
         <p className="login-footnote">🔐 Avoid remembering your session on a shared device.</p>

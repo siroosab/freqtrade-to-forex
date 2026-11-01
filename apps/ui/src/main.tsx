@@ -5,6 +5,7 @@ import { BrowserRouter } from 'react-router-dom'
 import './index.css'
 import './App.css'
 import './theme.css'
+import './terminal.css'
 import { AppRoutes } from './routes/AppRoutes'
 import { ThemePreferencesSync } from './components/ThemePreferencesSync'
 
