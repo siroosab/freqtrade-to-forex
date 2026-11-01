@@ -362,12 +362,12 @@ export function DashboardPage() {
   const autoExecution = autoExecutionQuery.data
   const fastTradeMutation = useMutation({
     mutationFn: setFastTrade,
-    onSuccess: async (result) => {
-      setFastTradeSelected(result.fastTradeEnabled)
+    onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['strategy-auto-execution'] }),
         queryClient.invalidateQueries({ queryKey: ['broker-positions'] }),
       ])
+      setFastTradeSelected(null)
     },
     onError: () => setFastTradeSelected(null),
   })
