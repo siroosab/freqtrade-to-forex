@@ -49,18 +49,18 @@ def test_channel_strategy_builds_parallel_channels_and_signals() -> None:
     assert (width.diff().abs() > 1e-9).mean() < 0.1
     assert (inside["channel_slope"].diff().abs() > 1e-12).mean() < 0.1
     assert (df["enter_long"] | df["enter_short"]).any()
-def test_channel_entries_are_ema7_breakouts_of_the_clouds() -> None:
+def test_channel_entries_are_ema3_breakouts_of_the_clouds() -> None:
     strategy = load_strategy("ForexChannelStrategy", "15m", "EUR/USD")
     df = strategy.populate_indicators(_frame(), {"pair": "EUR/USD"})
     df = strategy.populate_entry_trend(df, {"pair": "EUR/USD"})
 
     shorts = df[df["enter_short"]]
     longs = df[df["enter_long"]]
-    assert (shorts["ema_7"] < shorts["cloud_lower"]).all()
-    assert (longs["ema_7"] > longs["cloud_upper"]).all()
+    assert (shorts["ema_3"] < shorts["cloud_lower"]).all()
+    assert (longs["ema_3"] > longs["cloud_upper"]).all()
     prev = df.shift(1)
-    assert (prev.loc[shorts.index, "ema_7"] >= prev.loc[shorts.index, "cloud_lower"]).all()
-    assert (prev.loc[longs.index, "ema_7"] <= prev.loc[longs.index, "cloud_upper"]).all()
+    assert (prev.loc[shorts.index, "ema_3"] >= prev.loc[shorts.index, "cloud_lower"]).all()
+    assert (prev.loc[longs.index, "ema_3"] <= prev.loc[longs.index, "cloud_upper"]).all()
     valid = df.dropna(subset=["cloud_upper"])
     assert (valid["cloud_upper"] >= valid["channel_mid"]).all()
 

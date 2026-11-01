@@ -178,7 +178,7 @@ def build_channels(
 
 
 class ForexChannelStrategy(IStrategy):
-    """Trade EMA 7 breaking out of the green (above mid) or red (below mid) channel cloud."""
+    """Trade EMA 3 breaking out of the green (above mid) or red (below mid) channel cloud."""
 
     INTERFACE_VERSION = 3
     can_short = True
@@ -223,7 +223,7 @@ class ForexChannelStrategy(IStrategy):
             "channel_lower": {"color": "red"},
             "cloud_upper": {"color": "green", "fill_to": "channel_mid"},
             "cloud_lower": {"color": "red", "fill_to": "channel_mid"},
-            "ema_7": {"color": "orange"},
+            "ema_3": {"color": "orange"},
         },
         "subplots": {
             "Channel type (1 up, -1 down, 2 range)": {
@@ -262,7 +262,7 @@ class ForexChannelStrategy(IStrategy):
         for name, values in channels.items():
             dataframe[name] = values
 
-        dataframe["ema_7"] = ta.EMA(dataframe, timeperiod=7)
+        dataframe["ema_3"] = ta.EMA(dataframe, timeperiod=3)
 
         # Cloud half-width shrinks as trend strength (regression R²) grows.
         strength = np.clip(r2, 0.0, 1.0)
@@ -274,12 +274,12 @@ class ForexChannelStrategy(IStrategy):
         return dataframe
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        ema = dataframe["ema_7"]
+        ema = dataframe["ema_3"]
         upper = dataframe["cloud_upper"]
         lower = dataframe["cloud_lower"]
-        # EMA 7 leaves the red cloud downward (crosses below the lower line) -> short.
+        # EMA 3 leaves the red cloud downward (crosses below the lower line) -> short.
         short_signal = (ema < lower) & (ema.shift(1) >= lower.shift(1))
-        # EMA 7 leaves the green cloud upward (crosses above the upper line) -> long.
+        # EMA 3 leaves the green cloud upward (crosses above the upper line) -> long.
         long_signal = (ema > upper) & (ema.shift(1) <= upper.shift(1))
 
         # Skip chasing a move that already happened: block a short after a big drop
