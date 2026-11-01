@@ -6,6 +6,30 @@ import { convertTrailingStopPipsToDistance, validateTrailingStopInput } from '..
 import { useForexSocket } from '../hooks/useForexSocket'
 import { useUiStore } from '../store/useUiStore'
 
+type IconName = 'desk' | 'allocation' | 'monitor' | 'orders' | 'cockpit' | 'ticket' | 'pairs' | 'wallet' | 'pulse' | 'shield' | 'layers'
+
+const ICON_PATHS: Record<IconName, string> = {
+  desk: 'M3 17l5-5 4 4 8-9M15 7h5v5',
+  allocation: 'M12 3v9h9A9 9 0 1 1 12 3zM15 3.5A9 9 0 0 1 20.5 9H15z',
+  monitor: 'M4 5h16v11H4zM8 20h8M12 16v4',
+  orders: 'M7 3h10a1 1 0 0 1 1 1v17l-3-2-3 2-3-2-3 2V4a1 1 0 0 1 1-1zM9 8h6M9 12h6',
+  cockpit: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM15.5 8.5l-2 5-5 2 2-5z',
+  ticket: 'M13 2L4 14h7l-1 8 9-12h-7z',
+  pairs: 'M7 7h13l-3-3M17 17H4l3 3',
+  wallet: 'M3 7a2 2 0 0 1 2-2h13v4M3 7v11a2 2 0 0 0 2 2h15V9H5a2 2 0 0 1-2-2zM16 14h2',
+  pulse: 'M3 12h4l3-8 4 16 3-8h4',
+  shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z',
+  layers: 'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5',
+}
+
+function Icon({ name }: { name: IconName }) {
+  return (
+    <svg className="ui-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d={ICON_PATHS[name]} />
+    </svg>
+  )
+}
+
 type PerformanceRange = 'day' | 'week' | 'month' | 'sixMonths'
 type MiniChartPoint = { label: string; value: number; title: string }
 
@@ -786,14 +810,14 @@ export function DashboardPage() {
     ? formatMarketCountdown(marketOpenCooldown.cooldownUntil, clockNow)
     : null
   const strategyStatus = autoExecutionQuery.isError
-    ? { label: '⚠️ Status unavailable', tone: 'error' }
+    ? { label: 'Status unavailable', tone: 'error' }
     : autoExecutionQuery.isLoading && !autoExecution
-      ? { label: '🔄 Checking status…', tone: 'pending' }
+      ? { label: 'Checking status…', tone: 'pending' }
       : autoExecution?.enabled
         ? autoExecution.workerRunning
-          ? { label: `🟢 Worker active · ${autoExecution.environment.toUpperCase()}`, tone: 'success' }
-          : { label: `🚨 Worker stopped · ${autoExecution.environment.toUpperCase()}`, tone: 'error' }
-        : { label: '⏸️ Automation off', tone: 'neutral' }
+          ? { label: `Worker active · ${autoExecution.environment.toUpperCase()}`, tone: 'success' }
+          : { label: `Worker stopped · ${autoExecution.environment.toUpperCase()}`, tone: 'error' }
+        : { label: 'Automation off', tone: 'neutral' }
 
   return (
     <>
@@ -805,7 +829,7 @@ export function DashboardPage() {
 
         <div className="topbar-actions">
           <div className={`status-pill ${connectionState === 'offline' ? 'offline' : isLiveFeedConnected ? 'online' : 'neutral'}`}>
-            {connectionState === 'offline' ? '⚠️ Feed offline' : isLiveFeedConnected ? '🟢 Broker feed live' : '🔄 Connecting to broker'}
+            {connectionState === 'offline' ? 'Feed offline' : isLiveFeedConnected ? 'Broker feed live' : 'Connecting to broker'}
           </div>
           <div
             className={`status-pill market-status-pill ${
@@ -823,31 +847,62 @@ export function DashboardPage() {
             aria-live="polite"
           >
             {marketStatusQuery.isError
-              ? '⚠️ Market status unavailable'
+              ? 'Market status unavailable'
               : marketStatus?.state === 'open'
                 ? isClosingSoon
-                  ? `⚠️ FX closing soon · ${marketCountdown ?? 'under 1m'} · London ${londonTransition ?? '—'}`
-                  : `🟢 FX market open · closes in ${marketCountdown ?? '—'} · London ${londonTransition ?? '—'}`
+                  ? `FX closing soon · ${marketCountdown ?? 'under 1m'} · London ${londonTransition ?? '—'}`
+                  : `FX market open · closes in ${marketCountdown ?? '—'} · London ${londonTransition ?? '—'}`
                 : marketStatus?.state === 'closed_weekly'
-                  ? `${marketStatus.closureReason === 'holiday' ? `🎌 FX holiday closure${marketStatus.holidayName ? ` · ${marketStatus.holidayName}` : ''}` : '🌙 FX market closed'} · opens in ${marketCountdown ?? '—'} ·                   London ${londonTransition ?? '—'}`
-                                   : marketStatus?.state === 'broker_closed'
-                                     ? '🏖️ Broker closed · holiday or halt possible'
-                                     : marketStatus?.scheduledOpen
-                      ? `🟡 Broker status unknown · scheduled close in ${marketCountdown ?? '—'} · London ${londonTransition ?? '—'}`
-                      : `🌙 FX market closed · opens in ${marketCountdown ?? '—'} · London ${londonTransition ?? '—'}`}
+                  ? `${marketStatus.closureReason === 'holiday' ? `FX holiday closure${marketStatus.holidayName ? ` · ${marketStatus.holidayName}` : ''}` : 'FX market closed'} · opens in ${marketCountdown ?? '—'} · London ${londonTransition ?? '—'}`
+                  : marketStatus?.state === 'broker_closed'
+                    ? 'Broker closed · holiday or halt possible'
+                    : marketStatus?.scheduledOpen
+                      ? `Broker status unknown · scheduled close in ${marketCountdown ?? '—'} · London ${londonTransition ?? '—'}`
+                      : `FX market closed · opens in ${marketCountdown ?? '—'} · London ${londonTransition ?? '—'}`}
           </div>
         </div>
       </header>
 
       {portfolioRiskQuery.data && <div className={`dashboard-risk-stop-banner ${portfolioRiskQuery.data.stopped || portfolioRiskQuery.data.killSwitch ? 'stopped' : 'armed'}`} role="status">
-        <span>{portfolioRiskQuery.data.stopped || portfolioRiskQuery.data.killSwitch ? '⛔ PORTFOLIO TRADING STOPPED' : '🛡️ PORTFOLIO RISK ARMED'}</span>
+        <span><Icon name="shield" />{portfolioRiskQuery.data.stopped || portfolioRiskQuery.data.killSwitch ? 'PORTFOLIO TRADING STOPPED' : 'PORTFOLIO RISK ARMED'}</span>
         <strong>{portfolioRiskQuery.data.stopReason ?? `${portfolioRiskQuery.data.openTrades ?? 0}/${portfolioRiskQuery.data.maxOpenTrades ?? '—'} open trades · drawdown ${portfolioRiskQuery.data.drawdownPercent?.toFixed(2) ?? '—'}%`}</strong>
       </div>}
+
+      <section className="dashboard-kpi-strip" aria-label="Account key figures">
+        <article className="dashboard-kpi">
+          <span className="dashboard-kpi-icon"><Icon name="wallet" /></span>
+          <div><span>Equity / NAV</span><strong>{account?.equity ?? '—'}</strong><small>{account?.accountCurrency ?? '—'}</small></div>
+        </article>
+        <article className="dashboard-kpi">
+          <span className="dashboard-kpi-icon"><Icon name="layers" /></span>
+          <div><span>Balance</span><strong>{account?.balance ?? '—'}</strong><small>{account?.accountCurrency ?? '—'}</small></div>
+        </article>
+        <article className="dashboard-kpi">
+          <span className="dashboard-kpi-icon"><Icon name="pulse" /></span>
+          <div>
+            <span>Net P/L</span>
+            <strong className={!account ? 'muted-cell' : netPnlValue < 0 ? 'negative' : 'positive'}>{account?.netPnl ?? '—'}</strong>
+            <small>{account ? `${netPnlValue < 0 ? '▼' : '▲'} ${netPnlPercent >= 0 ? '+' : ''}${netPnlPercent.toFixed(2)}% vs balance` : 'Unavailable'}</small>
+          </div>
+        </article>
+        <article className="dashboard-kpi">
+          <span className="dashboard-kpi-icon"><Icon name="monitor" /></span>
+          <div><span>Open trades</span><strong>{positionsQuery.data?.open.length ?? '—'}</strong><small>{pendingOrdersQuery.data ? `${pendingOrdersQuery.data.length} pending orders` : 'Pending —'}</small></div>
+        </article>
+        <article className="dashboard-kpi">
+          <span className="dashboard-kpi-icon"><Icon name="shield" /></span>
+          <div>
+            <span>Margin used</span>
+            <strong>{usedPercent === null ? '—' : `${usedPercent}%`}</strong>
+            <span className="dashboard-kpi-meter" aria-hidden="true"><span style={{ width: `${Math.min(100, usedPercent ?? 0)}%` }} /></span>
+          </div>
+        </article>
+      </section>
 
       <section className={`dashboard-parent-grid ${showPortfolioCockpit ? '' : 'dashboard-parent-grid--portfolio-hidden'}`}>
         <div className="panel dashboard-parent dashboard-parent--market">
           <div className="dashboard-parent-heading">
-            <div><p className="eyebrow">Market & execution</p><h3>📈 Trading desk</h3></div>
+            <div><p className="eyebrow">Market & execution</p><h3><Icon name="desk" />Trading desk</h3></div>
             <span className="dashboard-parent-count">{positionsQuery.data?.open.length ?? '—'} open trades</span>
           </div>
           <section className="content-grid">
@@ -855,7 +910,7 @@ export function DashboardPage() {
               <div className="panel-header compact">
                 <div>
                   <p className="eyebrow">Exposure mix</p>
-                  <h3>🍩 Portfolio allocation</h3>
+                  <h3><Icon name="allocation" />Portfolio allocation</h3>
                 </div>
                 <span className="pill neutral">{usedPercent === null ? 'Live account data' : `${usedPercent}% margin used`}</span>
               </div>
@@ -1106,12 +1161,12 @@ export function DashboardPage() {
             <div className="panel-header">
               <div>
                 <p className="eyebrow">Broker positions</p>
-                <h3>💹 Trade monitor</h3>
+                <h3><Icon name="monitor" />Trade monitor</h3>
               </div>
               <span className="positions-sync-status" aria-live="polite">
                 {positionsQuery.dataUpdatedAt
-                  ? `🟢 Live · Updated ${new Date(positionsQuery.dataUpdatedAt).toLocaleTimeString()}`
-                  : '🔄 Connecting to broker…'}
+                  ? `Live · Updated ${new Date(positionsQuery.dataUpdatedAt).toLocaleTimeString()}`
+                  : 'Connecting to broker…'}
               </span>
               <div className="segmented" role="tablist" aria-label="Trade status">
                 <button type="button" role="tab" aria-selected={positionView === 'open'} className={positionView === 'open' ? 'segment active' : 'segment'} onClick={() => setPositionView('open')}>Open</button>
@@ -1135,7 +1190,7 @@ export function DashboardPage() {
                       <td>{position.symbol}</td>
                       <td>
                         <span className={`position-side-badge ${position.side === 'BUY' ? 'long' : 'short'}`}>
-                          {position.side === 'BUY' ? '🟢 ▲ LONG' : '🔴 ▼ SHORT'}
+                          {position.side === 'BUY' ? '▲ LONG' : '▼ SHORT'}
                         </span>
                       </td>
                       <td>{Number(position.units).toLocaleString()}</td>
@@ -1145,10 +1200,10 @@ export function DashboardPage() {
                         <div className="position-protection">
                           <span className={`position-stop-badge ${position.stopLossType === 'trailing' ? 'trailing' : position.stopLossType === 'none' || (!position.stopLossType && !position.stopLoss) ? 'unprotected' : 'fixed'}`}>
                             {position.stopLossType === 'trailing'
-                              ? '🛡️ Trailing SL · Active'
+                              ? 'Trailing SL · Active'
                               : position.stopLossType === 'none' || (!position.stopLossType && !position.stopLoss)
-                                ? '⚠️ No stop'
-                                : '🔒 Fixed SL'}
+                                ? 'No stop'
+                                : 'Fixed SL'}
                           </span>
                           <strong>{position.stopLoss ?? '—'}</strong>
                           {position.stopLossType === 'trailing' && position.trailingStopDistance && (
@@ -1169,7 +1224,7 @@ export function DashboardPage() {
                       <td>{position.takeProfit ?? '—'}</td>
                       <td className={Number(position.pnl) < 0 ? 'negative' : 'positive'}>{Number(position.pnl) > 0 ? '+' : ''}{position.pnl}</td>
                       <td className={Number(position.financing) < 0 ? 'negative' : Number(position.financing) > 0 ? 'positive' : 'muted-cell'}>
-                        {Number(position.financing) < 0 ? '🔻 ' : Number(position.financing) > 0 ? '🟢 +' : ''}
+                        {Number(position.financing) < 0 ? '▼ ' : Number(position.financing) > 0 ? '▲ +' : ''}
                         {position.financing && Number(position.financing) !== 0 ? position.financing : '—'}
                       </td>
                       <td>
@@ -1200,7 +1255,7 @@ export function DashboardPage() {
 
           <div className="panel">
             <div className="panel-header compact">
-              <div><p className="eyebrow">Broker orders</p><h3>🧾 Pending orders</h3></div>
+              <div><p className="eyebrow">Broker orders</p><h3><Icon name="orders" />Pending orders</h3></div>
               <span className="muted-cell">Live OANDA data</span>
             </div>
             {pendingOrdersQuery.isError && <p className="inline-error">Broker pending orders could not be loaded.</p>}
@@ -1213,7 +1268,7 @@ export function DashboardPage() {
                       <td>{order.id}</td><td>{order.symbol}</td><td className={order.side === 'BUY' ? 'long' : 'short'}>{order.side}</td>
                       <td>{Number(order.volume).toLocaleString()}</td><td>{order.price}</td>
                       <td>                      {userRole === 'viewer'
-                        ? <span className="muted-cell">🔒 Read only</span>
+                        ? <span className="muted-cell">Read only</span>
                         : (
                           <div className="trade-actions">
                             {order.manual && <button className="modify-position-button" type="button" onClick={() => { setModifyError(null); setModifyPendingPrice(order.price); setModifyPendingUnits(order.volume); setModifyPendingTarget(order) }}>✏️ Modify</button>}
@@ -1245,7 +1300,7 @@ export function DashboardPage() {
 
             <div className="strategy-auto-controls">
               <div className="strategy-control-copy">
-                <strong>🧠 Automated execution</strong>
+                <strong>Automated execution</strong>
                 <p>
                   Only approved strategies can place orders. Risk limits, stop loss, allowed side,
                   broker tradeability, and available depth are checked before entry.
@@ -1255,7 +1310,7 @@ export function DashboardPage() {
                 ?? autoExecution?.marketOpenProtectionEnabled
                 ?? false) && (
                 <div className="pre-close-protection-banner" role="status" aria-live="polite">
-                  <strong>🌅 MARKET-OPEN PAUSE ON</strong>
+                  <strong>MARKET-OPEN PAUSE ON</strong>
                   <span>
                     Automatic entries pause for the first hour after the FX market opens, including
                     reopenings after holiday closures, to reduce reopening volatility and avoid stale candles.
@@ -1269,8 +1324,8 @@ export function DashboardPage() {
                 <div className="pre-close-protection-banner" role="status" aria-live="polite">
                   <strong>
                     {autoExecution?.enabled
-                      ? '🛡️ PRE-CLOSE PROTECTION ON'
-                      : '🛡️ PRE-CLOSE PROTECTION SELECTED'}
+                      ? 'PRE-CLOSE PROTECTION ON'
+                      : 'PRE-CLOSE PROTECTION SELECTED'}
                   </strong>
                   <span>
                     {autoExecution?.enabled
@@ -1321,7 +1376,7 @@ export function DashboardPage() {
             {autoExecution?.lastError
               && !autoExecution.lastError.startsWith('Automatic execution was not started.') && (
               <div className="strategy-worker-notice" role="status">
-                <strong>⚠️ Automation notice</strong>
+                <strong>Automation notice</strong>
                 <span>{autoExecution.lastError}</span>
               </div>
             )}
@@ -1329,12 +1384,12 @@ export function DashboardPage() {
             <section className="strategy-pair-status" aria-labelledby="strategy-pair-status-title">
               <div className="strategy-section-heading">
                 <div>
-                  <strong id="strategy-pair-status-title">🧭 Pair execution status</strong>
+                  <strong id="strategy-pair-status-title"><Icon name="pairs" />Pair execution status</strong>
                   <small>Pairs with complete settings run independently; blocked pairs remain stopped.</small>
                 </div>
                 <span className="strategy-pair-counts">
-                  <span className="strategy-pair-count-running">🟢 {runningPairCount} running</span>
-                  <span className="strategy-pair-count-stopped">⏸️ {stoppedPairCount} stopped</span>
+                  <span className="strategy-pair-count-running">{runningPairCount} running</span>
+                                    <span className="strategy-pair-count-stopped">{stoppedPairCount} stopped</span>
                 </span>
               </div>
               <div className="strategy-pair-status-list" aria-live="polite">
@@ -1346,7 +1401,7 @@ export function DashboardPage() {
                     <div className="strategy-pair-heading">
                       <strong>{pair.pair}</strong>
                       <span className={`strategy-pair-badge ${pair.status}`}>
-                        {pair.status === 'running' ? '🟢 Running' : '⏸️ Stopped'}
+                        {pair.status === 'running' ? 'Running' : 'Stopped'}
                       </span>
                     </div>
                     {pair.reasons.length > 0 && (
@@ -1499,7 +1554,7 @@ export function DashboardPage() {
                     })
                   }}
                 />
-                <span>🌅 Pause first hour after open</span>
+                <span>Pause first hour after open</span>
               </label>
               <label className={`pre-close-protection-toggle ${
                 (preCloseProtectionSelected
@@ -1514,7 +1569,7 @@ export function DashboardPage() {
                   disabled={userRole === 'viewer' || autoExecutionMutation.isPending}
                   onChange={(event) => changePreCloseProtection(event.currentTarget.checked)}
                 />
-                <span>🛡️ Protect final 3 hours</span>
+                <span>Protect final 3 hours</span>
               </label>
               <button
                 type="button"
@@ -1551,7 +1606,7 @@ export function DashboardPage() {
         {showPortfolioCockpit && (
         <div className="panel dashboard-parent dashboard-parent--account">
           <div className="dashboard-parent-heading">
-            <div><p className="eyebrow">Account & execution</p><h3>🧭 Portfolio cockpit</h3></div>
+            <div><p className="eyebrow">Account & execution</p><h3><Icon name="cockpit" />Portfolio cockpit</h3></div>
             <span className="dashboard-parent-count">{usedPercent === null ? 'Margin —' : `Margin ${usedPercent}%`}</span>
           </div>
       <section className="lower-grid">
@@ -1559,7 +1614,7 @@ export function DashboardPage() {
           <div className="panel-header compact">
             <div>
               <p className="eyebrow">Execution controls</p>
-              <h3>⚡ Order ticket</h3>
+              <h3><Icon name="ticket" />Order ticket</h3>
             </div>
           </div>
 
@@ -1757,7 +1812,7 @@ export function DashboardPage() {
                 <p>This position is currently losing ({closeTarget.pnl}). Start a 15-minute broker trailing-stop attempt instead of closing immediately. The initial gap uses the live spread (at least one pip and the broker minimum) and tightens as price recovers. Once P/L is positive and price has moved far enough, the gap tightens to a one-pip/broker-minimum distance to help lock in a small profit. If P/L is not better than the start and rising over the final minute at minute 10, it will be closed. Otherwise, gap updates continue for 5 more minutes and the broker trailing stop remains active. Slippage may still result in a different fill.</p>
                 <label className="trailing-recovery-option">
                   <input type="checkbox" checked={closeFollowEnabled} onChange={(event) => setCloseFollowEnabled(event.target.checked)} />
-                  <span>🛡️ Try 15-minute trailing recovery <small>(enabled by default)</small></span>
+                  <span>Try 15-minute trailing recovery <small>(enabled by default)</small></span>
                 </label>
               </>
             )}
@@ -1776,7 +1831,7 @@ export function DashboardPage() {
       {cancelPendingTarget && (
         <div className="modal-backdrop" onClick={() => { if (!isCancellingPending) setCancelPendingTarget(null) }}>
           <div className="confirm-modal cancel-order-modal" onClick={(event) => event.stopPropagation()}>
-            <p className="eyebrow">🧾 Broker order · Pending</p>
+            <p className="eyebrow">Broker order · Pending</p>
             <h3>Cancel {cancelPendingTarget.symbol} {cancelPendingTarget.side}?</h3>
             <div className="cancel-order-summary">
               <span>Order ID<strong>{cancelPendingTarget.id}</strong></span>
