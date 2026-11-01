@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
+import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, setFastTrade, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
 import type { AccountPerformancePoint } from '../types'
 import { convertTrailingStopPipsToDistance, validateTrailingStopInput } from '../utils/trailingStopLoss'
 import { useForexSocket } from '../hooks/useForexSocket'
@@ -175,6 +175,12 @@ function formatLondonTransition(transitionAt: string | null | undefined): string
   }).format(timestamp)
 }
 
+function formatFastTradeCountdown(milliseconds: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(milliseconds / 1000))
+  const minutes = Math.floor(totalSeconds / 60)
+  return `${minutes}:${String(totalSeconds % 60).padStart(2, '0')}`
+}
+
 function formatExecutionResultStatus(status: string): { label: string; icon: string; tone: string } {
   const normalized = status.toLowerCase()
   const knownStatuses: Record<string, { label: string; icon: string; tone: string }> = {
@@ -292,6 +298,7 @@ export function DashboardPage() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [preCloseProtectionSelected, setPreCloseProtectionSelected] = useState<boolean | null>(null)
   const [marketOpenProtectionSelected, setMarketOpenProtectionSelected] = useState<boolean | null>(null)
+  const [fastTradeSelected, setFastTradeSelected] = useState<boolean | null>(null)
   const [clockNow, setClockNow] = useState(() => Date.now())
   const [signalQuoteChecks, setSignalQuoteChecks] = useState<Record<string, {
     signal?: string
@@ -353,6 +360,18 @@ export function DashboardPage() {
     },
   })
   const autoExecution = autoExecutionQuery.data
+  const fastTradeMutation = useMutation({
+    mutationFn: setFastTrade,
+    onSuccess: async (result) => {
+      setFastTradeSelected(result.fastTradeEnabled)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['strategy-auto-execution'] }),
+        queryClient.invalidateQueries({ queryKey: ['broker-positions'] }),
+      ])
+    },
+    onError: () => setFastTradeSelected(null),
+  })
+  const fastTradeEnabled = fastTradeSelected ?? autoExecution?.fastTradeEnabled ?? false
   const pairStatuses = autoExecution?.pairStatuses ?? []
   const runningPairCount = pairStatuses.filter((pair) => pair.status === 'running').length
   const stoppedPairCount = pairStatuses.length - runningPairCount
@@ -1186,7 +1205,19 @@ export function DashboardPage() {
                 <tbody>
                   {visiblePositions.map((position) => (
                     <tr key={position.id} className={position.manual ? 'manual-position-row' : undefined}>
-                      <td><span className={position.manual ? 'manual-trade-tag' : 'strategy-trade-tag'}>{position.manual ? 'Manual' : position.source === 'auto' ? 'Auto strategy' : 'Strategy'}</span></td>
+                      <td>
+                        <span className={position.manual ? 'manual-trade-tag' : 'strategy-trade-tag'}>{position.manual ? 'Manual' : position.source === 'auto' ? 'Auto strategy' : 'Strategy'}</span>
+                        {positionView === 'open' && position.fastTradeActive && (
+                          <span className="fast-trade-badge" title="Fast Trade is closing this trade at a profit or near breakeven">
+                            <span className="fast-trade-blink" aria-hidden="true">⚡</span>Fast Trade
+                          </span>
+                        )}
+                        {positionView === 'open' && fastTradeEnabled && !position.fastTradeActive && position.fastTradeDueAt && (
+                          <span className="fast-trade-badge is-waiting">
+                            ⚡ in {formatFastTradeCountdown(Date.parse(position.fastTradeDueAt) - clockNow)}
+                          </span>
+                        )}
+                      </td>
                       <td>{position.symbol}</td>
                       <td>
                         <span className={`position-side-badge ${position.side === 'BUY' ? 'long' : 'short'}`}>
@@ -1571,6 +1602,21 @@ export function DashboardPage() {
                 />
                 <span>Protect final 3 hours</span>
               </label>
+              <button
+                type="button"
+                className={`fast-trade-toggle ${fastTradeEnabled ? 'is-enabled' : ''}`}
+                aria-pressed={fastTradeEnabled}
+                title="After one hour, close profitable trades and park a near-breakeven limit on the rest"
+                disabled={userRole === 'viewer' || fastTradeMutation.isPending}
+                onClick={() => {
+                  setFastTradeSelected(!fastTradeEnabled)
+                  fastTradeMutation.mutate(!fastTradeEnabled)
+                }}
+              >
+                <span className="fast-trade-bolt" aria-hidden="true">⚡</span>
+                <span>Fast Trade</span>
+                <span className="fast-trade-state">{fastTradeEnabled ? 'On' : 'Off'}</span>
+              </button>
               <button
                 type="button"
                 className={autoExecution?.enabled ? 'danger-action' : 'primary-action'}

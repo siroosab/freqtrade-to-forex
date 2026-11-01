@@ -226,6 +226,91 @@ async def prepare_for_market_close(
     }
 
 
+FAST_TRADE_DELAY = timedelta(hours=1)
+FAST_TRADE_BREAKEVEN_BUFFER_PIPS = Decimal(1)
+
+
+def fast_trade_due_at(opened_at: object) -> datetime | None:
+    """Return when Fast Trade starts managing a trade opened at ``opened_at``."""
+    if not isinstance(opened_at, str) or not opened_at:
+        return None
+    try:
+        opened = datetime.fromisoformat(opened_at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if opened.tzinfo is None:
+        opened = opened.replace(tzinfo=UTC)
+    return opened.astimezone(UTC) + FAST_TRADE_DELAY
+
+
+def _fast_trade_breakeven_price(
+    trade: dict[str, Any], instrument: OandaInstrument
+) -> Decimal:
+    entry = Decimal(str(trade.get("price", "")))
+    units = Decimal(str(trade.get("currentUnits", "0")))
+    if not entry.is_finite() or entry <= 0 or not units.is_finite() or units == 0:
+        raise AutoExecutionError("OANDA returned invalid open-trade price or units")
+    buffer = instrument.pip_size * FAST_TRADE_BREAKEVEN_BUFFER_PIPS
+    precision = Decimal(1).scaleb(-instrument.display_precision)
+    if units > 0:
+        return (entry + buffer).quantize(precision, rounding=ROUND_UP)
+    return (entry - buffer).quantize(precision, rounding=ROUND_DOWN)
+
+
+async def apply_fast_trade(
+    client: OandaClient,
+    *,
+    now: datetime | None = None,
+) -> dict[str, object]:
+    """Close profitable trades older than an hour; park a near-breakeven limit on the rest."""
+    current = (now or datetime.now(UTC)).astimezone(UTC)
+    closed_trade_ids: list[str] = []
+    limit_orders: dict[str, str] = {}
+    errors: list[str] = []
+    metadata_by_instrument: dict[str, OandaInstrument] = {}
+    for trade in await client.get_open_trades():
+        trade_id = str(trade.get("id", ""))
+        due_at = fast_trade_due_at(trade.get("openTime"))
+        if due_at is None or current < due_at:
+            continue
+        try:
+            unrealized_pl = Decimal(str(trade.get("unrealizedPL", "0")))
+            if not unrealized_pl.is_finite():
+                raise AutoExecutionError("OANDA returned a non-finite open-trade profit value")
+            if unrealized_pl > 0:
+                await client.close_trade(trade_id)
+                closed_trade_ids.append(trade_id)
+                continue
+            instrument_name = str(trade.get("instrument", ""))
+            instrument = metadata_by_instrument.get(instrument_name)
+            if instrument is None:
+                instruments = await client.get_instruments((instrument_name,))
+                if not instruments:
+                    raise OandaAPIError(
+                        f"OANDA instrument metadata is unavailable for {instrument_name}"
+                    )
+                instrument = instruments[0]
+                metadata_by_instrument[instrument_name] = instrument
+            target = _fast_trade_breakeven_price(trade, instrument)
+            is_long = Decimal(str(trade.get("currentUnits", "0"))) > 0
+            existing = trade.get("takeProfitOrder")
+            if isinstance(existing, dict) and existing.get("price") is not None:
+                existing_price = Decimal(str(existing["price"]))
+                if (existing_price <= target) if is_long else (existing_price >= target):
+                    continue
+            await client.modify_trade_orders(
+                trade_id, take_profit_price=format(target, "f")
+            )
+            limit_orders[trade_id] = format(target, "f")
+        except (OandaAPIError, OSError, InvalidOperation, ValueError) as exc:
+            errors.append(f"Fast Trade could not manage trade {trade_id}: {exc}")
+    return {
+        "closedTradeIds": closed_trade_ids,
+        "limitOrders": limit_orders,
+        "errors": errors,
+    }
+
+
 class OandaAutoStrategyExecutor:
     """Evaluate approved strategies and submit protected, risk-sized market orders."""
 

@@ -37,6 +37,8 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from freqtrade.forex.auto_execution import (
     AutoExecutionError,
     OandaAutoStrategyExecutor,
+    apply_fast_trade,
+    fast_trade_due_at,
     prepare_for_market_close,
 )
 from freqtrade.forex.backtest import ForexBacktester
@@ -119,6 +121,7 @@ TRAILING_RECOVERY_DECISION_SECONDS = 600
 TRAILING_RECOVERY_MAX_SECONDS = 900
 TRAILING_RECOVERY_SAMPLE_INTERVAL_SECONDS = 3
 AVERAGE_ORDER_CLEANUP_INTERVAL_SECONDS = 5
+FAST_TRADE_INTERVAL_SECONDS = 15
 
 
 def _is_trailing_recovery_improving(
@@ -1500,6 +1503,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         payload.setdefault("results", [])
         payload.setdefault("preCloseProtectionEnabled", False)
         payload.setdefault("marketOpenProtectionEnabled", False)
+        payload.setdefault("fastTradeEnabled", False)
         return payload
 
     def write_strategy_execution_state(state: dict[str, object]) -> None:
@@ -3604,7 +3608,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             ) as client:
                 account = await client.get_account_summary()
                 open_rows, closed_rows = await broker_trade_rows(client)
+            fast_trade_enabled = read_strategy_execution_state().get("fastTradeEnabled") is True
+            now = datetime.now(timezone.utc)
+            for row in open_rows:
+                due_at = fast_trade_due_at(row.get("openedAt"))
+                row["fastTradeDueAt"] = due_at.isoformat() if due_at else None
+                row["fastTradeActive"] = bool(
+                    fast_trade_enabled and due_at is not None and now >= due_at
+                )
             return {
+                "fastTradeEnabled": fast_trade_enabled,
                 "open": open_rows,
                 "closed": closed_rows,
                 "accountCurrency": account.currency,
@@ -6323,6 +6336,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "enabled": state.get("enabled") is True,
             "preCloseProtectionEnabled": state.get("preCloseProtectionEnabled") is True,
             "marketOpenProtectionEnabled": state.get("marketOpenProtectionEnabled") is True,
+            "fastTradeEnabled": state.get("fastTradeEnabled") is True,
             "marketOpenCooldown": market_open_cooldown(),
             "pendingStart": state.get("pendingStart") is True,
             "workerRunning": worker_running,
@@ -6336,6 +6350,29 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             ),
             "results": state.get("results", []),
         }
+
+    @app.post("/api/v1/strategy/fast-trade")
+    async def control_fast_trade(
+        payload: dict,
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict:
+        validate_write_access(user_role, csrf_token, session_token)
+        enabled = payload.get("enabled")
+        if not isinstance(enabled, bool):
+            raise HTTPException(status_code=400, detail="enabled must be a boolean")
+        state = read_strategy_execution_state()
+        state["fastTradeEnabled"] = enabled
+        write_strategy_execution_state(state)
+        record_audit_event(
+            "strategy.fast_trade",
+            details={"enabled": enabled},
+            username=(resolve_session_user(session_token) or {}).get("username", "anonymous"),
+            role=user_role,
+            allowed=True,
+        )
+        return {"fastTradeEnabled": enabled}
 
     @app.get("/api/v1/strategy/recent-signal")
     async def strategy_recent_signal(pair: str = Query(...)) -> dict[str, object]:
@@ -6507,6 +6544,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "enabled": state["enabled"] is True,
             "preCloseProtectionEnabled": state["preCloseProtectionEnabled"] is True,
             "marketOpenProtectionEnabled": state["marketOpenProtectionEnabled"] is True,
+            "fastTradeEnabled": state.get("fastTradeEnabled") is True,
             "marketOpenCooldown": market_open_cooldown(),
             "pendingStart": state.get("pendingStart") is True,
             "workerRunning": (
@@ -10137,6 +10175,38 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         exc_info=True,
                     )
 
+        async def fast_trade_loop() -> None:
+            while True:
+                await asyncio.sleep(FAST_TRADE_INTERVAL_SECONDS)
+                try:
+                    if read_strategy_execution_state().get("fastTradeEnabled") is not True:
+                        continue
+                    settings = OandaSettings.from_environment()
+                    async with OandaClient(
+                        settings.token, settings.account_id, environment=settings.environment
+                    ) as client:
+                        result = await apply_fast_trade(client)
+                    for trade_id in result["closedTradeIds"]:
+                        record_audit_event(
+                            "positions.fast_trade.close_profit",
+                            details={"tradeId": trade_id},
+                            username="system",
+                            role="system",
+                            allowed=True,
+                        )
+                    for trade_id, price in result["limitOrders"].items():
+                        record_audit_event(
+                            "positions.fast_trade.breakeven_limit",
+                            details={"tradeId": trade_id, "price": price},
+                            username="system",
+                            role="system",
+                            allowed=True,
+                        )
+                    for error in result["errors"]:
+                        logger.warning(error)
+                except (OandaAPIError, ValueError, HTTPException):
+                    logger.warning("Fast Trade check failed", exc_info=True)
+
         async def email_trade_close_monitor_loop() -> None:
             configuration_warning_logged = False
             first_iteration = True
@@ -10272,6 +10342,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             auto_hyperopt_scheduler_loop()
         )
         app.state.average_order_cleanup_task = asyncio.create_task(average_order_cleanup_loop())
+        app.state.fast_trade_task = asyncio.create_task(fast_trade_loop())
         app.state.email_trade_close_monitor_task = asyncio.create_task(
             email_trade_close_monitor_loop()
         )
@@ -10299,6 +10370,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         for task_name in (
             "auto_hyperopt_scheduler_task",
             "average_order_cleanup_task",
+            "fast_trade_task",
             "email_trade_close_monitor_task",
             "strategy_execution_task",
         ):

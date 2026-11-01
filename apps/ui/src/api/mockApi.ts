@@ -39,8 +39,8 @@ export type TrailingRecoveryStatus = {
   closedAt?: string
   fillPrice?: string
 }
-export type BrokerTrade = { id: string; symbol: string; side: 'BUY' | 'SELL'; units: string; entryPrice: string; currentPrice: string | null; exitPrice: string | null; stopLoss: string | null; stopLossType?: 'fixed' | 'trailing' | 'none'; trailingStopDistance?: string | null; takeProfit: string | null; pnl: string; financing?: string | null; trailingRecovery?: TrailingRecoveryStatus; openedAt: string | null; closedAt: string | null; status: 'open' | 'closed'; manual: boolean; source: string; clientOrderId: string | null }
-export type BrokerPositions = { open: BrokerTrade[]; closed: BrokerTrade[]; accountCurrency?: string }
+export type BrokerTrade = { id: string; symbol: string; side: 'BUY' | 'SELL'; units: string; entryPrice: string; currentPrice: string | null; exitPrice: string | null; stopLoss: string | null; stopLossType?: 'fixed' | 'trailing' | 'none'; trailingStopDistance?: string | null; takeProfit: string | null; pnl: string; financing?: string | null; trailingRecovery?: TrailingRecoveryStatus; openedAt: string | null; closedAt: string | null; status: 'open' | 'closed'; manual: boolean; source: string; clientOrderId: string | null; fastTradeActive?: boolean; fastTradeDueAt?: string | null }
+export type BrokerPositions = { open: BrokerTrade[]; closed: BrokerTrade[]; accountCurrency?: string; fastTradeEnabled?: boolean }
 export type BrokerPendingOrder = { id: string; symbol: string; side: 'BUY' | 'SELL'; volume: string; price: string; status: string; createdAt: string | null; risk: string; manual: boolean }
 export type ServerMetrics = {
   cpuPercent: number
@@ -560,6 +560,7 @@ export type AutoExecutionStatus = {
   enabled: boolean
   preCloseProtectionEnabled: boolean
   marketOpenProtectionEnabled: boolean
+  fastTradeEnabled?: boolean
   marketOpenCooldown?: {
     active: boolean
     openedAt: string | null
@@ -624,6 +625,24 @@ export async function setAutoExecution(
     throw new Error(detail)
   }
   return response.json() as Promise<AutoExecutionStatus>
+}
+
+export async function setFastTrade(enabled: boolean): Promise<{ fastTradeEnabled: boolean }> {
+  const response = await fetch(buildApiUrl('/api/v1/strategy/fast-trade'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  })
+  if (!response.ok) {
+    let detail = 'Fast Trade update rejected'
+    try {
+      detail = ((await response.json()) as { detail?: string }).detail ?? detail
+    } catch {
+      // Keep the default message when the body is not JSON.
+    }
+    throw new Error(detail)
+  }
+  return response.json() as Promise<{ fastTradeEnabled: boolean }>
 }
 
 async function throwApiError(response: Response, message: string): Promise<never> {
