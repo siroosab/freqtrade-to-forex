@@ -156,6 +156,9 @@ def build_parser() -> argparse.ArgumentParser:
     backtest.add_argument(
         "--ema-trend-timeperiod", type=int, choices=EMA_TREND_TIMEPERIODS, default=7
     )
+    backtest.add_argument("--trend-mode", choices=("ema", "swing"), default="ema")
+    backtest.add_argument("--swing-atr-period", type=int, default=14)
+    backtest.add_argument("--swing-atr-multiplier", type=float, default=1.5)
     hyperopt = subparsers.add_parser(
         "hyperopt", help="Optimize a Freqtrade strategy's declared parameters"
     )
@@ -188,6 +191,9 @@ def build_parser() -> argparse.ArgumentParser:
     hyperopt.add_argument(
         "--ema-trend-timeperiod", type=int, choices=EMA_TREND_TIMEPERIODS, default=7
     )
+    hyperopt.add_argument("--trend-mode", choices=("ema", "swing"), default="ema")
+    hyperopt.add_argument("--swing-atr-period", type=int, default=14)
+    hyperopt.add_argument("--swing-atr-multiplier", type=float, default=1.5)
     hyperopt.add_argument(
         "--hyperopt-loss", choices=HYPEROPT_LOSS_FUNCTIONS, default=DEFAULT_HYPEROPT_LOSS
     )
@@ -745,6 +751,9 @@ async def run_backtest(settings: OandaSettings, args: argparse.Namespace) -> int
                     "enabled": not getattr(args, "disable_ema_trend_condition", False),
                     "timeframe": getattr(args, "ema_trend_timeframe", "H1"),
                     "timeperiod": getattr(args, "ema_trend_timeperiod", 7),
+                    "mode": getattr(args, "trend_mode", "ema"),
+                    "atrPeriod": getattr(args, "swing_atr_period", 14),
+                    "atrMultiplier": getattr(args, "swing_atr_multiplier", 1.5),
                 }
             )
             timeframe = freqtrade_timeframe(args.timeframe)
@@ -906,6 +915,9 @@ async def run_hyperopt(settings: OandaSettings, args: argparse.Namespace) -> int
                 "enabled": not getattr(args, "disable_ema_trend_condition", False),
                 "timeframe": getattr(args, "ema_trend_timeframe", "H1"),
                 "timeperiod": getattr(args, "ema_trend_timeperiod", 7),
+                "mode": getattr(args, "trend_mode", "ema"),
+                "atrPeriod": getattr(args, "swing_atr_period", 14),
+                "atrMultiplier": getattr(args, "swing_atr_multiplier", 1.5),
             }
         )
         informative_candles = await _fetch_strategy_informative_candles(

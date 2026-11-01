@@ -189,6 +189,7 @@ export function HyperoptPage() {
   const [emaTrendTimeframe, setEmaTrendTimeframe] = useState<(typeof EMA_TREND_TIMEFRAMES)[number]>('1h')
   const [emaTrendTimeperiod, setEmaTrendTimeperiod] = useState(7)
   const [emaTrendTimeperiodMode, setEmaTrendTimeperiodMode] = useState<'fixed' | 'automatic'>('fixed')
+  const [trendMode, setTrendMode] = useState<'ema' | 'swing'>('ema')
   const [stopLossPips, setStopLossPips] = useState('25')
   const [backtestStopLossPipsOverride, setBacktestStopLossPipsOverride] = useState<{
     scope: string
@@ -324,6 +325,7 @@ export function HyperoptPage() {
         : 7,
     )
     setEmaTrendTimeperiodMode(runSettings?.emaTrendTimeperiodMode === 'automatic' ? 'automatic' : 'fixed')
+    setTrendMode(condition.mode === 'swing' ? 'swing' : 'ema')
   }, [pair, reviewQuery.data?.approvedRevision, strategyClass, timeframe])
   const backtestQuery = useQuery({
     queryKey: ['backtest-job', backtestJobId],
@@ -476,6 +478,9 @@ export function HyperoptPage() {
     enabled: emaTrendEnabled,
     timeframe: emaTrendTimeframe,
     timeperiod: emaTrendTimeperiod,
+    mode: trendMode,
+    atrPeriod: 14,
+    atrMultiplier: 1.5,
   } as const
 
   useEffect(() => {
@@ -529,7 +534,7 @@ export function HyperoptPage() {
     trailingStopLoss,
     optimizeRoi,
     analyzePerEpoch,
-    optimizeEmaTrendTimeperiod: emaTrendEnabled && emaTrendTimeperiodMode === 'automatic',
+    optimizeEmaTrendTimeperiod: emaTrendEnabled && trendMode === 'ema' && emaTrendTimeperiodMode === 'automatic',
     emaTrendCondition,
     stopLossMode: stopDistanceMode === 'automatic' ? 'pips' : stopLossMode,
     stopLossValue: stopDistanceMode === 'automatic' ? stopLossPips : stopLossValue,
@@ -963,7 +968,7 @@ export function HyperoptPage() {
                   <span>EMA trend condition</span>
                   <strong>
                     {backtest.execution.emaTrendCondition.enabled
-                      ? `Enabled · ${backtest.execution.emaTrendCondition.timeframe.toUpperCase()} · period ${backtest.execution.emaTrendCondition.timeperiod}`
+                      ? `Enabled · ${backtest.execution.emaTrendCondition.timeframe.toUpperCase()} · ${backtest.execution.emaTrendCondition.mode === 'swing' ? `swing ATR(${backtest.execution.emaTrendCondition.atrPeriod ?? 14}) × ${backtest.execution.emaTrendCondition.atrMultiplier ?? 1.5}` : `period ${backtest.execution.emaTrendCondition.timeperiod}`}`
                       : 'Disabled'}
                     {backtest.execution.configSource === 'approved-hyperopt'
                       ? ' · approved Hyperopt'
@@ -1173,6 +1178,21 @@ export function HyperoptPage() {
               {emaTrendEnabled && (
                 <div className="hyperopt-ema-condition-fields">
                   <label className="field-block">
+                    <span>Trend filter method</span>
+                    <select
+                      value={trendMode}
+                      onChange={(event) => setTrendMode(event.target.value === 'swing' ? 'swing' : 'ema')}
+                    >
+                      <option value="ema">EMA bands</option>
+                      <option value="swing">Confirmed swing high/low (ATR ZigZag)</option>
+                    </select>
+                    <small>
+                      {trendMode === 'swing'
+                        ? 'A swing high/low is confirmed after price moves 1.5 × ATR(14) away from it. Shorts are allowed below the last confirmed high, longs above the last confirmed low; a broken point falls back to the previous one.'
+                        : 'Long entries require close above EMA(high); shorts require close below EMA(low).'}
+                    </small>
+                  </label>
+                  <label className="field-block">
                     <span>EMA trend timeframe</span>
                     <select
                       value={emaTrendTimeframe}
@@ -1185,6 +1205,7 @@ export function HyperoptPage() {
                     </select>
                     <small>The condition timeframe must be higher than the strategy timeframe.</small>
                   </label>
+                  {trendMode === 'ema' && (
                   <label className="field-block">
                     <span>🔗 EMA timeperiod</span>
                     <select
@@ -1209,6 +1230,7 @@ export function HyperoptPage() {
                         : 'Long entries require main-timeframe close above EMA(high, period); shorts require main-timeframe close below EMA(low, period).'}
                     </small>
                   </label>
+                  )}
                 </div>
               )}
             </section>

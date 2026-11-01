@@ -8128,6 +8128,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     "is enabled"
                 ),
             )
+        if optimize_ema_trend_timeperiod and ema_trend_condition["mode"] != "ema":
+            raise HTTPException(
+                status_code=400,
+                detail="EMA timeperiod can only be optimized in EMA mode",
+            )
         try:
             position_size = Decimal(str(payload.get("positionSize", "1000")))
             stop_distance_mode = str(payload.get("stopDistanceMode", "static")).lower()

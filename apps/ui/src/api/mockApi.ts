@@ -269,6 +269,9 @@ export type EmaTrendConditionSettings = {
   enabled: boolean
   timeframe: '15m' | '30m' | '1h' | '4h' | '1d'
   timeperiod: number
+  mode?: 'ema' | 'swing'
+  atrPeriod?: number
+  atrMultiplier?: number
 }
 
 export type HyperoptCandidateRow = {

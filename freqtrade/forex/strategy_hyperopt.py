@@ -16,6 +16,7 @@ from joblib import cpu_count
 
 from freqtrade.forex.backtest import BacktestResult, ForexBacktester
 from freqtrade.forex.conditions import (
+    DEFAULT_EMA_TREND_CONDITION,
     EMA_TREND_TIMEPERIODS,
     normalize_ema_trend_condition,
 )
@@ -758,10 +759,12 @@ def run_strategy_hyperopt(
     condition_settings = (
         normalize_ema_trend_condition(ema_trend_condition)
         if ema_trend_condition is not None
-        else {"enabled": False, "timeframe": "1h", "timeperiod": 7}
+        else {**DEFAULT_EMA_TREND_CONDITION, "enabled": False}
     )
     optimize_ema_trend_timeperiod = (
-        optimize_ema_trend_timeperiod and condition_settings["enabled"] is True
+        optimize_ema_trend_timeperiod
+        and condition_settings["enabled"] is True
+        and condition_settings["mode"] == "ema"
     )
     strategy = load_strategy(strategy_class, timeframe, pair)
     use_exit_signal = bool(getattr(strategy, "use_exit_signal", True))

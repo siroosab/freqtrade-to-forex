@@ -16,8 +16,10 @@ import pandas as pd
 
 from freqtrade.enums import CandleType, RunMode
 from freqtrade.forex.conditions import (
-    apply_ema_trend_condition,
+    DEFAULT_EMA_TREND_CONDITION,
+    apply_trend_condition,
     normalize_ema_trend_condition,
+    trend_condition_warmup_candles,
 )
 from freqtrade.forex.strategy_catalog import discover_strategy_files
 from freqtrade.forex.strategy_loop import Signal
@@ -207,10 +209,7 @@ def strategy_informative_candle_count(
         if condition["enabled"] and timeframe_to_minutes(
             timeframe
         ) == timeframe_to_minutes(str(condition["timeframe"])):
-            warmup_candles = max(
-                warmup_candles,
-                int(condition["timeperiod"]) + 5,
-            )
+            warmup_candles = max(warmup_candles, trend_condition_warmup_candles(condition))
     return max(10, covered_candles + 5, warmup_candles)
 
 
@@ -234,7 +233,7 @@ class FreqtradeStrategyAdapter:
         self.ema_trend_condition = (
             normalize_ema_trend_condition(ema_trend_condition)
             if ema_trend_condition is not None
-            else {"enabled": False, "timeframe": "1h", "timeperiod": 7}
+            else {**DEFAULT_EMA_TREND_CONDITION, "enabled": False}
         )
         strategy_required_informative_timeframes(
             strategy, pair, self.ema_trend_condition
@@ -340,12 +339,11 @@ class FreqtradeStrategyAdapter:
                     f"Missing informative candles for EMA trend condition timeframe "
                     f"{condition_timeframe}"
                 )
-            exits = apply_ema_trend_condition(
+            exits = apply_trend_condition(
                 exits,
                 source[source["date"] <= result.iloc[-1]["date"]],
                 base_timeframe=self.strategy.timeframe,
-                condition_timeframe=condition_timeframe,
-                timeperiod=int(condition["timeperiod"]),
+                condition=condition,
             )
         self._cached_length = len(candles)
         self._cached_frame = exits
