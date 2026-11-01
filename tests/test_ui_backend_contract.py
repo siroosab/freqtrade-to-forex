@@ -641,6 +641,82 @@ def test_portfolio_summary_uses_live_oanda_position_margin(monkeypatch):
     ]
 
 
+def test_account_performance_history_sums_realized_profit_and_financing(monkeypatch):
+    settings = SimpleNamespace(
+        token="test-token",
+        account_id="test-account",
+        environment=SimpleNamespace(value="practice"),
+    )
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaSettings.from_environment",
+        lambda: settings,
+    )
+
+    class FakeClient:
+        def __init__(self, token, account_id, environment):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def get_account_summary(self):
+            return SimpleNamespace(currency="USD")
+
+        async def get_performance_transactions(self, *, start_time, end_time):
+            assert 180 <= (end_time.date() - start_time.date()).days <= 184
+            yesterday = end_time - timedelta(days=1)
+            return [
+                {
+                    "id": "1",
+                    "type": "DAILY_FINANCING",
+                    "time": yesterday.isoformat(),
+                    "financing": "0.50",
+                },
+                {
+                    "id": "2",
+                    "type": "ORDER_FILL",
+                    "time": end_time.isoformat(),
+                    "pl": "2.00",
+                },
+                {
+                    "id": "3",
+                    "type": "DAILY_FINANCING",
+                    "time": end_time.isoformat(),
+                    "financing": "-0.75",
+                },
+            ]
+
+    monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
+    response = client.get("/api/v1/account/performance-history")
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["accountCurrency"] == "USD"
+    assert payload["daily"][0]["date"] == payload["startDate"]
+    start_date = datetime.fromisoformat(payload["startDate"]).date()
+    today = datetime.fromisoformat(payload["asOf"].replace("Z", "+00:00")).date()
+    assert len(payload["daily"]) == (today - start_date).days + 1
+    assert len(payload["hourly"]) == 24
+    points = {point["date"]: point for point in payload["daily"]}
+    assert points[(today - timedelta(days=1)).isoformat()]["cumulativeFinance"] == "0.50"
+    assert points[today.isoformat()]["realizedPnl"] == "2.00"
+    assert points[today.isoformat()]["finance"] == "-0.75"
+    assert points[today.isoformat()]["netProfit"] == "1.25"
+    assert points[today.isoformat()]["cumulativeFinance"] == "-0.25"
+    recent_hour = datetime.fromisoformat(payload["asOf"].replace("Z", "+00:00")).replace(
+        minute=0, second=0, microsecond=0
+    )
+    hourly_point = next(
+        point
+        for point in payload["hourly"]
+        if datetime.fromisoformat(point["time"].replace("Z", "+00:00")) == recent_hour
+    )
+    assert hourly_point["netProfit"] == "1.25"
+
+
 @pytest.mark.parametrize(
     ("tradeable", "expected_state", "expected_transition_at"),
     [

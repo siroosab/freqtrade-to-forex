@@ -1,5 +1,6 @@
 import type {
   AccountSummary,
+  AccountPerformanceHistory,
   AlertItem,
   AppSettings,
   MarketSummary,
@@ -1183,6 +1184,16 @@ export async function getPortfolioSummary(): Promise<PortfolioSummary> {
   const response = await fetch(buildApiUrl('/api/v1/account/portfolio-summary'))
   if (!response.ok) throw new Error('Live portfolio allocation unavailable')
   return response.json() as Promise<PortfolioSummary>
+}
+
+export async function getAccountPerformanceHistory(): Promise<AccountPerformanceHistory> {
+  const response = await fetch(buildApiUrl('/api/v1/account/performance-history'))
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`
+    try { detail = ((await response.json()) as { detail?: string }).detail ?? detail } catch { /* status is enough */ }
+    throw new Error(`Live account performance history unavailable: ${detail}`)
+  }
+  return response.json() as Promise<AccountPerformanceHistory>
 }
 
 export async function getPortfolioRiskConfig(): Promise<PortfolioRiskConfig> {

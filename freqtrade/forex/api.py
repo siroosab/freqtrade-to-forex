@@ -19,6 +19,7 @@ import sys
 import threading
 import time as stdlib_time
 import uuid
+from calendar import monthrange
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import replace
@@ -2713,6 +2714,133 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 for position in positions
                 if position.margin_used is not None and position.margin_used > 0
             ],
+        }
+
+    @app.get("/api/v1/account/performance-history")
+    async def account_performance_history() -> dict:
+        as_of = datetime.now(UTC)
+        start_month = as_of.month - 6
+        start_year = as_of.year
+        if start_month <= 0:
+            start_month += 12
+            start_year -= 1
+        start_date = date(
+            start_year,
+            start_month,
+            min(as_of.day, monthrange(start_year, start_month)[1]),
+        )
+        history_days = (as_of.date() - start_date).days + 1
+        start_time = datetime.combine(start_date, datetime.min.time(), tzinfo=UTC)
+        first_hour = as_of.replace(minute=0, second=0, microsecond=0) - timedelta(hours=23)
+        daily_totals = {
+            start_date + timedelta(days=day): {
+                "realizedPnl": Decimal("0"),
+                "finance": Decimal("0"),
+            }
+            for day in range(history_days)
+        }
+        hourly_totals = {
+            first_hour + timedelta(hours=hour): {
+                "realizedPnl": Decimal("0"),
+                "finance": Decimal("0"),
+            }
+            for hour in range(24)
+        }
+
+        try:
+            settings = OandaSettings.from_environment()
+            async with OandaClient(
+                settings.token,
+                settings.account_id,
+                environment=settings.environment,
+            ) as client:
+                account, transactions = await asyncio.gather(
+                    client.get_account_summary(),
+                    client.get_performance_transactions(
+                        start_time=start_time,
+                        end_time=as_of,
+                    ),
+                )
+
+            for transaction in transactions:
+                transaction_type = transaction.get("type")
+                if transaction_type not in {"ORDER_FILL", "DAILY_FINANCING"}:
+                    continue
+                timestamp = datetime.fromisoformat(
+                    str(transaction["time"]).replace("Z", "+00:00")
+                )
+                if timestamp.tzinfo is None:
+                    raise ValueError("OANDA returned a transaction timestamp without a timezone")
+                timestamp = timestamp.astimezone(UTC)
+                transaction_date = timestamp.date()
+                if transaction_date not in daily_totals:
+                    continue
+
+                if transaction_type == "ORDER_FILL":
+                    raw_value = transaction.get("pl", "0")
+                    total_key = "realizedPnl"
+                else:
+                    raw_value = transaction.get("financing")
+                    if raw_value is None:
+                        raise ValueError("OANDA daily financing transaction has no account amount")
+                    total_key = "finance"
+                amount = Decimal(str(raw_value))
+                if not amount.is_finite():
+                    raise ValueError("OANDA returned a non-finite performance amount")
+
+                daily_totals[transaction_date][total_key] += amount
+                transaction_hour = timestamp.replace(minute=0, second=0, microsecond=0)
+                if transaction_hour in hourly_totals:
+                    hourly_totals[transaction_hour][total_key] += amount
+        except (OandaAPIError, ValueError, InvalidOperation, KeyError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Live OANDA performance history unavailable: {exc}",
+            ) from exc
+
+        def performance_point(
+            label: str,
+            totals: dict[str, Decimal],
+            cumulative_finance: Decimal | None = None,
+        ) -> dict[str, str]:
+            realized_pnl = totals["realizedPnl"]
+            finance = totals["finance"]
+            point = {
+                "realizedPnl": str(realized_pnl),
+                "finance": str(finance),
+                "netProfit": str(realized_pnl + finance),
+            }
+            if cumulative_finance is not None:
+                point["cumulativeFinance"] = str(cumulative_finance)
+            return {"date": label, **point}
+
+        cumulative_finance = Decimal("0")
+        daily = []
+        for point_date, totals in daily_totals.items():
+            cumulative_finance += totals["finance"]
+            daily.append(
+                performance_point(
+                    point_date.isoformat(),
+                    totals,
+                    cumulative_finance,
+                )
+            )
+
+        hourly = [
+            {
+                "time": point_time.isoformat().replace("+00:00", "Z"),
+                "realizedPnl": str(totals["realizedPnl"]),
+                "finance": str(totals["finance"]),
+                "netProfit": str(totals["realizedPnl"] + totals["finance"]),
+            }
+            for point_time, totals in hourly_totals.items()
+        ]
+        return {
+            "accountCurrency": account.currency,
+            "startDate": start_date.isoformat(),
+            "asOf": as_of.isoformat().replace("+00:00", "Z"),
+            "daily": daily,
+            "hourly": hourly,
         }
 
     @app.get("/api/v1/markets/summary")

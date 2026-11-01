@@ -51,6 +51,12 @@ On this page, you can also interact with the bot by starting and stopping it and
 The dashboard view provides an overview of the bot's performance and status.
 If multiple bots are connected, the dashboard will show an overview of all connected bots, allowing you to easily switch between them or show just a subset of available bots.
 
+#### OANDA portfolio performance
+
+The forex dashboard's Portfolio allocation panel includes a realized-profit chart for the last day, week, month, or six calendar months. Net profit adds OANDA `ORDER_FILL` profit/loss to the account's posted `DAILY_FINANCING` amounts. The finance-balance chart starts at zero six calendar months before the current date and cumulatively sums positive and negative daily financing through the latest available transaction.
+
+These charts use live OANDA transaction history. When that history is unavailable, the panel reports the error instead of showing estimated or sample values.
+
 #### Wallet Balance
 
 New in freqtrade 2026.4: This shows the balance of the bot over time.

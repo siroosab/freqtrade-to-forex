@@ -478,6 +478,179 @@ summary:focus-visible,
   box-shadow: none;
 }
 
+.dashboard-parent .account-visualization-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  align-items: stretch;
+  gap: 10px;
+}
+
+.dashboard-parent .account-visual-card {
+  align-content: start;
+  gap: 11px;
+  padding: 13px;
+}
+
+.performance-range-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(44px, 1fr));
+  gap: 5px;
+  padding: 4px;
+  border: 1px solid var(--terminal-line);
+  border-radius: 7px;
+  background: var(--terminal-canvas);
+}
+
+.performance-range-tabs button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--terminal-muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.performance-range-tabs button:hover {
+  border-color: var(--terminal-line);
+  color: var(--terminal-text);
+}
+
+.performance-range-tabs button[aria-pressed="true"] {
+  border-color: var(--terminal-line);
+  background: var(--terminal-raised);
+  color: var(--terminal-text);
+}
+
+.performance-chart-summary,
+.performance-chart-legend,
+.performance-chart-legend > span {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.performance-chart-summary {
+  color: var(--terminal-muted);
+  font-size: 0.71rem;
+}
+
+.performance-chart-summary strong {
+  color: var(--terminal-text);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.performance-line-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 520 / 156;
+  overflow: visible;
+}
+
+.performance-grid-line {
+  stroke: var(--terminal-line);
+  stroke-width: 1;
+  opacity: 0.55;
+}
+
+.performance-zero-line {
+  stroke: var(--terminal-muted);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+  opacity: 0.72;
+}
+
+.performance-line {
+  fill: none;
+  stroke: var(--terminal-accent);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.5;
+}
+
+.finance-balance-chart .performance-line {
+  stroke: var(--terminal-positive);
+}
+
+.performance-point {
+  fill: var(--terminal-surface);
+  stroke: var(--terminal-accent);
+  stroke-width: 1.5;
+}
+
+.finance-balance-chart .performance-point {
+  stroke: var(--terminal-positive);
+}
+
+.performance-axis-label {
+  fill: var(--terminal-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.performance-chart-legend {
+  flex-wrap: wrap;
+  color: var(--terminal-muted);
+  font-size: 0.68rem;
+}
+
+.performance-chart-legend strong {
+  margin-left: 4px;
+  color: var(--terminal-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.performance-chart-note {
+  margin: 0;
+  color: var(--terminal-muted);
+  font-size: 0.65rem;
+  line-height: 1.45;
+}
+
+.performance-data-details {
+  min-width: 0;
+  border-top: 1px solid var(--terminal-line);
+  color: var(--terminal-muted);
+  font-size: 0.68rem;
+}
+
+.performance-data-details summary {
+  min-height: 34px;
+  padding-top: 9px;
+  cursor: pointer;
+}
+
+.performance-data-scroll {
+  max-height: 220px;
+  overflow: auto;
+}
+
+.performance-data-scroll table {
+  width: 100%;
+  min-width: 400px;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.performance-data-scroll th,
+.performance-data-scroll td {
+  padding: 6px 5px;
+  border-bottom: 1px solid var(--terminal-line);
+  white-space: nowrap;
+}
+
+.performance-data-scroll th:first-child {
+  text-align: left;
+}
+
 .market-summary-grid {
   margin-bottom: 12px;
 }
@@ -1186,6 +1359,10 @@ button:disabled {
   .dashboard-parent--market > .content-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .dashboard-parent .account-visualization-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  }
 }
 
 @media (max-width: 760px) {
@@ -1207,6 +1384,10 @@ button:disabled {
     padding: 12px 14px;
     border-right: 0;
     border-bottom: 1px solid var(--terminal-line);
+  }
+
+  .dashboard-parent .account-visualization-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .brand-block {

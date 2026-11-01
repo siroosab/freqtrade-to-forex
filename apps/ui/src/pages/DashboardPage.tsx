@@ -1,9 +1,127 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
+import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
+import type { AccountPerformancePoint } from '../types'
 import { convertTrailingStopPipsToDistance, validateTrailingStopInput } from '../utils/trailingStopLoss'
 import { useForexSocket } from '../hooks/useForexSocket'
 import { useUiStore } from '../store/useUiStore'
+
+type PerformanceRange = 'day' | 'week' | 'month' | 'sixMonths'
+type MiniChartPoint = { label: string; value: number; title: string }
+
+const PERFORMANCE_RANGES: Array<{ id: PerformanceRange; label: string }> = [
+  { id: 'day', label: '1D' },
+  { id: 'week', label: '1W' },
+  { id: 'month', label: '1M' },
+  { id: 'sixMonths', label: '6M' },
+]
+
+function formatPerformanceMoney(value: number, currency: string): string {
+  const sign = value > 0 ? '+' : ''
+  return `${sign}${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`
+}
+
+function formatPerformanceDate(value: string, hourly = false): string {
+  const date = new Date(hourly ? value : `${value}T00:00:00Z`)
+  if (!Number.isFinite(date.getTime())) return value
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'UTC',
+    ...(hourly
+      ? { hour: '2-digit', minute: '2-digit' }
+      : { day: '2-digit', month: 'short' }),
+  }).format(date)
+}
+
+function MiniLineChart({ points, label }: { points: MiniChartPoint[]; label: string }) {
+  const width = 520
+  const height = 156
+  const left = 52
+  const right = 12
+  const top = 12
+  const bottom = 25
+  const values = points.map((point) => point.value)
+  const minimum = Math.min(0, ...values)
+  const maximum = Math.max(0, ...values)
+  const valueRange = maximum - minimum || 1
+  const plotWidth = width - left - right
+  const plotHeight = height - top - bottom
+  const coordinates = points.map((point, index) => ({
+    ...point,
+    x: left + (points.length < 2 ? plotWidth / 2 : (index / (points.length - 1)) * plotWidth),
+    y: top + ((maximum - point.value) / valueRange) * plotHeight,
+  }))
+  const line = coordinates.map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`).join(' ')
+  const zeroY = top + (maximum / valueRange) * plotHeight
+  const axisLabels = [coordinates[0], coordinates[Math.floor((coordinates.length - 1) / 2)], coordinates.at(-1)]
+    .filter((point, index, list): point is (typeof coordinates)[number] => Boolean(point) && list.indexOf(point) === index)
+
+  return (
+    <svg
+      className="performance-line-chart"
+      viewBox={`0 0 ${width} ${height}`}
+      role="img"
+      aria-label={label}
+    >
+      <title>{label}</title>
+      <line className="performance-grid-line" x1={left} x2={width - right} y1={top} y2={top} />
+      <line className="performance-zero-line" x1={left} x2={width - right} y1={zeroY} y2={zeroY} />
+      <line className="performance-grid-line" x1={left} x2={width - right} y1={height - bottom} y2={height - bottom} />
+      <text className="performance-axis-label" x={left - 7} y={top + 4} textAnchor="end">
+        {maximum.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+      </text>
+      <text className="performance-axis-label" x={left - 7} y={height - bottom} textAnchor="end">
+        {minimum.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+      </text>
+      <path className="performance-line" d={line} />
+      {coordinates.map((point) => (
+        <circle className="performance-point" key={`${point.label}-${point.title}`} cx={point.x} cy={point.y} r="2.5">
+          <title>{point.title}</title>
+        </circle>
+      ))}
+      {axisLabels.map((point) => (
+        <text className="performance-axis-label" key={point.label} x={point.x} y={height - 5} textAnchor="middle">
+          {point.label}
+        </text>
+      ))}
+    </svg>
+  )
+}
+
+function PerformanceDataTable({
+  rows,
+  financeBalance = false,
+}: {
+  rows: Array<AccountPerformancePoint & { label: string }>
+  financeBalance?: boolean
+}) {
+  return (
+    <details className="performance-data-details">
+      <summary>View {rows.length} data points</summary>
+      <div className="performance-data-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Time</th>
+              {financeBalance
+                ? <><th scope="col">Finance</th><th scope="col">Balance</th></>
+                : <><th scope="col">Realized P/L</th><th scope="col">Finance</th><th scope="col">Net P/L</th></>}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.label}>
+                <th scope="row">{row.label}</th>
+                {financeBalance
+                  ? <><td>{row.finance}</td><td>{row.cumulativeFinance ?? '—'}</td></>
+                  : <><td>{row.realizedPnl}</td><td>{row.finance}</td><td>{row.netProfit}</td></>}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  )
+}
 
 function formatMarketCountdown(transitionAt: string | null | undefined, now: number): string | null {
   if (!transitionAt) return null
@@ -135,6 +253,7 @@ export function DashboardPage() {
   const [isModifying, setIsModifying] = useState(false)
   const [modifyError, setModifyError] = useState<string | null>(null)
   const [positionView, setPositionView] = useState<'open' | 'closed'>('open')
+  const [performanceRange, setPerformanceRange] = useState<PerformanceRange>('week')
   const selectedInstruments = useUiStore((state) => state.selectedInstruments)
   const [instrument, setInstrument] = useState(selectedInstruments[0] ?? 'EUR/USD')
   const [side, setSide] = useState<'BUY' | 'SELL'>('BUY')
@@ -184,6 +303,12 @@ export function DashboardPage() {
     retry: false,
   })
   const portfolioQuery = useQuery({ queryKey: ['dashboard-live-portfolio'], queryFn: getPortfolioSummary, refetchInterval: 10000, retry: false })
+  const performanceHistoryQuery = useQuery({
+    queryKey: ['dashboard-account-performance-history'],
+    queryFn: getAccountPerformanceHistory,
+    refetchInterval: 300000,
+    retry: false,
+  })
   const setupQuery = useQuery({ queryKey: ['setup-status'], queryFn: getSetupStatus })
   const connectionState = useUiStore((state) => state.connectionState)
   const userRole = useUiStore((state) => state.userRole)
@@ -245,6 +370,7 @@ export function DashboardPage() {
   const account = accountQuery.data
   const marketStatus = marketStatusQuery.data
   const portfolioSummary = portfolioQuery.data
+  const performanceHistory = performanceHistoryQuery.data
   const brokerQuote = quoteQuery.data
   const displayQuote = brokerQuote
 
@@ -599,6 +725,50 @@ export function DashboardPage() {
         }).join(', ')})`
       : 'conic-gradient(#334155 0 100%)',
   }
+  const profitPeriodLength = performanceRange === 'week'
+    ? 7
+    : performanceRange === 'month'
+      ? 30
+      : performanceHistory?.daily.length ?? 0
+  const visibleProfitData = performanceRange === 'day'
+    ? performanceHistory?.hourly ?? []
+    : performanceHistory?.daily.slice(-profitPeriodLength) ?? []
+  const profitTotals = visibleProfitData.reduce(
+    (totals, point) => ({
+      realizedPnl: totals.realizedPnl + Number(point.realizedPnl),
+      finance: totals.finance + Number(point.finance),
+      netProfit: totals.netProfit + Number(point.netProfit),
+    }),
+    { realizedPnl: 0, finance: 0, netProfit: 0 },
+  )
+  const profitChartPoints: MiniChartPoint[] = visibleProfitData.map((point) => {
+    const hourly = 'time' in point
+    const label = formatPerformanceDate(hourly ? point.time : point.date, hourly)
+    return {
+      label,
+      value: Number(point.netProfit),
+      title: `${label} · Net P/L ${formatPerformanceMoney(Number(point.netProfit), performanceHistory?.accountCurrency ?? '—')} (realized ${formatPerformanceMoney(Number(point.realizedPnl), performanceHistory?.accountCurrency ?? '—')}, finance ${formatPerformanceMoney(Number(point.finance), performanceHistory?.accountCurrency ?? '—')})`,
+    }
+  })
+  const financeChartPoints: MiniChartPoint[] = performanceHistory
+    ? [
+        {
+          label: 'Start',
+          value: 0,
+          title: `Starting finance balance on ${performanceHistory.startDate}: ${formatPerformanceMoney(0, performanceHistory.accountCurrency)}`,
+        },
+        ...performanceHistory.daily.map((point) => {
+          const label = formatPerformanceDate(point.date)
+          return {
+            label,
+            value: Number(point.cumulativeFinance ?? '0'),
+            title: `${label} · Cumulative finance ${formatPerformanceMoney(Number(point.cumulativeFinance ?? '0'), performanceHistory.accountCurrency)}`,
+          }
+        }),
+      ]
+    : []
+  const financeBalance = Number(performanceHistory?.daily.at(-1)?.cumulativeFinance ?? '0')
+  const performanceCurrency = performanceHistory?.accountCurrency ?? account?.accountCurrency ?? '—'
 
   const visiblePositions = positionsQuery.data?.[positionView] ?? []
   const isLiveFeedConnected = connectionState === 'online' && Boolean(accountQuery.data || positionsQuery.data)
@@ -739,6 +909,108 @@ export function DashboardPage() {
                   </div>
 
                   <div className="account-visualization-grid" aria-label="Live account charts">
+                    <section className="account-visual-card portfolio-profit-chart" aria-label="Realized profit including finance">
+                      <div className="account-visual-heading">
+                        <div><span>REALIZED PERFORMANCE</span><strong>Profit + finance</strong></div>
+                        <span className="account-currency-tag">{performanceCurrency}</span>
+                      </div>
+                      <div className="performance-range-tabs" role="group" aria-label="Profit chart period">
+                        {PERFORMANCE_RANGES.map((range) => (
+                          <button
+                            key={range.id}
+                            type="button"
+                            aria-pressed={performanceRange === range.id}
+                            onClick={() => setPerformanceRange(range.id)}
+                          >
+                            {range.label}
+                          </button>
+                        ))}
+                      </div>
+                      {performanceHistoryQuery.isError && (
+                        <p className="inline-error">
+                          {performanceHistoryQuery.error instanceof Error
+                            ? performanceHistoryQuery.error.message
+                            : 'Live account performance history unavailable.'}
+                        </p>
+                      )}
+                      {performanceHistoryQuery.isLoading && <p className="chart-empty-state">Loading live performance…</p>}
+                      {!performanceHistoryQuery.isError && !performanceHistoryQuery.isLoading && performanceHistory && (
+                        <>
+                          <div className="performance-chart-summary">
+                            <span>Net P/L for selected period</span>
+                            <strong className={profitTotals.netProfit < 0 ? 'negative' : 'positive'}>
+                              {formatPerformanceMoney(profitTotals.netProfit, performanceCurrency)}
+                            </strong>
+                          </div>
+                          <MiniLineChart
+                            points={profitChartPoints}
+                            label={`Net realized profit including financing for ${performanceRange} period`}
+                          />
+                          <div className="performance-chart-legend">
+                            <span>Realized P/L <strong>{formatPerformanceMoney(profitTotals.realizedPnl, performanceCurrency)}</strong></span>
+                            <span>Finance <strong>{formatPerformanceMoney(profitTotals.finance, performanceCurrency)}</strong></span>
+                          </div>
+                          <p className="performance-chart-note">Net P/L includes OANDA realized profit and daily financing.</p>
+                          <PerformanceDataTable
+                            rows={visibleProfitData.map((point) => {
+                              const hourly = 'time' in point
+                              return {
+                                ...point,
+                                label: formatPerformanceDate(hourly ? point.time : point.date, hourly),
+                              }
+                            })}
+                          />
+                        </>
+                      )}
+                    </section>
+
+                    <section className="account-visual-card finance-balance-chart" aria-label="Cumulative financing balance over six months">
+                      <div className="account-visual-heading">
+                        <div><span>FINANCE BALANCE · 6 MONTHS</span><strong>Cumulative finance</strong></div>
+                        <span className="account-currency-tag">{performanceCurrency}</span>
+                      </div>
+                      {performanceHistoryQuery.isError && (
+                        <p className="inline-error">
+                          {performanceHistoryQuery.error instanceof Error
+                            ? performanceHistoryQuery.error.message
+                            : 'Live finance history unavailable.'}
+                        </p>
+                      )}
+                      {performanceHistoryQuery.isLoading && <p className="chart-empty-state">Loading live finance history…</p>}
+                      {!performanceHistoryQuery.isError && !performanceHistoryQuery.isLoading && performanceHistory && (
+                        <>
+                          <div className="performance-chart-summary">
+                            <span>Net finance since {formatPerformanceDate(performanceHistory.startDate)}</span>
+                            <strong className={financeBalance < 0 ? 'negative' : 'positive'}>
+                              {formatPerformanceMoney(financeBalance, performanceCurrency)}
+                            </strong>
+                          </div>
+                          <MiniLineChart
+                            points={financeChartPoints}
+                            label={`Cumulative positive and negative OANDA financing from ${performanceHistory.startDate} through today`}
+                          />
+                          <p className="performance-chart-note">Daily OANDA financing, accumulated from zero; credits and charges are both included.</p>
+                          <PerformanceDataTable
+                            financeBalance
+                            rows={[
+                              {
+                                date: performanceHistory.startDate,
+                                realizedPnl: '0',
+                                finance: '0',
+                                netProfit: '0',
+                                cumulativeFinance: '0',
+                                label: `Start · ${formatPerformanceDate(performanceHistory.startDate)}`,
+                              },
+                              ...performanceHistory.daily.map((point) => ({
+                                ...point,
+                                label: formatPerformanceDate(point.date),
+                              })),
+                            ]}
+                          />
+                        </>
+                      )}
+                    </section>
+
                     <section className="account-visual-card account-value-chart" aria-label="Equity and balance comparison">
                       <div className="account-visual-heading">
                         <div><span>ACCOUNT VALUE</span><strong>Equity & balance</strong></div>

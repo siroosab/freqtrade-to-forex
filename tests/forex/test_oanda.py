@@ -2223,6 +2223,48 @@ def test_order_state_machine_records_partial_fill_then_completion_and_cancel() -
 
 
 @pytest.mark.asyncio
+async def test_oanda_client_fetches_all_performance_transaction_pages() -> None:
+    requests: list[httpx.Request] = []
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(days=180)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path.endswith("/transactions"):
+            return httpx.Response(
+                200,
+                json={
+                    "pages": [
+                        "https://api-fxpractice.oanda.com/v3/accounts/account/transactions/idrange?from=1&to=10",
+                        "https://api-fxpractice.oanda.com/v3/accounts/account/transactions/idrange?from=11&to=20",
+                    ]
+                },
+            )
+        if request.url.params["from"] == "1":
+            return httpx.Response(200, json={"transactions": [{"id": "10"}]})
+        return httpx.Response(200, json={"transactions": [{"id": "20"}]})
+
+    async with httpx.AsyncClient(
+        base_url=OandaEnvironment.PRACTICE.rest_url,
+        transport=httpx.MockTransport(handler),
+    ) as http_client:
+        async with OandaClient("token", "account", http_client=http_client) as client:
+            transactions = await client.get_performance_transactions(
+                start_time=start,
+                end_time=end,
+            )
+
+    assert [transaction["id"] for transaction in transactions] == ["10", "20"]
+    assert len(requests) == 3
+    query = dict(requests[0].url.params)
+    assert query["from"].startswith("2026-01-01T00:00:00")
+    assert query["to"].startswith("2026-06-30T00:00:00")
+    assert query["pageSize"] == "1000"
+    assert query["type"] == "ORDER_FILL,DAILY_FINANCING"
+    assert [dict(request.url.params)["from"] for request in requests[1:]] == ["1", "11"]
+
+
+@pytest.mark.asyncio
 async def test_transaction_stream_skips_heartbeats() -> None:
     body = (
         b'{"type":"HEARTBEAT","time":"2026-09-15T10:00:00Z"}\n'

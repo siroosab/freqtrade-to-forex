@@ -44,6 +44,7 @@ ORDER_TRANSACTION_FILTERS = (
     "ORDER_CANCEL",
     *ORDER_REJECTION_TRANSACTION_TYPES,
 )
+PERFORMANCE_TRANSACTION_FILTERS = ("ORDER_FILL", "DAILY_FINANCING")
 ORDER_STREAM_FILTER = "ORDER"
 
 
@@ -438,6 +439,61 @@ class OandaClient:
             },
         )
         return page_payload.get("transactions", [])[-bounded_count:]
+
+    async def get_performance_transactions(
+        self,
+        *,
+        start_time: datetime,
+        end_time: datetime,
+    ) -> list[dict[str, Any]]:
+        if (
+            start_time.tzinfo is None
+            or end_time.tzinfo is None
+            or start_time >= end_time
+            or end_time - start_time > timedelta(days=365)
+        ):
+            raise ValueError("Performance transaction range must be aware and within 365 days")
+
+        start = start_time.astimezone(UTC).isoformat().replace("+00:00", "Z")
+        end = end_time.astimezone(UTC).isoformat().replace("+00:00", "Z")
+        transaction_type_filter = ",".join(PERFORMANCE_TRANSACTION_FILTERS)
+        account_path = f"/v3/accounts/{self.account_id}/transactions"
+        payload = await self._request(
+            "GET",
+            account_path,
+            params={
+                "from": start,
+                "to": end,
+                "pageSize": "1000",
+                "type": transaction_type_filter,
+            },
+        )
+
+        transactions: list[dict[str, Any]] = []
+        expected_page_path = f"{account_path}/idrange"
+        for page in payload.get("pages", []):
+            page_url = httpx.URL(page)
+            if (
+                page_url.scheme != self._client.base_url.scheme
+                or page_url.host != self._client.base_url.host
+                or page_url.path != expected_page_path
+            ):
+                raise OandaAPIError("OANDA returned an unexpected performance transaction page URL")
+            page_from = page_url.params.get("from")
+            page_to = page_url.params.get("to")
+            if not page_from or not page_to:
+                raise OandaAPIError("OANDA returned an incomplete performance transaction page URL")
+            page_payload = await self._request(
+                "GET",
+                expected_page_path,
+                params={
+                    "from": page_from,
+                    "to": page_to,
+                    "type": transaction_type_filter,
+                },
+            )
+            transactions.extend(page_payload.get("transactions", []))
+        return transactions
 
     async def close_trade(self, trade_id: str) -> dict[str, Any]:
         return await self._request(

@@ -106,6 +106,21 @@ export type PortfolioSummary = {
   }>
 }
 
+export type AccountPerformancePoint = {
+  realizedPnl: string
+  finance: string
+  netProfit: string
+  cumulativeFinance?: string
+}
+
+export type AccountPerformanceHistory = {
+  accountCurrency: string
+  startDate: string
+  asOf: string
+  daily: Array<AccountPerformancePoint & { date: string }>
+  hourly: Array<AccountPerformancePoint & { time: string }>
+}
+
 export type AppSettings = {
   environment: 'Development' | 'Practice' | 'Live'
   broker: 'OANDA' | 'Simulation'
