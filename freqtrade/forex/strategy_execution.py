@@ -16,7 +16,8 @@ import pandas as pd
 
 from freqtrade.enums import CandleType, RunMode
 from freqtrade.forex.conditions import (
-    apply_ema_trend_condition,
+    SWING_MIN_HISTORY_CANDLES,
+    apply_swing_structure_condition,
     normalize_ema_trend_condition,
 )
 from freqtrade.forex.strategy_catalog import discover_strategy_files
@@ -209,7 +210,7 @@ def strategy_informative_candle_count(
         ) == timeframe_to_minutes(str(condition["timeframe"])):
             warmup_candles = max(
                 warmup_candles,
-                int(condition["timeperiod"]) + 5,
+                SWING_MIN_HISTORY_CANDLES,
             )
     return max(10, covered_candles + 5, warmup_candles)
 
@@ -340,7 +341,7 @@ class FreqtradeStrategyAdapter:
                     f"Missing informative candles for EMA trend condition timeframe "
                     f"{condition_timeframe}"
                 )
-            exits = apply_ema_trend_condition(
+            exits = apply_swing_structure_condition(
                 exits,
                 source[source["date"] <= result.iloc[-1]["date"]],
                 base_timeframe=self.strategy.timeframe,

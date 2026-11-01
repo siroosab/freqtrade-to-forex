@@ -37,7 +37,7 @@ function objectiveLabel(value: string): string {
 
 function emaLabel(report: HyperoptReport): string {
   const ema = report.emaTrendCondition
-  return ema?.enabled ? `${ema.timeframe} · EMA ${ema.timeperiod}` : 'EMA Off'
+  return ema?.enabled ? `${ema.timeframe} · Swing ${ema.timeperiod}` : 'Swing Off'
 }
 
 async function withRetry<T>(task: () => Promise<T>): Promise<T> {

@@ -4,9 +4,15 @@ from __future__ import annotations
 
 from numbers import Integral
 
+import numpy as np
 import pandas as pd
 import talib.abstract as ta
 
+# The legacy "EMA_TREND"/emaTrendCondition names are kept so saved approvals and API
+# payloads stay valid; the condition is now a higher-timeframe swing structure filter.
+SWING_ATR_PERIOD = 14
+SWING_DISTANCE_ATR_STEP = 0.25
+SWING_MIN_HISTORY_CANDLES = 120
 
 EMA_TREND_TIMEPERIODS = (3, 5, 7, 9, 11, 13, 17, 19)
 EMA_TREND_TIMEFRAMES = {
@@ -73,7 +79,43 @@ def normalize_approved_ema_trend_condition(settings: object | None) -> dict[str,
     return normalize_ema_trend_condition(settings)
 
 
-def apply_ema_trend_condition(
+def confirmed_swings(
+    high: np.ndarray, low: np.ndarray, distance: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the last confirmed swing high/low known after each candle closes.
+
+    A swing high is confirmed only once price has fallen ``distance`` below it and it
+    stands ``distance`` above the last confirmed swing low; a swing low is confirmed
+    symmetrically. Confirmed swings never change afterwards, so the output is causal.
+    """
+    size = len(high)
+    swing_high = np.full(size, np.nan)
+    swing_low = np.full(size, np.nan)
+    last_high = last_low = np.nan
+    cand_high = cand_low = np.nan
+    seeking = None  # None until the first swing is confirmed, then "high" or "low"
+    for i in range(size):
+        d = distance[i]
+        if np.isnan(d) or np.isnan(high[i]) or np.isnan(low[i]):
+            swing_high[i], swing_low[i] = last_high, last_low
+            continue
+        if np.isnan(cand_high) or high[i] > cand_high and seeking != "low":
+            cand_high = high[i]
+        if np.isnan(cand_low) or low[i] < cand_low and seeking != "high":
+            cand_low = low[i]
+        if seeking in (None, "high") and cand_high - low[i] >= d and (
+            np.isnan(last_low) or cand_high - last_low >= d
+        ):
+            last_high, seeking, cand_low = cand_high, "low", low[i]
+        elif seeking in (None, "low") and high[i] - cand_low >= d and (
+            np.isnan(last_high) or last_high - cand_low >= d
+        ):
+            last_low, seeking, cand_high = cand_low, "high", high[i]
+        swing_high[i], swing_low[i] = last_high, last_low
+    return swing_high, swing_low
+
+
+def apply_swing_structure_condition(
     dataframe: pd.DataFrame,
     informative_candles: pd.DataFrame,
     *,
@@ -81,18 +123,20 @@ def apply_ema_trend_condition(
     condition_timeframe: str,
     timeperiod: int,
 ) -> pd.DataFrame:
-    """Gate entries using completed higher-timeframe EMA bands."""
+    """Gate entries using confirmed swing highs/lows of completed higher-timeframe candles.
+
+    Longs need the main-timeframe close above the last confirmed swing low and shorts
+    need it below the last confirmed swing high. ``timeperiod`` sets the minimum swing
+    distance as ``timeperiod * SWING_DISTANCE_ATR_STEP`` higher-timeframe ATRs.
+    """
     from freqtrade.strategy.strategy_helper import merge_informative_pair
 
-    required_base = {"date", "close"}
-    missing_base = required_base - set(dataframe.columns)
-    if missing_base:
-        raise ValueError("EMA trend candles must include date and close columns")
-    required_informative = {"date", "high", "low"}
-    missing_informative = required_informative - set(informative_candles.columns)
-    if missing_informative:
+    if "date" not in dataframe.columns or "close" not in dataframe.columns:
+        raise ValueError("Swing condition candles must include date and close columns")
+    required_informative = {"date", "high", "low", "close"}
+    if not required_informative <= set(informative_candles.columns):
         raise ValueError(
-            "EMA trend informative candles must include date, high, and low columns"
+            "Swing condition informative candles must include date, high, low, and close columns"
         )
     if (
         not isinstance(timeperiod, Integral)
@@ -101,25 +145,29 @@ def apply_ema_trend_condition(
     ):
         raise ValueError("timeperiod must be an integer from 2 to 37")
 
-    ema_frame = informative_candles.loc[:, ["date", "high", "low"]].copy()
-    ema_frame["ema_high"] = ta.EMA(ema_frame["high"], timeperiod=int(timeperiod))
-    ema_frame["ema_low"] = ta.EMA(ema_frame["low"], timeperiod=int(timeperiod))
+    swing_frame = informative_candles.loc[:, ["date", "high", "low", "close"]].copy()
+    atr = ta.ATR(swing_frame, timeperiod=SWING_ATR_PERIOD).to_numpy(dtype=float)
+    swing_high, swing_low = confirmed_swings(
+        swing_frame["high"].to_numpy(dtype=float),
+        swing_frame["low"].to_numpy(dtype=float),
+        atr * (int(timeperiod) * SWING_DISTANCE_ATR_STEP),
+    )
+    swing_frame["swing_high"] = swing_high
+    swing_frame["swing_low"] = swing_low
     result = merge_informative_pair(
         dataframe.copy(),
-        ema_frame.loc[:, ["date", "ema_high", "ema_low"]],
+        swing_frame.loc[:, ["date", "swing_high", "swing_low"]],
         base_timeframe,
         condition_timeframe,
         ffill=True,
     )
     suffix = condition_timeframe.lower()
-    higher_timeframe_ema_high = result[f"ema_high_{suffix}"]
-    higher_timeframe_ema_low = result[f"ema_low_{suffix}"]
     if "enter_long" in result:
         result["enter_long"] = result["enter_long"].fillna(False).astype(bool) & (
-            result["close"] > higher_timeframe_ema_high
+            result["close"] > result[f"swing_low_{suffix}"]
         )
     if "enter_short" in result:
         result["enter_short"] = result["enter_short"].fillna(False).astype(bool) & (
-            result["close"] < higher_timeframe_ema_low
+            result["close"] < result[f"swing_high_{suffix}"]
         )
     return result
