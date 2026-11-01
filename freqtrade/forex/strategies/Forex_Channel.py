@@ -178,7 +178,7 @@ def build_channels(
 
 
 class ForexChannelStrategy(IStrategy):
-    """Trade channel changes, plus pivot pullbacks inside up and down channels."""
+    """Trade EMA 7 breaking out of the green (above mid) or red (below mid) channel cloud."""
 
     INTERFACE_VERSION = 3
     can_short = True
@@ -201,27 +201,27 @@ class ForexChannelStrategy(IStrategy):
     range_drift = DecimalParameter(0.2, 2.0, default=1.0, decimals=1, space="buy")
     min_r2 = DecimalParameter(0.2, 0.9, default=0.5, decimals=2, space="buy")
     confirm_bars = IntParameter(1, 10, default=3, space="buy")
-    pivot_len = IntParameter(2, 10, default=4, space="buy")
-    touch_frac = DecimalParameter(0.1, 0.5, default=0.25, decimals=2, space="buy")
-    use_change_entries = IntParameter(0, 1, default=1, space="buy")
-    use_pullback_entries = IntParameter(0, 1, default=1, space="buy")
+    cloud_min_atr = DecimalParameter(0.1, 1.5, default=0.3, decimals=1, space="buy")
+    cloud_max_atr = DecimalParameter(1.0, 5.0, default=2.0, decimals=1, space="buy")
     hyperopt_search_bounds = {
         "channel_length": (30, 150),
         "trend_drift": (1.0, 6.0),
         "range_drift": (0.2, 2.0),
         "min_r2": (0.2, 0.9),
         "confirm_bars": (1, 10),
-        "pivot_len": (2, 10),
-        "touch_frac": (0.1, 0.5),
-        "use_change_entries": (0, 1),
-        "use_pullback_entries": (0, 1),
+        "cloud_min_atr": (0.1, 1.5),
+        "cloud_max_atr": (1.0, 5.0),
     }
 
     plot_config = {
         "main_plot": {
+            # Green cloud: mid..upper. Red cloud: lower..mid.
             "channel_upper": {"color": "green"},
             "channel_mid": {"color": "gray"},
             "channel_lower": {"color": "red"},
+            "cloud_upper": {"color": "green", "fill_to": "channel_mid"},
+            "cloud_lower": {"color": "red", "fill_to": "channel_mid"},
+            "ema_7": {"color": "orange"},
         },
         "subplots": {
             "Channel type (1 up, -1 down, 2 range)": {
@@ -236,8 +236,7 @@ class ForexChannelStrategy(IStrategy):
 
     def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         length = int(self.channel_length.value)
-        pivot = int(self.pivot_len.value)
-        close = dataframe["close"].to_numpy(dtype=float)
+        close =  dataframe["close"].to_numpy(dtype=float)
         high = dataframe["high"].to_numpy(dtype=float)
         low = dataframe["low"].to_numpy(dtype=float)
         atr = ta.ATR(dataframe, timeperiod=14).to_numpy(dtype=float)
@@ -258,35 +257,25 @@ class ForexChannelStrategy(IStrategy):
         for name, values in channels.items():
             dataframe[name] = values
 
-        # Swing points are confirmed `pivot` bars late, so they never look ahead.
-        window = 2 * pivot + 1
-        pivot_low = dataframe["low"].shift(pivot).eq(dataframe["low"].rolling(window).min())
-        pivot_high = dataframe["high"].shift(pivot).eq(dataframe["high"].rolling(window).max())
-        dataframe["pivot_low_price"] = dataframe["low"].shift(pivot).where(pivot_low)
-        dataframe["pivot_high_price"] = dataframe["high"].shift(pivot).where(pivot_high)
+        dataframe["ema_7"] = ta.EMA(dataframe, timeperiod=7)
+
+        # Cloud half-width shrinks as trend strength (regression R²) grows.
+        strength = np.clip(r2, 0.0, 1.0)
+        near = float(self.cloud_min_atr.value)
+        far = float(self.cloud_max_atr.value)
+        half_width = (far - (far - near) * strength) * atr
+        dataframe["cloud_upper"] = dataframe["channel_mid"] + half_width
+        dataframe["cloud_lower"] = dataframe["channel_mid"] - half_width
         return dataframe
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        pivot = int(self.pivot_len.value)
-        channel_type = dataframe["channel_type"]
-        changed = dataframe["channel_change"].astype(bool)
-        long_signal = changed & channel_type.eq(CHANNEL_UP)
-        short_signal = changed & channel_type.eq(CHANNEL_DOWN)
-        if not int(self.use_change_entries.value):
-            long_signal = long_signal & False
-            short_signal = short_signal & False
-        if int(self.use_pullback_entries.value):
-            width = dataframe["channel_upper"] - dataframe["channel_lower"]
-            drift_back = dataframe["channel_slope"] * pivot
-            zone = float(self.touch_frac.value) * width
-            lower_at_pivot = dataframe["channel_lower"] - drift_back
-            upper_at_pivot = dataframe["channel_upper"] - drift_back
-            low_touch = dataframe["pivot_low_price"] <= lower_at_pivot + zone
-            high_touch = dataframe["pivot_high_price"] >= upper_at_pivot - zone
-            pivot_low_seen = dataframe["pivot_low_price"].notna()
-            pivot_high_seen = dataframe["pivot_high_price"].notna()
-            long_signal |= channel_type.eq(CHANNEL_UP) & pivot_low_seen & low_touch
-            short_signal |= channel_type.eq(CHANNEL_DOWN) & pivot_high_seen & high_touch
+        ema = dataframe["ema_7"]
+        upper = dataframe["cloud_upper"]
+        lower = dataframe["cloud_lower"]
+        # EMA 7 leaves the red cloud downward (crosses below the lower line) -> short.
+        short_signal = (ema < lower) & (ema.shift(1) >= lower.shift(1))
+        # EMA 7 leaves the green cloud upward (crosses above the upper line) -> long.
+        long_signal = (ema > upper) & (ema.shift(1) <= upper.shift(1))
 
         return apply_entry_signals(
             dataframe, Series(long_signal), Series(short_signal), self.timeframe

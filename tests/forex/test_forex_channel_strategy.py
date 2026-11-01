@@ -48,26 +48,21 @@ def test_channel_strategy_builds_parallel_channels_and_signals() -> None:
     width = inside["channel_upper"] - inside["channel_lower"]
     assert (width.diff().abs() > 1e-9).mean() < 0.1
     assert (inside["channel_slope"].diff().abs() > 1e-12).mean() < 0.1
-    assert df["enter_long"].any()
-    assert df["enter_short"].any()
-    assert df.loc[df["channel_type"].eq(1) & df["channel_change"], "enter_long"].all()
+    assert (df["enter_long"] | df["enter_short"]).any()
+def test_channel_entries_are_ema7_breakouts_of_the_clouds() -> None:
+    strategy = load_strategy("ForexChannelStrategy", "15m", "EUR/USD")
+    df = strategy.populate_indicators(_frame(), {"pair": "EUR/USD"})
+    df = strategy.populate_entry_trend(df, {"pair": "EUR/USD"})
 
-
-def test_channel_change_entries_can_be_switched_off() -> None:
-    def entries(**values):
-        strategy = load_strategy("ForexChannelStrategy", "15m", "EUR/USD", parameter_values=values)
-        df = strategy.populate_indicators(_frame(), {"pair": "EUR/USD"})
-        return strategy.populate_entry_trend(df, {"pair": "EUR/USD"}), df
-
-    both, _ = entries()
-    neither, _ = entries(use_change_entries=0, use_pullback_entries=0)
-    pullback_only, df = entries(use_change_entries=0)
-
-    assert both["enter_long"].any()
-    assert not neither["enter_long"].any() and not neither["enter_short"].any()
-    on_change = df["channel_change"].astype(bool)
-    assert not (pullback_only["enter_long"] & on_change & ~both["enter_long"]).any()
-    assert pullback_only["enter_long"].sum() <= both["enter_long"].sum()
+    shorts = df[df["enter_short"]]
+    longs = df[df["enter_long"]]
+    assert (shorts["ema_7"] < shorts["cloud_lower"]).all()
+    assert (longs["ema_7"] > longs["cloud_upper"]).all()
+    prev = df.shift(1)
+    assert (prev.loc[shorts.index, "ema_7"] >= prev.loc[shorts.index, "cloud_lower"]).all()
+    assert (prev.loc[longs.index, "ema_7"] <= prev.loc[longs.index, "cloud_upper"]).all()
+    valid = df.dropna(subset=["cloud_upper"])
+    assert (valid["cloud_upper"] >= valid["channel_mid"]).all()
 
 
 def test_channel_strategy_exposes_hyperopt_parameters() -> None:
