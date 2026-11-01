@@ -960,10 +960,10 @@ export function HyperoptPage() {
               )}
               {backtest.execution && (
                 <div>
-                  <span>Swing structure condition</span>
+                  <span>EMA trend condition</span>
                   <strong>
                     {backtest.execution.emaTrendCondition.enabled
-                      ? `Enabled · ${backtest.execution.emaTrendCondition.timeframe.toUpperCase()} · distance ${backtest.execution.emaTrendCondition.timeperiod}`
+                      ? `Enabled · ${backtest.execution.emaTrendCondition.timeframe.toUpperCase()} · period ${backtest.execution.emaTrendCondition.timeperiod}`
                       : 'Disabled'}
                     {backtest.execution.configSource === 'approved-hyperopt'
                       ? ' · approved Hyperopt'
@@ -1156,7 +1156,7 @@ export function HyperoptPage() {
             <section className="hyperopt-ema-condition-group" aria-labelledby="hyperopt-ema-condition-title">
               <div className="hyperopt-ema-condition-heading">
                 <div>
-                  <h4 id="hyperopt-ema-condition-title">📈 Higher-timeframe swing structure condition</h4>
+                  <h4 id="hyperopt-ema-condition-title">📈 EMA higher-timeframe trend condition</h4>
                   <p>Filter strategy entries using the completed higher-timeframe candle data.</p>
                 </div>
                 <span className="hyperopt-step-badge step-5" aria-label="Step 5">5️⃣ <strong>Step 5</strong></span>
@@ -1173,7 +1173,7 @@ export function HyperoptPage() {
               {emaTrendEnabled && (
                 <div className="hyperopt-ema-condition-fields">
                   <label className="field-block">
-                    <span>Swing timeframe</span>
+                    <span>EMA trend timeframe</span>
                     <select
                       value={emaTrendTimeframe}
                       onChange={(event) => setEmaTrendTimeframe(event.target.value as (typeof EMA_TREND_TIMEFRAMES)[number])}
@@ -1186,7 +1186,7 @@ export function HyperoptPage() {
                     <small>The condition timeframe must be higher than the strategy timeframe.</small>
                   </label>
                   <label className="field-block">
-                    <span>🔗 Swing distance (× 0.25 ATR)</span>
+                    <span>🔗 EMA timeperiod</span>
                     <select
                       value={emaTrendTimeperiodMode === 'automatic' ? 'automatic' : String(emaTrendTimeperiod)}
                       onChange={(event) => {
@@ -1205,8 +1205,8 @@ export function HyperoptPage() {
                     </select>
                     <small>
                       {emaTrendTimeperiodMode === 'automatic'
-                        ? 'Hyperopt tests swing distances 3, 5, 7, 9, 11, 13, 17, and 19 (× 0.25 ATR) in randomized order; eight or more attempts test every value and select the best-performing distance.'
-                        : 'A swing high/low is confirmed only after price moves the chosen distance away from it and it is that far from the previous opposite swing. Long entries require main-timeframe close above the last confirmed swing low; shorts require close below the last confirmed swing high.'}
+                        ? 'Hyperopt tests periods 3, 5, 7, 9, 11, 13, 17, and 19 in randomized order; eight or more attempts test every value and select the best-performing EMA period.'
+                        : 'Long entries require main-timeframe close above EMA(high, period); shorts require main-timeframe close below EMA(low, period).'}
                     </small>
                   </label>
                 </div>
@@ -1214,7 +1214,7 @@ export function HyperoptPage() {
             </section>
             {!emaTrendTimeframeValid && (
               <p className="field-block" role="alert">
-                Select M15, M30, H1, or H4 above the strategy timeframe, or disable the swing condition.
+                Select M15, M30, H1, or H4 above the strategy timeframe, or disable the EMA condition.
               </p>
             )}
           {quoteQuery.error && <p role="alert">Could not load the default broker spread: {quoteQuery.error.message}</p>}

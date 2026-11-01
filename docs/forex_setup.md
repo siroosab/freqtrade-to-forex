@@ -206,31 +206,25 @@ Freqtrade parameters; custom strategies without optimizable parameters are
 rejected. Approval, reports, and scheduled Hyperopt retain their pair, class,
 and timeframe scope.
 
-The Manual Hyperopt panel also includes a global higher-timeframe swing
-structure condition, enabled by default and independent of strategy source
-code. Choose M15, M30, H1, or H4 and a fixed swing distance (`timeperiod`) of
-3, 5, 7, 9, 11, 13, 17, or 19, or choose **Automatic** in Manual Hyperopt.
-The minimum swing distance is `timeperiod × 0.25 × ATR(14)` of the
-higher-timeframe candles. Automatic mode tests those eight values in
-randomized order; runs with at least eight attempts evaluate every value and
-select the best-performing one.
+The Manual Hyperopt panel also includes a global EMA higher-timeframe condition,
+enabled by default and independent of strategy source code. Choose M15, M30,
+H1, or H4 and a fixed EMA `timeperiod` of 3, 5, 7, 9, 11, 13, 17, or 19, or
+choose **Automatic** in Manual Hyperopt. Automatic mode tests those eight
+periods in randomized order; runs with at least eight attempts evaluate every
+period and select the best-performing value.
 
-The condition detects swing highs and lows on closed higher-timeframe candles
-without any smoothing lag. A swing high is confirmed only after price has
-fallen the swing distance below it and it stands at least that distance above
-the last confirmed swing low; a swing low is confirmed symmetrically against
-the last confirmed swing high. Confirmed swings never change, and the
-unconfirmed latest extreme is never used. It permits a long entry only when
-the strategy-timeframe `close` is above the last confirmed swing low, and a
-short entry only when `close` is below the last confirmed swing high; entries
-are blocked until a swing is confirmed. Higher-timeframe
+The condition calculates EMA of the higher-timeframe `high` and `low`. It
+permits a long entry only when the strategy-timeframe candle's `low` is above
+the higher-timeframe EMA of `high`, and a short entry only when the strategy
+candle's `high` is below the higher-timeframe EMA of `low`. Higher-timeframe
 candles are merged with Freqtrade's informative-pair alignment, so a candle is
 used only after it has closed. The selected timeframe must be strictly higher
 than the strategy timeframe. The condition is evaluated during Manual and
-Scheduled Hyperopt; scheduled runs reuse the approved distance. The chosen
-setting is saved with the manual result (still under the `emaTrendCondition`
-key for compatibility) and applied to Backtest and runtime
-signals after approval. Previously approved revisions without this setting
+Scheduled Hyperopt; scheduled runs reuse the approved period. The chosen
+setting is saved with the manual result and applied to Backtest and runtime
+signals after approval. The expanded Hyperopt result shows the winning
+timeframe and period with both entry formulas, plus the EMA settings for the
+top-ranked candidates. Previously approved revisions without this setting
 retain their existing behavior until they are re-approved.
 
 Scheduled Hyperopt approval is configured in **Auto Hyperopt → Schedule**.

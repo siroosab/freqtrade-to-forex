@@ -6,8 +6,7 @@ import pytest
 from freqtrade.forex.cli import build_parser
 from freqtrade.forex.conditions import (
     EMA_TREND_TIMEPERIODS,
-    apply_swing_structure_condition,
-    confirmed_swings,
+    apply_ema_trend_condition,
     normalize_ema_trend_condition,
 )
 from freqtrade.forex.strategy_execution import (
@@ -40,125 +39,199 @@ class AlwaysSignalStrategy:
 
 
 def _informative_candles(direction: str) -> pd.DataFrame:
-    """Hourly triangle wave between 100 and 110; the drift shifts the whole wave."""
     start = datetime(2026, 1, 1, tzinfo=UTC)
-    offset = {"flat": 0.0, "up": 100.0, "down": -100.0}[direction]
-    closes = [
-        offset + 100 + (index % 20 if index % 20 <= 10 else 20 - index % 20)
-        for index in range(100)
-    ]
+    closes = range(1, 101) if direction == "up" else range(101, 1, -1)
     return pd.DataFrame(
         {
             "date": [start + timedelta(hours=index) for index in range(100)],
-            "close": closes,
+            "close": list(closes),
             "high": [value + 0.5 for value in closes],
             "low": [value - 0.5 for value in closes],
         }
     )
 
 
-def _base_candles(close: float) -> pd.DataFrame:
+def test_ema_condition_gates_entries_using_only_completed_higher_timeframe_candles() -> None:
     start = datetime(2026, 1, 1, tzinfo=UTC)
-    return pd.DataFrame(
+    base = pd.DataFrame(
         {
             "date": [start + timedelta(minutes=15 * index) for index in range(4 * 80)],
-            "close": [close] * (4 * 80),
-            "high": [close + 0.1] * (4 * 80),
-            "low": [close - 0.1] * (4 * 80),
+            "close": [100.0] * (4 * 80),
+            "high": [101.0] * (4 * 80),
+            "low": [99.0] * (4 * 80),
+            "enter_long": True,
+            "enter_short": True,
+        }
+    )
+    informative = _informative_candles("up")
+
+    result = apply_ema_trend_condition(
+        base,
+        informative,
+        base_timeframe="15m",
+        condition_timeframe="1h",
+        timeperiod=4,
+    )
+
+    assert not result.loc[0, "enter_long"]
+    assert not result.loc[0, "enter_short"]
+    assert result.loc[4 * 40, "enter_long"]
+    assert not result.loc[4 * 40, "enter_short"]
+    assert "ema_high_1h" in result
+    assert "ema_low_1h" in result
+    assert "ema_x_9_1h" not in result
+
+
+def test_ema_condition_allows_shorts_during_a_higher_timeframe_downtrend() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    base = pd.DataFrame(
+        {
+            "date": [start + timedelta(minutes=15 * index) for index in range(4 * 80)],
+            "close": [1.0] * (4 * 80),
+            "high": [1.1] * (4 * 80),
+            "low": [0.9] * (4 * 80),
             "enter_long": True,
             "enter_short": True,
         }
     )
 
+    result = apply_ema_trend_condition(
+        base,
+        _informative_candles("down"),
+        base_timeframe="15m",
+        condition_timeframe="1h",
+        timeperiod=4,
+    )
 
-def _apply(base: pd.DataFrame, informative: pd.DataFrame, timeperiod: int = 4) -> pd.DataFrame:
-    return apply_swing_structure_condition(
+    assert not result.loc[4 * 40, "enter_long"]
+    assert result.loc[4 * 40, "enter_short"]
+
+
+def test_ema_condition_long_requires_base_close_above_higher_timeframe_ema_of_high() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    base = pd.DataFrame(
+        {
+            "date": [start + timedelta(minutes=15 * index) for index in range(4 * 80)],
+            "close": [100.0] * (4 * 80),
+            "high": [101.0] * (4 * 80),
+            "low": [50.0] * (4 * 80),
+            "enter_long": True,
+            "enter_short": True,
+        }
+    )
+
+    result = apply_ema_trend_condition(
+        base,
+        _informative_candles("down"),
+        base_timeframe="15m",
+        condition_timeframe="1h",
+        timeperiod=4,
+    )
+
+    assert result.loc[4 * 40, "low"] < result.loc[4 * 40, "ema_high_1h"]
+    assert result.loc[4 * 40, "close"] > result.loc[4 * 40, "ema_high_1h"]
+    assert result.loc[4 * 40, "enter_long"]
+    assert not result.loc[4 * 40, "enter_short"]
+
+
+def test_ema_condition_short_requires_base_close_below_higher_timeframe_ema_of_low() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    base = pd.DataFrame(
+        {
+            "date": [start + timedelta(minutes=15 * index) for index in range(4 * 80)],
+            "close": [1.0] * (4 * 80),
+            "high": [50.0] * (4 * 80),
+            "low": [0.9] * (4 * 80),
+            "enter_long": True,
+            "enter_short": True,
+        }
+    )
+
+    result = apply_ema_trend_condition(
+        base,
+        _informative_candles("up"),
+        base_timeframe="15m",
+        condition_timeframe="1h",
+        timeperiod=4,
+    )
+
+    assert result.loc[4 * 40, "high"] > result.loc[4 * 40, "ema_low_1h"]
+    assert result.loc[4 * 40, "close"] < result.loc[4 * 40, "ema_low_1h"]
+    assert not result.loc[4 * 40, "enter_long"]
+    assert result.loc[4 * 40, "enter_short"]
+
+
+def test_ema_condition_does_not_use_an_incomplete_or_future_higher_timeframe_candle() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    base = pd.DataFrame(
+        {
+            "date": [start + timedelta(minutes=15 * index) for index in range(8)],
+            "close": [200.0] * 8,
+            "high": [200.0] * 8,
+            "low": [100.0] * 8,
+            "enter_long": True,
+            "enter_short": True,
+        }
+    )
+    informative = pd.DataFrame(
+        {
+            "date": [start, start + timedelta(hours=1)],
+            "high": [10.0, 1000.0],
+            "low": [5.0, 900.0],
+        }
+    )
+
+    result = apply_ema_trend_condition(
         base,
         informative,
         base_timeframe="15m",
         condition_timeframe="1h",
-        timeperiod=timeperiod,
+        timeperiod=2,
     )
 
-
-def test_swing_condition_allows_both_sides_between_confirmed_swings() -> None:
-    result = _apply(_base_candles(105.0), _informative_candles("flat"))
-
-    assert not result.loc[0, "enter_long"]
-    assert not result.loc[0, "enter_short"]
-    assert result.loc[4 * 79, "enter_long"]
-    assert result.loc[4 * 79, "enter_short"]
-    assert "swing_high_1h" in result
-    assert "swing_low_1h" in result
-
-
-def test_swing_condition_blocks_shorts_above_the_last_confirmed_swing_high() -> None:
-    result = _apply(_base_candles(120.0), _informative_candles("flat"))
-
-    assert result.loc[4 * 79, "enter_long"]
-    assert not result.loc[4 * 79, "enter_short"]
-
-
-def test_swing_condition_blocks_longs_below_the_last_confirmed_swing_low() -> None:
-    result = _apply(_base_candles(90.0), _informative_candles("flat"))
-
-    assert not result.loc[4 * 79, "enter_long"]
-    assert result.loc[4 * 79, "enter_short"]
-
-
-def test_confirmed_swings_need_a_sufficient_distance_from_the_previous_swing() -> None:
-    high = [10.0, 10.2, 10.0, 10.2, 10.0, 10.2]
-    low = [value - 0.2 for value in high]
-
-    swing_high, swing_low = confirmed_swings(
-        pd.Series(high).to_numpy(), pd.Series(low).to_numpy(), pd.Series([5.0] * 6).to_numpy()
-    )
-
-    assert pd.isna(swing_high).all()
-    assert pd.isna(swing_low).all()
-
-
-def test_confirmed_swings_never_change_when_later_candles_arrive() -> None:
-    informative = _informative_candles("flat")
-    high = informative["high"].to_numpy()
-    low = informative["low"].to_numpy()
-    distance = pd.Series([2.0] * len(informative)).to_numpy()
-
-    full_high, full_low = confirmed_swings(high, low, distance)
-    for cut in (25, 47, 63):
-        prefix_high, prefix_low = confirmed_swings(high[:cut], low[:cut], distance[:cut])
-        assert pd.Series(full_high[:cut]).equals(pd.Series(prefix_high))
-        assert pd.Series(full_low[:cut]).equals(pd.Series(prefix_low))
-    assert full_high[-1] == pytest.approx(110.5)
-    assert full_low[-1] == pytest.approx(99.5)
-
-
-def test_swing_condition_does_not_use_an_incomplete_or_future_higher_timeframe_candle() -> None:
-    result = _apply(_base_candles(105.0), _informative_candles("flat"))
-    shorter = _apply(_base_candles(105.0), _informative_candles("flat").iloc[:50])
-
-    visible = result["swing_high_1h"].iloc[: 4 * 50 - 4]
-    assert visible.fillna(-1).equals(shorter["swing_high_1h"].iloc[: 4 * 50 - 4].fillna(-1))
+    assert pd.isna(result.loc[2, "ema_high_1h"])
+    assert not bool(result.loc[2, "enter_long"])
+    assert pd.isna(result.loc[3, "ema_high_1h"])
+    assert pd.isna(result.loc[4, "ema_high_1h"])
+    assert result.loc[7, "ema_high_1h"] > 10.0
 
 
 def test_strategy_adapter_applies_the_shared_condition_without_strategy_changes() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    dates = [start + timedelta(minutes=15 * index) for index in range(4 * 80)]
+    long_base = pd.DataFrame(
+        {
+            "date": dates,
+            "close": [100.0] * (4 * 80),
+            "high": [101.0] * (4 * 80),
+            "low": [100.0] * (4 * 80),
+        }
+    )
+    short_base = pd.DataFrame(
+        {
+            "date": dates,
+            "close": [1.0] * (4 * 80),
+            "high": [1.0] * (4 * 80),
+            "low": [0.9] * (4 * 80),
+        }
+    )
     settings = {"enabled": True, "timeframe": "1h", "timeperiod": 4}
 
     long_adapter = FreqtradeStrategyAdapter(
         AlwaysSignalStrategy(),
         "EUR/USD",
-        {"1h": _informative_candles("flat")},
+        {"1h": _informative_candles("up")},
         ema_trend_condition=settings,
     )
     short_adapter = FreqtradeStrategyAdapter(
         AlwaysSignalStrategy(),
         "EUR/USD",
-        {"1h": _informative_candles("flat")},
+        {"1h": _informative_candles("down")},
         ema_trend_condition=settings,
     )
 
-    assert long_adapter.signal(_base_candles(120.0)) is Signal.LONG
-    assert short_adapter.signal(_base_candles(90.0)) is Signal.SHORT
+    assert long_adapter.signal(long_base) is Signal.LONG
+    assert short_adapter.signal(short_base) is Signal.SHORT
 
 
 def test_ema_trend_condition_settings_are_normalized_and_validated() -> None:
