@@ -65,6 +65,31 @@ def test_channel_entries_are_ema7_breakouts_of_the_clouds() -> None:
     assert (valid["cloud_upper"] >= valid["channel_mid"]).all()
 
 
+def test_spike_candles_block_entries_on_signal_and_previous_candle() -> None:
+    strategy = load_strategy("ForexChannelStrategy", "15m", "EUR/USD")
+    frame = _frame()
+    df = strategy.populate_indicators(frame.copy(), {"pair": "EUR/USD"})
+    df = strategy.populate_entry_trend(df, {"pair": "EUR/USD"})
+    shorts = df.index[df["enter_short"]]
+    longs = df.index[df["enter_long"]]
+    assert len(shorts) + len(longs) > 0
+
+    def entries(spiked: pd.DataFrame) -> pd.DataFrame:
+        out = strategy.populate_indicators(spiked, {"pair": "EUR/USD"})
+        return strategy.populate_entry_trend(out, {"pair": "EUR/USD"})
+
+    # Only `open` is changed, so ATR, EMA and the cloud stay identical.
+    for offset in (0, 1):
+        for idx in shorts:
+            spiked = frame.copy()
+            spiked.loc[idx - offset, "open"] = spiked.loc[idx - offset, "close"] + 10.0
+            assert not entries(spiked).loc[idx, "enter_short"]
+        for idx in longs:
+            spiked = frame.copy()
+            spiked.loc[idx - offset, "open"] = spiked.loc[idx - offset, "close"] - 10.0
+            assert not entries(spiked).loc[idx, "enter_long"]
+
+
 def test_channel_strategy_exposes_hyperopt_parameters() -> None:
     strategy = load_strategy(
         "ForexChannelStrategy", "15m", "EUR/USD", parameter_values={"channel_length": 40}

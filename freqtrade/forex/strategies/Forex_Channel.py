@@ -203,6 +203,7 @@ class ForexChannelStrategy(IStrategy):
     confirm_bars = IntParameter(1, 10, default=3, space="buy")
     cloud_min_atr = DecimalParameter(0.1, 1.5, default=0.3, decimals=1, space="buy")
     cloud_max_atr = DecimalParameter(1.0, 5.0, default=2.0, decimals=1, space="buy")
+    spike_atr_mult = DecimalParameter(1.5, 6.0, default=3.0, decimals=1, space="buy")
     hyperopt_search_bounds = {
         "channel_length": (30, 150),
         "trend_drift": (1.0, 6.0),
@@ -211,6 +212,7 @@ class ForexChannelStrategy(IStrategy):
         "confirm_bars": (1, 10),
         "cloud_min_atr": (0.1, 1.5),
         "cloud_max_atr": (1.0, 5.0),
+        "spike_atr_mult": (1.5, 6.0),
     }
 
     plot_config = {
@@ -240,6 +242,9 @@ class ForexChannelStrategy(IStrategy):
         high = dataframe["high"].to_numpy(dtype=float)
         low = dataframe["low"].to_numpy(dtype=float)
         atr = ta.ATR(dataframe, timeperiod=14).to_numpy(dtype=float)
+        dataframe["atr"] = atr
+        # Previous ATR, so a spike candle cannot inflate its own threshold.
+        dataframe["atr_prev"] = dataframe["atr"].shift(1)
 
         slope, end_value, up_off, dn_off, r2 = rolling_channel_fit(close, high, low, length)
         cand = classify_candidates(
@@ -276,6 +281,16 @@ class ForexChannelStrategy(IStrategy):
         short_signal = (ema < lower) & (ema.shift(1) >= lower.shift(1))
         # EMA 7 leaves the green cloud upward (crosses above the upper line) -> long.
         long_signal = (ema > upper) & (ema.shift(1) <= upper.shift(1))
+
+        # Skip chasing a move that already happened: block a short after a big drop
+        # and a long after a big rise on the signal candle or the one before it.
+        limit = float(self.spike_atr_mult.value) * dataframe["atr_prev"]
+        move = dataframe["close"] - dataframe["open"]
+        span = dataframe["high"] - dataframe["low"]
+        big_drop = ((-move > limit) | ((span > limit) & (move < 0))).fillna(False)
+        big_rise = ((move > limit) | ((span > limit) & (move > 0))).fillna(False)
+        short_signal &= ~(big_drop | big_drop.shift(1, fill_value=False))
+        long_signal &= ~(big_rise | big_rise.shift(1, fill_value=False))
 
         return apply_entry_signals(
             dataframe, Series(long_signal), Series(short_signal), self.timeframe
