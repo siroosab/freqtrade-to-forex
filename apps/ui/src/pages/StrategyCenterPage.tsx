@@ -37,7 +37,11 @@ function objectiveLabel(value: string): string {
 
 function emaLabel(report: HyperoptReport): string {
   const ema = report.emaTrendCondition
-  return ema?.enabled ? `${ema.timeframe} · EMA ${ema.timeperiod}` : 'EMA Off'
+  if (!ema?.enabled) return 'EMA Off'
+  if (ema.mode === 'swing') {
+    return `${ema.timeframe} · Swing ZigZag ATR(${ema.atrPeriod ?? 14}) × ${ema.atrMultiplier ?? 1.5}`
+  }
+  return `${ema.timeframe} · EMA ${ema.timeperiod}`
 }
 
 async function withRetry<T>(task: () => Promise<T>): Promise<T> {
@@ -197,7 +201,8 @@ export function StrategyCenterPage() {
         case 'pair': comparison = textCollator.compare(left.pair, right.pair) || textCollator.compare(left.timeframe, right.timeframe); break
         case 'strategy': comparison = textCollator.compare(left.strategyClass ?? left.strategy, right.strategyClass ?? right.strategy); break
         case 'objective': comparison = textCollator.compare(objectiveLabel(left.objective || left.hyperoptLoss), objectiveLabel(right.objective || right.hyperoptLoss)); break
-        case 'ema': comparison = Number(Boolean(left.emaTrendCondition?.enabled)) - Number(Boolean(right.emaTrendCondition?.enabled)); break
+        case 'ema': comparison = Number(Boolean(left.emaTrendCondition?.enabled)) - Number(Boolean(right.emaTrendCondition?.enabled))
+          || textCollator.compare(emaLabel(left), emaLabel(right)); break
         case 'pl': comparison = numberValue(left.validation.netPl) - numberValue(right.validation.netPl); break
         case 'winRate': comparison = numberValue(left.validation.winRate) - numberValue(right.validation.winRate); break
         case 'trades': comparison = left.validation.trades - right.validation.trades; break
@@ -333,7 +338,7 @@ export function StrategyCenterPage() {
                       <td><strong className="hyperopt-pair-cell" style={{ color: paletteColor(item.pair, PAIR_COLORS) }}>{item.active ? '🟢 ' : ''}{item.pair}</strong><small className="table-subvalue hyperopt-timeframe-value">{item.timeframe}</small></td>
                       <td><span className="hyperopt-strategy-cell" style={{ color: paletteColor(strategyName, STRATEGY_COLORS) }}>{item.active ? '🟢 ' : ''}{strategyName}</span></td>
                       <td><span className="objective-pill">🏆 {objectiveLabel(item.objective || item.hyperoptLoss)}</span></td>
-                      <td><span className={`ema-filter-badge ${item.emaTrendCondition?.enabled ? 'ema-on' : 'ema-off'}`}>{item.emaTrendCondition?.enabled ? `📈 ${emaLabel(item)}` : '📉 EMA Off'}</span></td>
+                      <td><span className={`ema-filter-badge ${item.emaTrendCondition?.enabled ? 'ema-on' : 'ema-off'}`}>{item.emaTrendCondition?.enabled ? '📈' : '📉'} {emaLabel(item)}</span></td>
                       <td><strong className={`hyperopt-pl-value ${netPl >= 0 ? 'positive' : 'negative'}`}>{netPl >= 0 ? '+' : '-'}{Math.abs(netPl).toFixed(2)}</strong></td>
                       <td><span className={`hyperopt-win-badge ${winRate >= 50 ? 'positive' : 'negative'}`}>{winRate.toFixed(2)}%</span></td>
                       <td>{item.validation.trades}</td>
