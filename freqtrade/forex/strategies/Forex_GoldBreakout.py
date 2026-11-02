@@ -27,7 +27,7 @@ class ForexGoldBreakoutStrategy(IStrategy):
     startup_candle_count = 540
     precompute_backtest_indicators = True
     process_only_new_candles = True
-    use_exit_signal = True
+    use_exit_signal = False
     minimal_roi: dict[str, float] = {}
     stoploss = -0.20
     use_custom_stoploss = True
@@ -118,8 +118,8 @@ class ForexGoldBreakoutStrategy(IStrategy):
     def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         """Exit all positions when the next candle opens at or after the close hour."""
         time_exit = dataframe["time_exit"].fillna(False).astype(bool)
-        dataframe["exit_long"] = time_exit
-        dataframe["exit_short"] = time_exit
+        dataframe["exit_long"] = False
+        dataframe["exit_short"] = False
         dataframe.loc[time_exit, "exit_tag"] = "session_close"
         return dataframe
 
