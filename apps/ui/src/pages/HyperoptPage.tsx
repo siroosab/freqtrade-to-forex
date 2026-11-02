@@ -22,7 +22,8 @@ import {
 } from '../api/mockApi'
 import type { MtfFilterSettings, MtfSession } from '../api/mockApi'
 import { useUiStore } from '../store/useUiStore'
-import { DEFAULT_MTF_FILTER, MTF_SESSIONS, deriveMtfTimeframes } from '../utils/mtfTimeframes'
+import { MtfTip } from '../components/MtfTip'
+import { DEFAULT_MTF_FILTER, DEFAULT_MTF_LEVEL, MTF_LEVELS, MTF_SESSIONS, deriveMtfTimeframes, matchMtfLevel, mtfTipId } from '../utils/mtfTimeframes'
 
 const TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H2', 'H4', 'H6', 'H8', 'H12', 'D1', 'W1', 'MN1']
 
@@ -192,6 +193,7 @@ export function HyperoptPage() {
   const [mtfAdxFilter, setMtfAdxFilter] = useState(false)
   const [mtfAdxThreshold, setMtfAdxThreshold] = useState(20)
   const [mtfSession, setMtfSession] = useState<MtfSession>('off')
+  const [mtfLevelPick, setMtfLevelPick] = useState(DEFAULT_MTF_LEVEL)
   const [stopLossPips, setStopLossPips] = useState('25')
   const [backtestStopLossPipsOverride, setBacktestStopLossPipsOverride] = useState<{
     scope: string
@@ -472,6 +474,31 @@ export function HyperoptPage() {
     && Number(backtestStopLossValue) > 0
   const hyperoptStopLossValid = stopDistanceMode === 'automatic' || stopLossValid
   const mtfDerivation = deriveMtfTimeframes(timeframe)
+  const mtfMatchedLevel = matchMtfLevel({
+    useMacro: mtfUseMacro,
+    useMeso: mtfUseMeso,
+    zoneAtr: mtfZoneAtr,
+    enterThreshold: mtfEnter,
+    exitThreshold: mtfExit,
+    cooldownBars: mtfCooldown,
+    adxFilter: mtfAdxFilter,
+    adxThreshold: mtfAdxThreshold,
+  })
+  const mtfIsCustom = mtfMatchedLevel === null
+  const mtfLevel = mtfMatchedLevel ?? mtfLevelPick
+  const applyMtfLevel = (level: number) => {
+    const preset = MTF_LEVELS[level - 1]
+    if (!preset) return
+    setMtfLevelPick(level)
+    setMtfUseMacro(preset.values.useMacro)
+    setMtfUseMeso(preset.values.useMeso)
+    setMtfZoneAtr(preset.values.zoneAtr)
+    setMtfEnter(preset.values.enterThreshold)
+    setMtfExit(preset.values.exitThreshold)
+    setMtfCooldown(preset.values.cooldownBars)
+    setMtfAdxFilter(preset.values.adxFilter)
+    setMtfAdxThreshold(preset.values.adxThreshold)
+  }
   const mtfFilterValid = !mtfEnabled || (mtfDerivation.ok && mtfExit < mtfEnter
     && mtfZoneAtr >= 0.1 && mtfZoneAtr <= 3)
   const mtfFilter: MtfFilterSettings = {
@@ -1223,26 +1250,56 @@ export function HyperoptPage() {
                       Macro needs about {mtfDerivation.warmupCandles.toLocaleString()} {mtfDerivation.entry} candles of history before the first valid signal. Pick a start date accordingly.
                     </p>
                   )}
+                  <div className="mtf-level mtf-has-tip">
+                    <div className="mtf-level-head">
+                      <label htmlFor="mtf-level-slider">Entry strictness</label>
+                      <span className={`mtf-level-badge ${mtfIsCustom ? 'mtf-level-custom' : ''}`}>
+                        {mtfIsCustom ? `Custom (closest: ${MTF_LEVELS[mtfLevel - 1].name})` : `Level ${mtfLevel} · ${MTF_LEVELS[mtfLevel - 1].name}`}
+                      </span>
+                    </div>
+                    <input
+                      id="mtf-level-slider"
+                      className="mtf-level-slider"
+                      type="range"
+                      min="1"
+                      max="5"
+                      step="1"
+                      value={mtfLevel}
+                      aria-describedby={mtfTipId('level')}
+                      aria-valuetext={`Level ${mtfLevel}, ${MTF_LEVELS[mtfLevel - 1].name}`}
+                      onChange={(event) => applyMtfLevel(Number(event.target.value))}
+                    />
+                    <div className="mtf-level-scale" aria-hidden="true">
+                      <span>Easier · more trades</span>
+                      <span>Stricter · fewer trades</span>
+                    </div>
+                    <small>{MTF_LEVELS[mtfLevel - 1].summary}</small>
+                    <MtfTip tip="level" />
+                  </div>
                   <div className="hyperopt-mtf-fields">
-                    <label className="mtf-check">
+                    <label className="mtf-check mtf-has-tip">
                       <input
                         className="trailing-stop-checkbox"
                         type="checkbox"
                         checked={mtfUseMacro}
+                        aria-describedby={mtfTipId('macro')}
                         onChange={(event) => setMtfUseMacro(event.target.checked)}
                       />
                       <span>Use Macro trend filter<small>Blocks entries in TRANSITION and against the trend.</small></span>
+                      <MtfTip tip="macro" />
                     </label>
-                    <label className="mtf-check">
+                    <label className="mtf-check mtf-has-tip">
                       <input
                         className="trailing-stop-checkbox"
                         type="checkbox"
                         checked={mtfUseMeso}
+                        aria-describedby={mtfTipId('meso')}
                         onChange={(event) => setMtfUseMeso(event.target.checked)}
                       />
                       <span>Use Meso zone filter<small>Requires price near EMA(50), a swing or the previous day/week high/low.</small></span>
+                      <MtfTip tip="meso" />
                     </label>
-                    <label className="field-block">
+                    <label className="field-block mtf-has-tip">
                       <span>Zone distance (ATR)</span>
                       <input
                         type="number"
@@ -1251,41 +1308,49 @@ export function HyperoptPage() {
                         step="0.1"
                         value={mtfZoneAtr}
                         disabled={!mtfUseMeso}
+                        aria-describedby={mtfTipId('zone')}
                         onChange={(event) => setMtfZoneAtr(Number(event.target.value))}
                       />
                       <small>Allowed 0.1 - 3.</small>
+                      <MtfTip tip="zone" />
                     </label>
-                    <label className="field-block">
+                    <label className="field-block mtf-has-tip">
                       <span>Trading session</span>
-                      <select value={mtfSession} onChange={(event) => setMtfSession(event.target.value as MtfSession)}>
+                      <select value={mtfSession} aria-describedby={mtfTipId('session')} onChange={(event) => setMtfSession(event.target.value as MtfSession)}>
                         {MTF_SESSIONS.map((item) => (
                           <option key={item.value} value={item.value}>{item.label}</option>
                         ))}
                       </select>
+                      <MtfTip tip="session" />
                     </label>
                   </div>
                   <details className="mtf-advanced">
                     <summary>Advanced Macro settings</summary>
                     <div className="hyperopt-mtf-fields">
-                      <label className="field-block">
+                      <label className="field-block mtf-has-tip">
                         <span>Enter trend at |score| ≥</span>
-                        <input type="number" min="2" max="4" step="1" value={mtfEnter} onChange={(event) => setMtfEnter(Number(event.target.value))} />
+                        <input type="number" min="2" max="4" step="1" value={mtfEnter} aria-describedby={mtfTipId('enter')} onChange={(event) => setMtfEnter(Number(event.target.value))} />
+                        <MtfTip tip="enter" />
                       </label>
-                      <label className="field-block">
+                      <label className="field-block mtf-has-tip">
                         <span>Leave trend at |score| ≤</span>
-                        <input type="number" min="1" max="3" step="1" value={mtfExit} onChange={(event) => setMtfExit(Number(event.target.value))} />
+                        <input type="number" min="1" max="3" step="1" value={mtfExit} aria-describedby={mtfTipId('exit')} onChange={(event) => setMtfExit(Number(event.target.value))} />
+                        <MtfTip tip="exit" />
                       </label>
-                      <label className="field-block">
+                      <label className="field-block mtf-has-tip">
                         <span>Cooldown after state change (bars)</span>
-                        <input type="number" min="0" max="20" step="1" value={mtfCooldown} onChange={(event) => setMtfCooldown(Number(event.target.value))} />
+                        <input type="number" min="0" max="20" step="1" value={mtfCooldown} aria-describedby={mtfTipId('cooldown')} onChange={(event) => setMtfCooldown(Number(event.target.value))} />
+                        <MtfTip tip="cooldown" />
                       </label>
-                      <label className="mtf-check">
-                        <input className="trailing-stop-checkbox" type="checkbox" checked={mtfAdxFilter} onChange={(event) => setMtfAdxFilter(event.target.checked)} />
+                      <label className="mtf-check mtf-has-tip">
+                        <input className="trailing-stop-checkbox" type="checkbox" checked={mtfAdxFilter} aria-describedby={mtfTipId('adx')} onChange={(event) => setMtfAdxFilter(event.target.checked)} />
                         <span>ADX regime filter<small>No trades while Macro ADX(14) is below the threshold.</small></span>
+                        <MtfTip tip="adx" />
                       </label>
-                      <label className="field-block">
+                      <label className="field-block mtf-has-tip">
                         <span>ADX threshold</span>
-                        <input type="number" min="5" max="50" step="1" value={mtfAdxThreshold} disabled={!mtfAdxFilter} onChange={(event) => setMtfAdxThreshold(Number(event.target.value))} />
+                        <input type="number" min="5" max="50" step="1" value={mtfAdxThreshold} disabled={!mtfAdxFilter} aria-describedby={mtfTipId('adxThreshold')} onChange={(event) => setMtfAdxThreshold(Number(event.target.value))} />
+                        <MtfTip tip="adxThreshold" />
                       </label>
                     </div>
                   </details>
