@@ -1545,7 +1545,7 @@ def test_hyperopt_approval_flows_into_chart_strategy(
             strategy,
             pair,
             informative_candles=None,
-            ema_trend_condition=None,
+            mtf_filter=None,
         ):
             pass
 
@@ -2026,22 +2026,10 @@ def test_hyperopt_rejects_invalid_cost_settings(tmp_path):
             headers=headers,
             json={"analyzePerEpoch": "true"},
         )
-        invalid_ema_toggle = scoped_client.post(
+        invalid_mtf_filter = scoped_client.post(
             "/api/v1/hyperopt/start",
             headers=headers,
-            json={"optimizeEmaTrendTimeperiod": "true"},
-        )
-        disabled_ema_optimization = scoped_client.post(
-            "/api/v1/hyperopt/start",
-            headers=headers,
-            json={
-                "emaTrendCondition": {
-                    "enabled": False,
-                    "timeframe": "1h",
-                    "timeperiod": 4,
-                },
-                "optimizeEmaTrendTimeperiod": True,
-            },
+            json={"timeframe": "D1", "mtfFilter": {"enabled": True}},
         )
         invalid_workers = scoped_client.post(
             "/api/v1/hyperopt/start",
@@ -2065,12 +2053,7 @@ def test_hyperopt_rejects_invalid_cost_settings(tmp_path):
     assert "optimizeRoi and analyzePerEpoch must be booleans" in (
         invalid_analyze_per_epoch.json()["detail"]
     )
-    assert invalid_ema_toggle.status_code == 400
-    assert "optimizeEmaTrendTimeperiod must be a boolean" in invalid_ema_toggle.json()["detail"]
-    assert disabled_ema_optimization.status_code == 400
-    assert "only be optimized when the EMA trend condition is enabled" in (
-        disabled_ema_optimization.json()["detail"]
-    )
+    assert invalid_mtf_filter.status_code == 400
     assert invalid_workers.status_code == 400
     assert "workers must be an integer" in invalid_workers.json()["detail"]
 

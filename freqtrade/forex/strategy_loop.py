@@ -145,6 +145,7 @@ class DryRunStrategyLoop:
         self.quote_to_account_rate = quote_to_account_rate
 
     async def step(self, pair: str, timeframe: str, *, candle_count: int = 200) -> StrategyStepResult:
+        candle_count = max(candle_count, getattr(self.strategy, "mtf_warmup_base_candles", 0))
         candles = await self.provider.fetch_ohlcv(pair, timeframe, count=candle_count)
         strategy = self.strategy
         refresh_informative = getattr(strategy, "update_informative_candles", None)
@@ -161,15 +162,12 @@ class DryRunStrategyLoop:
                 getattr(strategy_instance, "live_informative_timeframes", ())
             )
             for informative_timeframe in strategy_required_informative_timeframes(
-                strategy_instance,
-                pair,
-                getattr(strategy, "ema_trend_condition", None),
+                strategy_instance, pair
             ):
                 informative_count = strategy_informative_candle_count(
                     strategy_instance,
                     informative_timeframe,
                     candle_count,
-                    getattr(strategy, "ema_trend_condition", None),
                 )
                 informative_candles[informative_timeframe] = await self.provider.fetch_ohlcv(
                     pair,

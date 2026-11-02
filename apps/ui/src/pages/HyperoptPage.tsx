@@ -20,11 +20,22 @@ import {
   stopHyperopt,
   stopManualHyperoptWorkflow,
 } from '../api/mockApi'
+import type { MtfFilterSettings, MtfSession } from '../api/mockApi'
 import { useUiStore } from '../store/useUiStore'
+import { DEFAULT_MTF_FILTER, MTF_SESSIONS, deriveMtfTimeframes } from '../utils/mtfTimeframes'
 
 const TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H2', 'H4', 'H6', 'H8', 'H12', 'D1', 'W1', 'MN1']
-const EMA_TREND_TIMEFRAMES = ['15m', '30m', '1h', '4h'] as const
-const EMA_TREND_TIMEPERIODS = [3, 5, 7, 9, 11, 13, 17, 19]
+
+function mtfLabel(filter: MtfFilterSettings): string {
+  if (!filter.enabled) return 'Off'
+  const chain = [filter.entryTimeframe, filter.mesoTimeframe, filter.macroTimeframe]
+    .filter(Boolean)
+    .join(' → ')
+  const off = [filter.useMacro === false ? 'no Macro' : '', filter.useMeso === false ? 'no Meso' : '']
+    .filter(Boolean)
+    .join(', ')
+  return `${chain}${off ? ` (${off})` : ''}`
+}
 
 function describePair(quote: {
   pair: string
@@ -67,20 +78,6 @@ function formatDateRangeDate(value: string): string {
       timeZone: 'UTC',
       year: 'numeric',
     })
-}
-
-function timeframeMinutes(value: string): number {
-  if (value.toUpperCase().startsWith('MN')) {
-    const months = Number(value.slice(2))
-    return Number.isFinite(months) ? months * 43200 : 0
-  }
-  const match = /^(\d+)([mhdw])$/i.exec(value)
-    ?? /^([mhdw])(\d+)$/i.exec(value)
-  if (!match) return 0
-  const unitFirst = /^[mhdw]/i.test(value)
-  const amount = Number(match[unitFirst ? 2 : 1])
-  const unit = match[unitFirst ? 1 : 2].toLowerCase()
-  return amount * (unit === 'm' ? 1 : unit === 'h' ? 60 : unit === 'd' ? 1440 : 10080)
 }
 
 function formatUtcDateTime(value: string): string {
@@ -185,11 +182,16 @@ export function HyperoptPage() {
   const [trailingStopLoss, setTrailingStopLoss] = useState(true)
   const [optimizeRoi, setOptimizeRoi] = useState(false)
   const [analyzePerEpoch, setAnalyzePerEpoch] = useState(false)
-  const [emaTrendEnabled, setEmaTrendEnabled] = useState(true)
-  const [emaTrendTimeframe, setEmaTrendTimeframe] = useState<(typeof EMA_TREND_TIMEFRAMES)[number]>('1h')
-  const [emaTrendTimeperiod, setEmaTrendTimeperiod] = useState(7)
-  const [emaTrendTimeperiodMode, setEmaTrendTimeperiodMode] = useState<'fixed' | 'automatic'>('fixed')
-  const [trendMode, setTrendMode] = useState<'ema' | 'swing'>('ema')
+  const [mtfEnabled, setMtfEnabled] = useState(true)
+  const [mtfUseMacro, setMtfUseMacro] = useState(true)
+  const [mtfUseMeso, setMtfUseMeso] = useState(true)
+  const [mtfZoneAtr, setMtfZoneAtr] = useState(0.5)
+  const [mtfEnter, setMtfEnter] = useState(3)
+  const [mtfExit, setMtfExit] = useState(1)
+  const [mtfCooldown, setMtfCooldown] = useState(3)
+  const [mtfAdxFilter, setMtfAdxFilter] = useState(false)
+  const [mtfAdxThreshold, setMtfAdxThreshold] = useState(20)
+  const [mtfSession, setMtfSession] = useState<MtfSession>('off')
   const [stopLossPips, setStopLossPips] = useState('25')
   const [backtestStopLossPipsOverride, setBacktestStopLossPipsOverride] = useState<{
     scope: string
@@ -311,21 +313,18 @@ export function HyperoptPage() {
     ) return
     const runSettings = revision.hyperopt?.runSettings
     setAnalyzePerEpoch(runSettings?.analyzePerEpoch === true)
-    const condition = revision.hyperopt?.emaTrendCondition
-      ?? runSettings?.emaTrendCondition
-    if (!condition) return
-    const approvedTimeframe = EMA_TREND_TIMEFRAMES.find(
-      (supportedTimeframe) => supportedTimeframe === condition.timeframe,
-    )
-    setEmaTrendEnabled(condition.enabled)
-    setEmaTrendTimeframe(approvedTimeframe ?? '1h')
-    setEmaTrendTimeperiod(
-      EMA_TREND_TIMEPERIODS.includes(condition.timeperiod)
-        ? condition.timeperiod
-        : 7,
-    )
-    setEmaTrendTimeperiodMode(runSettings?.emaTrendTimeperiodMode === 'automatic' ? 'automatic' : 'fixed')
-    setTrendMode(condition.mode === 'swing' ? 'swing' : 'ema')
+    const filter = revision.hyperopt?.mtfFilter ?? runSettings?.mtfFilter
+    setMtfEnabled(filter?.enabled === true)
+    if (!filter) return
+    setMtfUseMacro(filter.useMacro !== false)
+    setMtfUseMeso(filter.useMeso !== false)
+    setMtfZoneAtr(filter.zoneAtr ?? DEFAULT_MTF_FILTER.zoneAtr!)
+    setMtfEnter(filter.enterThreshold ?? DEFAULT_MTF_FILTER.enterThreshold!)
+    setMtfExit(filter.exitThreshold ?? DEFAULT_MTF_FILTER.exitThreshold!)
+    setMtfCooldown(filter.cooldownBars ?? DEFAULT_MTF_FILTER.cooldownBars!)
+    setMtfAdxFilter(filter.adxFilter === true)
+    setMtfAdxThreshold(filter.adxThreshold ?? DEFAULT_MTF_FILTER.adxThreshold!)
+    setMtfSession(filter.session ?? 'off')
   }, [pair, reviewQuery.data?.approvedRevision, strategyClass, timeframe])
   const backtestQuery = useQuery({
     queryKey: ['backtest-job', backtestJobId],
@@ -472,16 +471,21 @@ export function HyperoptPage() {
   const backtestStopLossValid = Number.isFinite(Number(backtestStopLossValue))
     && Number(backtestStopLossValue) > 0
   const hyperoptStopLossValid = stopDistanceMode === 'automatic' || stopLossValid
-  const emaTrendTimeframeValid = !emaTrendEnabled
-    || timeframeMinutes(emaTrendTimeframe) > timeframeMinutes(timeframe)
-  const emaTrendCondition = {
-    enabled: emaTrendEnabled,
-    timeframe: emaTrendTimeframe,
-    timeperiod: emaTrendTimeperiod,
-    mode: trendMode,
-    atrPeriod: 14,
-    atrMultiplier: 1.5,
-  } as const
+  const mtfDerivation = deriveMtfTimeframes(timeframe)
+  const mtfFilterValid = !mtfEnabled || (mtfDerivation.ok && mtfExit < mtfEnter
+    && mtfZoneAtr >= 0.1 && mtfZoneAtr <= 3)
+  const mtfFilter: MtfFilterSettings = {
+    enabled: mtfEnabled,
+    useMacro: mtfUseMacro,
+    useMeso: mtfUseMeso,
+    zoneAtr: mtfZoneAtr,
+    enterThreshold: mtfEnter,
+    exitThreshold: mtfExit,
+    cooldownBars: mtfCooldown,
+    adxFilter: mtfAdxFilter,
+    adxThreshold: mtfAdxThreshold,
+    session: mtfSession,
+  }
 
   useEffect(() => {
     if (backtestQuery.data?.status === 'completed') {
@@ -509,7 +513,7 @@ export function HyperoptPage() {
       positionSize: positionSizeMode === 'risk' ? null : selectedPositionSize,
       stopLossMode,
       stopLossValue: backtestStopLossValue,
-      emaTrendCondition,
+      mtfFilter,
     })
   }
 
@@ -534,8 +538,7 @@ export function HyperoptPage() {
     trailingStopLoss,
     optimizeRoi,
     analyzePerEpoch,
-    optimizeEmaTrendTimeperiod: emaTrendEnabled && trendMode === 'ema' && emaTrendTimeperiodMode === 'automatic',
-    emaTrendCondition,
+    mtfFilter,
     stopLossMode: stopDistanceMode === 'automatic' ? 'pips' : stopLossMode,
     stopLossValue: stopDistanceMode === 'automatic' ? stopLossPips : stopLossValue,
   })
@@ -804,7 +807,7 @@ export function HyperoptPage() {
         <div className="panel research-panel hyperopt-backtest-panel">
           <div className="panel-header compact hyperopt-backtest-header">
             <div><p className="eyebrow">🧪 Research · 01</p><h3>📊 Backtest</h3></div>
-            <button className="primary-action" type="button" onClick={runResearch} disabled={!scopeEnabled || !dateRangeValid || !costSettingsValid || !positionSizeValid || !backtestStopLossValid || !emaTrendTimeframeValid || quoteQuery.isPending || quoteQuery.isError || setupQuery.isPending || setupQuery.isError || researchBusy}>
+            <button className="primary-action" type="button" onClick={runResearch} disabled={!scopeEnabled || !dateRangeValid || !costSettingsValid || !positionSizeValid || !backtestStopLossValid || !mtfFilterValid || quoteQuery.isPending || quoteQuery.isError || setupQuery.isPending || setupQuery.isError || researchBusy}>
               {backtestMutation.isPending || backtestRunning ? '⏳ Backtest running…' : '▶️ Run backtest'}
             </button>
           </div>
@@ -965,10 +968,10 @@ export function HyperoptPage() {
               )}
               {backtest.execution && (
                 <div>
-                  <span>EMA trend condition</span>
+                  <span>Multi-timeframe filter</span>
                   <strong>
-                    {backtest.execution.emaTrendCondition.enabled
-                      ? `Enabled · ${backtest.execution.emaTrendCondition.timeframe.toUpperCase()} · ${backtest.execution.emaTrendCondition.mode === 'swing' ? `swing ATR(${backtest.execution.emaTrendCondition.atrPeriod ?? 14}) × ${backtest.execution.emaTrendCondition.atrMultiplier ?? 1.5}` : `period ${backtest.execution.emaTrendCondition.timeperiod}`}`
+                    {backtest.execution.mtfFilter?.enabled
+                      ? `${mtfLabel(backtest.execution.mtfFilter)} · zone ${backtest.execution.mtfFilter.zoneAtr ?? 0.5} ATR`
                       : 'Disabled'}
                     {backtest.execution.configSource === 'approved-hyperopt'
                       ? ' · approved Hyperopt'
@@ -977,6 +980,27 @@ export function HyperoptPage() {
                 </div>
               )}
               {backtest.warning && <div><span>Data note</span><strong>{backtest.warning}</strong></div>}
+            </div>
+          )}
+          {backtest?.macroStateBreakdown && backtest.macroStateBreakdown.length > 0 && (
+            <div className="mtf-breakdown">
+              <h4>Performance by Macro state</h4>
+              <table>
+                <thead>
+                  <tr><th>State</th><th>Trades</th><th>Wins</th><th>Win rate</th><th>Net P/L</th></tr>
+                </thead>
+                <tbody>
+                  {backtest.macroStateBreakdown.map((row) => (
+                    <tr key={row.state}>
+                      <td>{row.state.replace('_', ' ').toLowerCase()}</td>
+                      <td>{row.trades}</td>
+                      <td>{row.wins}</td>
+                      <td>{row.winRate}%</td>
+                      <td>{row.netPl}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
           {backtestQuery.data?.status === 'running' && (
@@ -1158,85 +1182,119 @@ export function HyperoptPage() {
                 </label>
               </div>
             </section>
-            <section className="hyperopt-ema-condition-group" aria-labelledby="hyperopt-ema-condition-title">
-              <div className="hyperopt-ema-condition-heading">
+            <section className="hyperopt-mtf-group" aria-labelledby="hyperopt-mtf-title">
+              <div className="hyperopt-mtf-heading">
                 <div>
-                  <h4 id="hyperopt-ema-condition-title">📈 EMA higher-timeframe trend condition</h4>
-                  <p>Filter strategy entries using the completed higher-timeframe candle data.</p>
+                  <h4 id="hyperopt-mtf-title">🧭 Multi-timeframe (top-down) filter</h4>
+                  <p>Pick one entry timeframe. The zone (Meso) and trend (Macro) timeframes are derived automatically and use only closed higher-timeframe candles.</p>
                 </div>
                 <span className="hyperopt-step-badge step-5" aria-label="Step 5">5️⃣ <strong>Step 5</strong></span>
-                <label className="hyperopt-ema-condition-toggle">
+                <label className="hyperopt-mtf-toggle">
                   <span>Enable filter</span>
                   <input
                     className="trailing-stop-checkbox"
                     type="checkbox"
-                    checked={emaTrendEnabled}
-                    onChange={(event) => setEmaTrendEnabled(event.target.checked)}
+                    checked={mtfEnabled}
+                    onChange={(event) => setMtfEnabled(event.target.checked)}
                   />
                 </label>
               </div>
-              {emaTrendEnabled && (
-                <div className="hyperopt-ema-condition-fields">
-                  <label className="field-block">
-                    <span>Trend filter method</span>
-                    <select
-                      value={trendMode}
-                      onChange={(event) => setTrendMode(event.target.value === 'swing' ? 'swing' : 'ema')}
-                    >
-                      <option value="ema">EMA bands</option>
-                      <option value="swing">Confirmed swing high/low (ATR ZigZag)</option>
-                    </select>
-                    <small>
-                      {trendMode === 'swing'
-                        ? 'A swing high/low is confirmed after price moves 1.5 × ATR(14) away from it. Shorts are allowed below the last confirmed high, longs above the last confirmed low; a broken point falls back to the previous one.'
-                        : 'Long entries require close above EMA(high); shorts require close below EMA(low).'}
-                    </small>
-                  </label>
-                  <label className="field-block">
-                    <span>EMA trend timeframe</span>
-                    <select
-                      value={emaTrendTimeframe}
-                      onChange={(event) => setEmaTrendTimeframe(event.target.value as (typeof EMA_TREND_TIMEFRAMES)[number])}
-                    >
-                      <option value="15m">15 minutes (M15)</option>
-                      <option value="30m">30 minutes (M30)</option>
-                      <option value="1h">1 hour (H1)</option>
-                      <option value="4h">4 hours (H4)</option>
-                    </select>
-                    <small>The condition timeframe must be higher than the strategy timeframe.</small>
-                  </label>
-                  {trendMode === 'ema' && (
-                  <label className="field-block">
-                    <span>🔗 EMA timeperiod</span>
-                    <select
-                      value={emaTrendTimeperiodMode === 'automatic' ? 'automatic' : String(emaTrendTimeperiod)}
-                      onChange={(event) => {
-                        if (event.target.value === 'automatic') {
-                          setEmaTrendTimeperiodMode('automatic')
-                        } else {
-                          setEmaTrendTimeperiodMode('fixed')
-                          setEmaTrendTimeperiod(Number(event.target.value))
-                        }
-                      }}
-                    >
-                      <option value="automatic">✨ Automatic — optimize with Hyperopt</option>
-                      {EMA_TREND_TIMEPERIODS.map((period) => (
-                        <option key={period} value={period}>{period}</option>
-                      ))}
-                    </select>
-                    <small>
-                      {emaTrendTimeperiodMode === 'automatic'
-                        ? 'Hyperopt tests periods 3, 5, 7, 9, 11, 13, 17, and 19 in randomized order; eight or more attempts test every value and select the best-performing EMA period.'
-                        : 'Long entries require main-timeframe close above EMA(high, period); shorts require main-timeframe close below EMA(low, period).'}
-                    </small>
-                  </label>
+              {mtfEnabled && (
+                <>
+                  <ol className="mtf-ladder" aria-label="Derived timeframes">
+                    <li className={`mtf-layer mtf-macro ${mtfUseMacro ? '' : 'mtf-layer-off'}`}>
+                      <span className="mtf-layer-role">Macro · trend state</span>
+                      <strong>{mtfDerivation.ok ? mtfDerivation.macro : '—'}</strong>
+                      <small>{mtfUseMacro ? 'Gates direction and risk' : 'Disabled'}</small>
+                    </li>
+                    <li className={`mtf-layer mtf-meso ${mtfUseMeso ? '' : 'mtf-layer-off'}`}>
+                      <span className="mtf-layer-role">Meso · zone</span>
+                      <strong>{mtfDerivation.ok ? mtfDerivation.meso : '—'}</strong>
+                      <small>{mtfUseMeso ? `Within ${mtfZoneAtr} ATR of a zone` : 'Disabled'}</small>
+                    </li>
+                    <li className="mtf-layer mtf-micro">
+                      <span className="mtf-layer-role">Micro · entry</span>
+                      <strong>{mtfDerivation.ok ? mtfDerivation.entry : timeframe.toUpperCase()}</strong>
+                      <small>Your strategy timeframe</small>
+                    </li>
+                  </ol>
+                  {mtfDerivation.ok && (
+                    <p className="mtf-hint">
+                      Macro needs about {mtfDerivation.warmupCandles.toLocaleString()} {mtfDerivation.entry} candles of history before the first valid signal. Pick a start date accordingly.
+                    </p>
                   )}
-                </div>
+                  <div className="hyperopt-mtf-fields">
+                    <label className="mtf-check">
+                      <input
+                        className="trailing-stop-checkbox"
+                        type="checkbox"
+                        checked={mtfUseMacro}
+                        onChange={(event) => setMtfUseMacro(event.target.checked)}
+                      />
+                      <span>Use Macro trend filter<small>Blocks entries in TRANSITION and against the trend.</small></span>
+                    </label>
+                    <label className="mtf-check">
+                      <input
+                        className="trailing-stop-checkbox"
+                        type="checkbox"
+                        checked={mtfUseMeso}
+                        onChange={(event) => setMtfUseMeso(event.target.checked)}
+                      />
+                      <span>Use Meso zone filter<small>Requires price near EMA(50), a swing or the previous day/week high/low.</small></span>
+                    </label>
+                    <label className="field-block">
+                      <span>Zone distance (ATR)</span>
+                      <input
+                        type="number"
+                        min="0.1"
+                        max="3"
+                        step="0.1"
+                        value={mtfZoneAtr}
+                        disabled={!mtfUseMeso}
+                        onChange={(event) => setMtfZoneAtr(Number(event.target.value))}
+                      />
+                      <small>Allowed 0.1 - 3.</small>
+                    </label>
+                    <label className="field-block">
+                      <span>Trading session</span>
+                      <select value={mtfSession} onChange={(event) => setMtfSession(event.target.value as MtfSession)}>
+                        {MTF_SESSIONS.map((item) => (
+                          <option key={item.value} value={item.value}>{item.label}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <details className="mtf-advanced">
+                    <summary>Advanced Macro settings</summary>
+                    <div className="hyperopt-mtf-fields">
+                      <label className="field-block">
+                        <span>Enter trend at |score| ≥</span>
+                        <input type="number" min="2" max="4" step="1" value={mtfEnter} onChange={(event) => setMtfEnter(Number(event.target.value))} />
+                      </label>
+                      <label className="field-block">
+                        <span>Leave trend at |score| ≤</span>
+                        <input type="number" min="1" max="3" step="1" value={mtfExit} onChange={(event) => setMtfExit(Number(event.target.value))} />
+                      </label>
+                      <label className="field-block">
+                        <span>Cooldown after state change (bars)</span>
+                        <input type="number" min="0" max="20" step="1" value={mtfCooldown} onChange={(event) => setMtfCooldown(Number(event.target.value))} />
+                      </label>
+                      <label className="mtf-check">
+                        <input className="trailing-stop-checkbox" type="checkbox" checked={mtfAdxFilter} onChange={(event) => setMtfAdxFilter(event.target.checked)} />
+                        <span>ADX regime filter<small>No trades while Macro ADX(14) is below the threshold.</small></span>
+                      </label>
+                      <label className="field-block">
+                        <span>ADX threshold</span>
+                        <input type="number" min="5" max="50" step="1" value={mtfAdxThreshold} disabled={!mtfAdxFilter} onChange={(event) => setMtfAdxThreshold(Number(event.target.value))} />
+                      </label>
+                    </div>
+                  </details>
+                </>
               )}
             </section>
-            {!emaTrendTimeframeValid && (
+            {!mtfFilterValid && (
               <p className="field-block" role="alert">
-                Select M15, M30, H1, or H4 above the strategy timeframe, or disable the EMA condition.
+                {mtfDerivation.ok ? 'Exit threshold must be lower than the enter threshold.' : mtfDerivation.error}
               </p>
             )}
           {quoteQuery.error && <p role="alert">Could not load the default broker spread: {quoteQuery.error.message}</p>}
@@ -1382,7 +1440,7 @@ export function HyperoptPage() {
                 className="primary-action hyperopt-start-action"
                 type="button"
                 onClick={runOptimization}
-                disabled={!scopeEnabled || !dateRangeValid || !costSettingsValid || !positionSizeValid || !hyperoptStopLossValid || !emaTrendTimeframeValid || quoteQuery.isPending || quoteQuery.isError || setupQuery.isPending || setupQuery.isError || researchBusy || !strategies.length}
+                disabled={!scopeEnabled || !dateRangeValid || !costSettingsValid || !positionSizeValid || !hyperoptStopLossValid || !mtfFilterValid || quoteQuery.isPending || quoteQuery.isError || setupQuery.isPending || setupQuery.isError || researchBusy || !strategies.length}
               >
                 {running || hyperoptMutation.isPending || autoObjectiveRun?.status === 'running' ? '⏳ Optimizing…' : '🚀 Start Hyperopt'}
               </button>
@@ -1390,7 +1448,7 @@ export function HyperoptPage() {
                 className="secondary-action hyperopt-auto-objective-action"
                 type="button"
                 onClick={runServerAutomaticObjectives}
-                disabled={!scopeEnabled || !dateRangeValid || !costSettingsValid || !positionSizeValid || !hyperoptStopLossValid || !emaTrendTimeframeValid || quoteQuery.isPending || quoteQuery.isError || setupQuery.isPending || setupQuery.isError || researchBusy || lossFunctionsQuery.isPending || lossFunctionsQuery.isError || !lossFunctionsQuery.data?.options.length}
+                disabled={!scopeEnabled || !dateRangeValid || !costSettingsValid || !positionSizeValid || !hyperoptStopLossValid || !mtfFilterValid || quoteQuery.isPending || quoteQuery.isError || setupQuery.isPending || setupQuery.isError || researchBusy || lossFunctionsQuery.isPending || lossFunctionsQuery.isError || !lossFunctionsQuery.data?.options.length}
               >
                 {manualWorkflowQuery.data?.mode === 'objective' && ['queued', 'running'].includes(manualWorkflowQuery.data.status)
                   ? `⏳ Objective ${manualWorkflowQuery.data.position ?? 0}/${manualWorkflowQuery.data.total ?? 0}`
@@ -1400,7 +1458,7 @@ export function HyperoptPage() {
                 className="secondary-action hyperopt-pair-batch-action"
                 type="button"
                 onClick={runPairBatchHyperopt}
-                disabled={!scopeEnabled || !dateRangeValid || !costSettingsValid || !positionSizeValid || !hyperoptStopLossValid || !emaTrendTimeframeValid || quoteQuery.isPending || quoteQuery.isError || setupQuery.isPending || setupQuery.isError || researchBusy || batchWorkflowStarting || !selectedBatchPairs.length || !strategies.length}
+                disabled={!scopeEnabled || !dateRangeValid || !costSettingsValid || !positionSizeValid || !hyperoptStopLossValid || !mtfFilterValid || quoteQuery.isPending || quoteQuery.isError || setupQuery.isPending || setupQuery.isError || researchBusy || batchWorkflowStarting || !selectedBatchPairs.length || !strategies.length}
               >
                 {manualWorkflowQuery.data?.mode === 'pairs' && ['queued', 'running'].includes(manualWorkflowQuery.data.status)
                   ? `⏳ Pair ${manualWorkflowQuery.data.position ?? 0}/${manualWorkflowQuery.data.total ?? 0}`

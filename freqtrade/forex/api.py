@@ -42,11 +42,8 @@ from freqtrade.forex.auto_execution import (
     prepare_for_market_close,
 )
 from freqtrade.forex.backtest import ForexBacktester
-from freqtrade.forex.conditions import (
-    EMA_TREND_TIMEPERIODS,
-    normalize_approved_ema_trend_condition,
-    normalize_ema_trend_condition,
-)
+from freqtrade.forex.mtf.backtest import macro_state_breakdown
+from freqtrade.forex.mtf.strategy import normalize_mtf_filter
 from freqtrade.forex.config import (
     VALID_EXECUTION_MODES,
     OandaSettings,
@@ -3743,12 +3740,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 parameters = hyperopt.get("parameters", {})
                 run_settings = hyperopt.get("runSettings")
                 run_settings = run_settings if isinstance(run_settings, dict) else {}
-                ema_trend_condition = normalize_approved_ema_trend_condition(
-                    hyperopt.get(
-                        "emaTrendCondition",
-                        run_settings.get("emaTrendCondition"),
-                    )
-                )
+                mtf_filter = hyperopt.get("mtfFilter", run_settings.get("mtfFilter"))
                 strategy = load_strategy(
                     approved_strategy,
                     freqtrade_timeframe(approved_timeframe),
@@ -3767,13 +3759,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 )
                 informative_candles = {}
                 for informative_timeframe in strategy_required_informative_timeframes(
-                    strategy, normalized_pair, ema_trend_condition
+                    strategy, normalized_pair
                 ):
                     informative_count = strategy_informative_candle_count(
                         strategy,
                         informative_timeframe,
                         signal_count,
-                        ema_trend_condition,
                     )
                     informative_raw = await client.get_candles(
                         instrument_name,
@@ -3787,7 +3778,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     strategy,
                     normalized_pair,
                     informative_candles,
-                    ema_trend_condition=ema_trend_condition,
+                    mtf_filter=mtf_filter if isinstance(mtf_filter, dict) else None,
                 )
 
                 signals: list[dict] = []
@@ -7097,9 +7088,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         optimize_stop_distance: bool,
         optimize_roi: bool,
         analyze_per_epoch: bool,
-        optimize_ema_trend_timeperiod: bool,
         trailing_stop_loss: bool,
-        ema_trend_condition: dict[str, object],
+        mtf_filter: dict[str, object],
         position_size_mode: str,
         position_size: Decimal,
         account_currency: str,
@@ -7135,9 +7125,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 optimize_stop_distance=optimize_stop_distance,
                 optimize_roi=optimize_roi,
                 analyze_per_epoch=analyze_per_epoch,
-                optimize_ema_trend_timeperiod=optimize_ema_trend_timeperiod,
                 trailing_stop_loss=trailing_stop_loss,
-                ema_trend_condition=ema_trend_condition,
+                mtf_filter=mtf_filter,
                 max_attempts=attempts,
                 hyperopt_loss=hyperopt_loss,
                 slippage=slippage,
@@ -7151,9 +7140,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 should_stop=stop_event.is_set,
             )
             best = candidates[0]
-            best_ema_trend_condition = dict(
-                best.get("emaTrendCondition") or ema_trend_condition
-            )
+            best_mtf_filter = dict(best.get("mtfFilter") or mtf_filter)
             completed_at = datetime.now(timezone.utc).isoformat()
             scope_key = hyperopt_scope(pair, strategy_class, timeframe)
             best_stop_loss = dict(
@@ -7193,7 +7180,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "stopDistanceMode": str(job.get("stopDistanceMode", "static")),
                 "optimizeRoi": optimize_roi,
                 "runSettings": dict(job.get("runSettings") or {}),
-                "emaTrendCondition": best_ema_trend_condition,
+                "mtfFilter": best_mtf_filter,
                 "parameters": best.get("parameters", {}),
                 "minimal_roi": best.get("minimal_roi"),
                 "stopLoss": best_stop_loss,
@@ -7231,7 +7218,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "optimizeRoi": optimize_roi,
                 "useExitSignal": bool(best.get("useExitSignal", True)),
                 "runSettings": dict(job.get("runSettings") or {}),
-                "emaTrendCondition": best_ema_trend_condition,
+                "mtfFilter": best_mtf_filter,
                 "stopLoss": best_stop_loss,
                 "trailingStopLoss": trailing_stop_loss,
                 "costSettings": {
@@ -7715,11 +7702,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     "optimizeRoi", approved_hyperopt.get("optimizeRoi", True)
                 ),
                 "analyzePerEpoch": run_settings.get("analyzePerEpoch") is True,
-                "emaTrendCondition": normalize_approved_ema_trend_condition(
-                    approved_hyperopt.get(
-                        "emaTrendCondition",
-                        run_settings.get("emaTrendCondition"),
-                    )
+                "mtfFilter": normalize_mtf_filter(
+                    approved_hyperopt.get("mtfFilter", run_settings.get("mtfFilter")),
+                    str(approved_hyperopt.get("timeframe") or latest_report.get("timeframe") or "M5"),
                 ),
                 "stopDistanceMode": str(
                     run_settings.get(
@@ -8284,32 +8269,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 detail="optimizeRoi and analyzePerEpoch must be booleans",
             )
         try:
-            ema_trend_condition = normalize_ema_trend_condition(
-                payload.get("emaTrendCondition")
-            )
+            mtf_filter = normalize_mtf_filter(payload.get("mtfFilter"), timeframe)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        optimize_ema_trend_timeperiod = payload.get(
-            "optimizeEmaTrendTimeperiod", False
-        )
-        if not isinstance(optimize_ema_trend_timeperiod, bool):
-            raise HTTPException(
-                status_code=400,
-                detail="optimizeEmaTrendTimeperiod must be a boolean",
-            )
-        if optimize_ema_trend_timeperiod and not ema_trend_condition["enabled"]:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "EMA timeperiod can only be optimized when the EMA trend condition "
-                    "is enabled"
-                ),
-            )
-        if optimize_ema_trend_timeperiod and ema_trend_condition["mode"] != "ema":
-            raise HTTPException(
-                status_code=400,
-                detail="EMA timeperiod can only be optimized in EMA mode",
-            )
         try:
             position_size = Decimal(str(payload.get("positionSize", "1000")))
             stop_distance_mode = str(payload.get("stopDistanceMode", "static")).lower()
@@ -8356,9 +8318,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             )
         try:
             strategy = load_strategy(strategy_class, freqtrade_timeframe(timeframe), pair)
-            informative_timeframes = strategy_required_informative_timeframes(
-                strategy, pair, ema_trend_condition
-            )
+            informative_timeframes = strategy_required_informative_timeframes(strategy, pair)
             oanda_granularity(freqtrade_timeframe(timeframe))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -8374,7 +8334,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             not parameters
             and not optimize_roi
             and stop_distance_mode != "automatic"
-            and not optimize_ema_trend_timeperiod
         ):
             raise HTTPException(
                 status_code=400,
@@ -8476,15 +8435,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             strategy,
                             informative_timeframe,
                             len(candles),
-                            (
-                                {
-                                    **ema_trend_condition,
-                                    "timeperiod": max(EMA_TREND_TIMEPERIODS),
-                                }
-                                if optimize_ema_trend_timeperiod
-                                and informative_timeframe == ema_trend_condition["timeframe"]
-                                else ema_trend_condition
-                            ),
                         ),
                     )
                     informative_frame = await provider.fetch_latest(
@@ -8529,11 +8479,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "trailingStopLoss": trailing_stop_loss,
             "optimizeRoi": optimize_roi,
             "analyzePerEpoch": analyze_per_epoch,
-            "emaTrendTimeperiodMode": (
-                "automatic" if optimize_ema_trend_timeperiod else "fixed"
-            ),
-            "emaTrendCondition": dict(ema_trend_condition),
-            "hyperoptLoss": hyperopt_loss,
+            "mtfFilter": dict(mtf_filter),
             "spread": str(spread),
             "slippage": str(slippage),
             "financingRatePerDayPercent": str(
@@ -8560,7 +8506,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "stopDistanceMode": stop_distance_mode,
             "optimizeRoi": optimize_roi,
             "analyzePerEpoch": analyze_per_epoch,
-            "emaTrendCondition": dict(ema_trend_condition),
+            "mtfFilter": dict(mtf_filter),
             "runSettings": run_settings,
             "startedAt": datetime.now(timezone.utc).isoformat(),
             "stopEvent": threading.Event(),
@@ -8588,9 +8534,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 optimize_stop_distance=stop_distance_mode == "automatic",
                 optimize_roi=optimize_roi,
                 analyze_per_epoch=analyze_per_epoch,
-                optimize_ema_trend_timeperiod=optimize_ema_trend_timeperiod,
                 trailing_stop_loss=trailing_stop_loss,
-                ema_trend_condition=ema_trend_condition,
+                mtf_filter=mtf_filter,
                 position_size_mode=position_size_mode,
                 position_size=position_size,
                 account_currency=account_currency,
@@ -9212,9 +9157,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "attempts": int(report.get("attemptsRequested", 24)),
                 "stopDistanceMode": report.get("stopDistanceMode", "static"),
                 "runSettings": dict(report.get("runSettings") or {}),
-                "emaTrendCondition": dict(
-                    report.get("emaTrendCondition")
-                    or dict(report.get("runSettings") or {}).get("emaTrendCondition")
+                "mtfFilter": dict(
+                    report.get("mtfFilter")
+                    or dict(report.get("runSettings") or {}).get("mtfFilter")
                     or {}
                 ),
                 "parameters": dict(report.get("bestParameters") or {}),
@@ -9289,9 +9234,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     "attempts": pending.get("attempts", 24),
                     "stopDistanceMode": pending.get("stopDistanceMode", "static"),
                     "runSettings": dict(pending.get("runSettings") or {}),
-                    "emaTrendCondition": dict(
-                        pending.get("emaTrendCondition")
-                        or dict(pending.get("runSettings") or {}).get("emaTrendCondition")
+                    "mtfFilter": dict(
+                        pending.get("mtfFilter")
+                        or dict(pending.get("runSettings") or {}).get("mtfFilter")
                         or {}
                     ),
                     "dataHash": pending.get("dataHash"),
@@ -9487,9 +9432,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         )
         selected_timeframe = freqtrade_timeframe(timeframe)
         try:
-            ema_trend_condition = normalize_ema_trend_condition(
-                payload.get("emaTrendCondition")
-            )
+            mtf_filter = normalize_mtf_filter(payload.get("mtfFilter"), timeframe)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         history_mode = str(payload.get("historyMode", "candles")).lower()
@@ -9557,18 +9500,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             if pair_matches and timeframe_matches and strategy_matches:
                 run_settings = approved_hyperopt.get("runSettings")
                 run_settings = run_settings if isinstance(run_settings, dict) else {}
-                try:
-                    ema_trend_condition = normalize_ema_trend_condition(
-                        approved_hyperopt.get(
-                            "emaTrendCondition",
-                            run_settings.get("emaTrendCondition"),
-                        )
-                    )
-                except ValueError as exc:
-                    raise HTTPException(
-                        status_code=409,
-                        detail=f"Approved EMA trend condition is invalid: {exc}",
-                    ) from exc
+                approved_mtf = approved_hyperopt.get(
+                    "mtfFilter", run_settings.get("mtfFilter")
+                )
+                if isinstance(approved_mtf, dict):
+                    try:
+                        mtf_filter = normalize_mtf_filter(approved_mtf, timeframe)
+                    except ValueError as exc:
+                        raise HTTPException(
+                            status_code=409,
+                            detail=f"Approved multi-timeframe filter is invalid: {exc}",
+                        ) from exc
                 # Hyperopt parameters remain valid for the same pair/timeframe;
                 # a different history window only changes the validation sample.
                 if not history_matches:
@@ -9641,7 +9583,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 ),
             )
             informative_timeframes = strategy_required_informative_timeframes(
-                strategy_instance, normalized_pair, ema_trend_condition
+                strategy_instance, normalized_pair
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -9712,7 +9654,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             strategy_instance,
                             informative_timeframe,
                             steps,
-                            ema_trend_condition,
                         ),
                     )
                     informative_frame = await provider.fetch_latest(
@@ -9760,8 +9701,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     strategy_instance,
                     normalized_pair,
                     informative_frames,
-                    ema_trend_condition=ema_trend_condition,
+                    mtf_filter=mtf_filter,
                 )
+                strategy.prepare_backtest(frame)
                 result = ForexBacktester(
                     strategy,
                     metadata[0],
@@ -9885,6 +9827,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     "dataRevision": data_revision,
                     "summary": backtest_metrics,
                     "strategyParameters": strategy_parameters,
+                    "macroStateBreakdown": (
+                        macro_state_breakdown(result.trades, strategy.mtf_frame)
+                        if strategy.mtf_frame is not None
+                        else []
+                    ),
                     "minimalRoi": dict(getattr(strategy_instance, "minimal_roi", {})),
                     "execution": {
                         "timeframe": timeframe,
@@ -9905,7 +9852,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "useExitSignal": bool(
                             getattr(strategy_instance, "use_exit_signal", True)
                         ),
-                        "emaTrendCondition": dict(ema_trend_condition),
+                        "mtfFilter": dict(mtf_filter),
                         "spread": str(spread),
                         "slippage": str(slippage),
                         "financingRatePerDayPercent": str(financing_rate_per_day * Decimal("100")),

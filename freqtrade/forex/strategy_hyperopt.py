@@ -15,12 +15,8 @@ import pandas as pd
 from joblib import cpu_count
 
 from freqtrade.forex.backtest import BacktestResult, ForexBacktester
-from freqtrade.forex.conditions import (
-    DEFAULT_EMA_TREND_CONDITION,
-    EMA_TREND_TIMEPERIODS,
-    normalize_ema_trend_condition,
-)
 from freqtrade.forex.models import OandaInstrument
+from freqtrade.forex.mtf.strategy import normalize_mtf_filter
 from freqtrade.forex.strategy_execution import (
     FreqtradeStrategyAdapter,
     load_strategy,
@@ -61,7 +57,7 @@ class _HyperoptWorkerContext:
     timeframe: str
     pair: str
     informative_candles: dict[str, pd.DataFrame]
-    ema_trend_condition: dict[str, object]
+    mtf_filter: dict[str, object]
     instrument: OandaInstrument
     starting_balance: Decimal
     risk_fraction: Decimal
@@ -93,7 +89,6 @@ _HyperoptTask = tuple[
     dict[str, int | float],
     dict[str, float],
     Decimal,
-    int,
 ]
 
 
@@ -126,7 +121,6 @@ def _evaluate_hyperopt_candidate(
         roi_parameters,
         minimal_roi,
         candidate_stop_pips,
-        candidate_ema_timeperiod,
     ) = task
     evaluate = _create_candidate_evaluator(
         candidate_values=values,
@@ -136,10 +130,7 @@ def _evaluate_hyperopt_candidate(
         timeframe=context.timeframe,
         pair=context.pair,
         informative_candles=context.informative_candles,
-        ema_trend_condition={
-            **context.ema_trend_condition,
-            "timeperiod": candidate_ema_timeperiod,
-        },
+        mtf_filter=context.mtf_filter,
         instrument=context.instrument,
         starting_balance=context.starting_balance,
         risk_fraction=context.risk_fraction,
@@ -172,10 +163,7 @@ def _evaluate_hyperopt_candidate(
         "trailingStopLoss": context.trailing_stop_loss,
         "optimizeRoi": context.optimize_roi,
         "useExitSignal": context.use_exit_signal,
-        "emaTrendCondition": {
-            **context.ema_trend_condition,
-            "timeperiod": candidate_ema_timeperiod,
-        },
+        "mtfFilter": context.mtf_filter,
         "stopLoss": {
             "mode": "pips" if context.optimize_stop_distance else context.stop_loss_mode,
             "value": str(
@@ -329,20 +317,15 @@ def _validate_hyperopt_boolean_options(
     *,
     optimize_roi: bool,
     analyze_per_epoch: bool,
-    optimize_ema_trend_timeperiod: bool,
 ) -> None:
     if not all(
         isinstance(value, bool)
         for value in (
             optimize_roi,
             analyze_per_epoch,
-            optimize_ema_trend_timeperiod,
         )
     ):
-        raise ValueError(
-            "optimize_roi, analyze_per_epoch, and optimize_ema_trend_timeperiod "
-            "must be booleans"
-        )
+        raise ValueError("optimize_roi and analyze_per_epoch must be booleans")
 
 
 def _roi_profit_bounds(duration_minutes: int, volatility_per_5m: float) -> tuple[float, float]:
@@ -632,7 +615,7 @@ def _create_candidate_evaluator(
     timeframe: str,
     pair: str,
     informative_candles: dict[str, pd.DataFrame],
-    ema_trend_condition: dict[str, object],
+    mtf_filter: dict[str, object],
     instrument: OandaInstrument,
     starting_balance: Decimal,
     risk_fraction: Decimal,
@@ -675,7 +658,7 @@ def _create_candidate_evaluator(
             candidate_strategy,
             pair,
             informative_candles,
-            ema_trend_condition=ema_trend_condition,
+            mtf_filter=mtf_filter,
         )
         context = indicator_context if indicator_context is not None else data
         if "date" not in context.columns:
@@ -722,7 +705,6 @@ def run_strategy_hyperopt(
     optimize_stop_distance: bool = False,
     optimize_roi: bool = True,
     analyze_per_epoch: bool = False,
-    optimize_ema_trend_timeperiod: bool = False,
     trailing_stop_loss: bool = False,
     slippage: Decimal = Decimal(0),
     financing_rate_per_day: Decimal = Decimal(0),
@@ -737,7 +719,7 @@ def run_strategy_hyperopt(
     indicator_context: pd.DataFrame | None = None,
     should_stop: Callable[[], bool] | None = None,
     workers: int = 1,
-    ema_trend_condition: dict[str, object] | None = None,
+    mtf_filter: dict[str, object] | None = None,
 ) -> list[dict[str, object]]:
     """Optimize strategy parameters and optional ROI settings on held-out candles."""
     if len(candles) < 40:
@@ -754,18 +736,8 @@ def run_strategy_hyperopt(
     _validate_hyperopt_boolean_options(
         optimize_roi=optimize_roi,
         analyze_per_epoch=analyze_per_epoch,
-        optimize_ema_trend_timeperiod=optimize_ema_trend_timeperiod,
     )
-    condition_settings = (
-        normalize_ema_trend_condition(ema_trend_condition)
-        if ema_trend_condition is not None
-        else {**DEFAULT_EMA_TREND_CONDITION, "enabled": False}
-    )
-    optimize_ema_trend_timeperiod = (
-        optimize_ema_trend_timeperiod
-        and condition_settings["enabled"] is True
-        and condition_settings["mode"] == "ema"
-    )
+    mtf_settings = normalize_mtf_filter(mtf_filter, timeframe)
     strategy = load_strategy(strategy_class, timeframe, pair)
     use_exit_signal = bool(getattr(strategy, "use_exit_signal", True))
     class_attributes: dict[str, object] = {}
@@ -788,9 +760,7 @@ def run_strategy_hyperopt(
     original_minimal_roi = getattr(strategy, "minimal_roi", {})
     if not isinstance(original_minimal_roi, dict):
         raise ValueError("strategy minimal_roi must be a mapping of minutes to returns")
-    informative_timeframes = strategy_required_informative_timeframes(
-        strategy, pair, condition_settings
-    )
+    informative_timeframes = strategy_required_informative_timeframes(strategy, pair)
     missing_timeframes = set(informative_timeframes) - set(informative_candles)
     if missing_timeframes:
         raise ValueError(
@@ -801,16 +771,13 @@ def run_strategy_hyperopt(
     train = candles.iloc[:split_index]
     validation = candles.iloc[split_index:]
     rng = random.Random()  # noqa: S311
-    ema_timeperiods = list(EMA_TREND_TIMEPERIODS) if optimize_ema_trend_timeperiod else []
-    if ema_timeperiods:
-        rng.shuffle(ema_timeperiods)
     worker_context = _HyperoptWorkerContext(
         parameters=parameters,
         strategy_class=strategy_class,
         timeframe=timeframe,
         pair=pair,
         informative_candles=informative_candles,
-        ema_trend_condition=condition_settings,
+        mtf_filter=mtf_settings,
         instrument=instrument,
         starting_balance=starting_balance,
         risk_fraction=risk_fraction,
@@ -858,11 +825,6 @@ def run_strategy_hyperopt(
             else {}
         )
         minimal_roi = _generate_roi_table(roi_parameters) if optimize_roi else {}
-        candidate_ema_timeperiod = (
-            ema_timeperiods[(attempt - 1) % len(ema_timeperiods)]
-            if optimize_ema_trend_timeperiod
-            else int(condition_settings["timeperiod"])
-        )
         tasks.append(
             (
                 attempt,
@@ -870,7 +832,6 @@ def run_strategy_hyperopt(
                 roi_parameters,
                 minimal_roi,
                 candidate_stop_pips,
-                candidate_ema_timeperiod,
             )
         )
 

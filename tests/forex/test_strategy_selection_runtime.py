@@ -294,7 +294,7 @@ def test_precomputed_ema_backtest_matches_prefix_only_signals() -> None:
             )
 
 
-def test_hyperopt_automatically_searches_allowed_ema_timeperiods(
+def test_hyperopt_passes_normalized_mtf_filter_to_every_candidate(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -344,7 +344,7 @@ class EmaConditionStrategy(IStrategy):
         "close": [1.1] * len(informative_dates),
         "volume": [0.0] * len(informative_dates),
     })
-    tested_periods: list[int] = []
+    seen_filters: list[dict] = []
     result = SimpleNamespace(
         net_pl=Decimal(0),
         max_drawdown=Decimal(0),
@@ -355,8 +355,8 @@ class EmaConditionStrategy(IStrategy):
         trades=(),
     )
 
-    def fake_candidate_evaluator(*, ema_trend_condition, **kwargs):
-        tested_periods.append(int(ema_trend_condition["timeperiod"]))
+    def fake_candidate_evaluator(*, mtf_filter, **kwargs):
+        seen_filters.append(mtf_filter)
         return lambda data, *, indicator_context=None: result
 
     monkeypatch.setattr(
@@ -384,14 +384,19 @@ class EmaConditionStrategy(IStrategy):
         max_attempts=12,
         hyperopt_loss="ProfitDrawDownHyperOptLoss",
         optimize_roi=False,
-        ema_trend_condition={"enabled": True, "timeframe": "1h", "timeperiod": 4},
-        optimize_ema_trend_timeperiod=True,
+        mtf_filter={"enabled": True, "useMeso": False},
     )
 
-    assert set(tested_periods) == {7, 9, 14, 19, 21, 37}
-    assert {candidate["emaTrendCondition"]["timeperiod"] for candidate in candidates} == set(
-        (7, 9, 14, 19, 21, 37)
-    )
+    assert len(seen_filters) == 12
+    for applied in seen_filters:
+        assert applied["enabled"] is True
+        assert applied["useMeso"] is False
+        assert (applied["entryTimeframe"], applied["mesoTimeframe"], applied["macroTimeframe"]) == (
+            "M15",
+            "H1",
+            "H4",
+        )
+    assert all(candidate["mtfFilter"] == seen_filters[0] for candidate in candidates)
 
 
 def test_builtin_ema_strategy_exposes_optimizer_parameters() -> None:

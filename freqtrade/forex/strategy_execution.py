@@ -15,11 +15,12 @@ from typing import Any
 import pandas as pd
 
 from freqtrade.enums import CandleType, RunMode
-from freqtrade.forex.conditions import (
-    DEFAULT_EMA_TREND_CONDITION,
-    apply_trend_condition,
-    normalize_ema_trend_condition,
-    trend_condition_warmup_candles,
+from freqtrade.forex.mtf.config import config_from_settings
+from freqtrade.forex.mtf.strategy import (
+    apply_mtf_filter,
+    compute_mtf_frame,
+    mtf_warmup_candles,
+    normalize_mtf_filter,
 )
 from freqtrade.forex.strategy_catalog import discover_strategy_files
 from freqtrade.forex.strategy_loop import Signal
@@ -172,30 +173,19 @@ def strategy_informative_timeframes(strategy: IStrategy, pair: str) -> tuple[str
     return tuple(sorted(timeframes, key=timeframe_to_minutes))
 
 
-def strategy_required_informative_timeframes(
-    strategy: IStrategy,
-    pair: str,
-    ema_trend_condition: dict[str, object] | None = None,
-) -> tuple[str, ...]:
-    """Return informative timeframes required by the strategy and shared condition."""
-    timeframes = set(strategy_informative_timeframes(strategy, pair))
-    if ema_trend_condition is not None:
-        condition = normalize_ema_trend_condition(ema_trend_condition)
-        if condition["enabled"]:
-            timeframe = str(condition["timeframe"])
-            if timeframe_to_minutes(timeframe) <= timeframe_to_minutes(strategy.timeframe):
-                raise ValueError(
-                    "EMA trend condition timeframe must be higher than the strategy timeframe"
-                )
-            timeframes.add(timeframe)
-    return tuple(sorted(timeframes, key=timeframe_to_minutes))
+def strategy_required_informative_timeframes(strategy: IStrategy, pair: str) -> tuple[str, ...]:
+    """Return informative timeframes required by the strategy.
+
+    The multi-timeframe filter resamples its higher layers from the entry candles, so it
+    needs no informative data of its own.
+    """
+    return strategy_informative_timeframes(strategy, pair)
 
 
 def strategy_informative_candle_count(
     strategy: IStrategy,
     timeframe: str,
     base_candle_count: int,
-    ema_trend_condition: dict[str, object] | None = None,
 ) -> int:
     """Return enough informative candles for both coverage and strategy warmup."""
     base_minutes = timeframe_to_minutes(strategy.timeframe)
@@ -203,14 +193,7 @@ def strategy_informative_candle_count(
     covered_candles = (
         base_candle_count * base_minutes + informative_minutes - 1
     ) // informative_minutes
-    warmup_candles = strategy.startup_candle_count + 5
-    if ema_trend_condition is not None:
-        condition = normalize_ema_trend_condition(ema_trend_condition)
-        if condition["enabled"] and timeframe_to_minutes(
-            timeframe
-        ) == timeframe_to_minutes(str(condition["timeframe"])):
-            warmup_candles = max(warmup_candles, trend_condition_warmup_candles(condition))
-    return max(10, covered_candles + 5, warmup_candles)
+    return max(10, covered_candles + 5, strategy.startup_candle_count + 5)
 
 
 class FreqtradeStrategyAdapter:
@@ -224,20 +207,16 @@ class FreqtradeStrategyAdapter:
         pair: str,
         informative_candles: dict[str, pd.DataFrame] | None = None,
         live_informative_candles: dict[str, pd.DataFrame] | None = None,
-        ema_trend_condition: dict[str, object] | None = None,
+        mtf_filter: dict[str, object] | None = None,
     ) -> None:
         self.strategy = strategy
         self.pair = pair
         self.informative_candles = informative_candles or {}
         self.live_informative_candles = live_informative_candles or {}
-        self.ema_trend_condition = (
-            normalize_ema_trend_condition(ema_trend_condition)
-            if ema_trend_condition is not None
-            else {**DEFAULT_EMA_TREND_CONDITION, "enabled": False}
-        )
-        strategy_required_informative_timeframes(
-            strategy, pair, self.ema_trend_condition
-        )
+        self.mtf_filter = normalize_mtf_filter(mtf_filter, strategy.timeframe)
+        self._mtf_config = config_from_settings(self.mtf_filter)
+        self._mtf_frame: pd.DataFrame | None = None
+        strategy_required_informative_timeframes(strategy, pair)
         self._cached_length = -1
         self._cached_frame: pd.DataFrame | None = None
         self._prepared_frame: pd.DataFrame | None = None
@@ -263,8 +242,38 @@ class FreqtradeStrategyAdapter:
         self._prepared_frame = None
         self._prepared_positions.clear()
 
+    @property
+    def mtf_warmup_base_candles(self) -> int:
+        """Entry candles the MTF filter needs before its MACRO layer becomes valid."""
+        if not self._mtf_config.enabled:
+            return 0
+        return mtf_warmup_candles(self.strategy.timeframe, self._mtf_config)
+
+    @property
+    def mtf_frame(self) -> pd.DataFrame | None:
+        """Per-candle MTF permissions of the last prepared backtest window."""
+        return self._mtf_frame
+
+    def _prepare_mtf(self, candles: pd.DataFrame) -> None:
+        # The MTF filter is causal, so one pass over the full window equals per-prefix runs.
+        self._mtf_frame = (
+            compute_mtf_frame(candles, self._mtf_config, self.strategy.timeframe)
+            if self._mtf_config.enabled and not candles.empty
+            else None
+        )
+
+    def _mtf_frame_covering(self, frame: pd.DataFrame) -> pd.DataFrame | None:
+        cached = self._mtf_frame
+        if cached is None or frame.empty:
+            return None
+        dates = pd.to_datetime(frame["date"], utc=True)
+        if dates.iloc[0] < cached.index[0] or dates.iloc[-1] > cached.index[-1]:
+            return None
+        return cached
+
     def prepare_backtest(self, candles: pd.DataFrame) -> None:
         """Precompute opted-in causal indicators once for a full backtest window."""
+        self._prepare_mtf(candles)
         if not getattr(self.strategy, "precompute_backtest_indicators", False):
             return
         if candles.empty:
@@ -330,20 +339,12 @@ class FreqtradeStrategyAdapter:
         exits = self.strategy.populate_exit_trend(entries, metadata)
         if exits is None:
             raise ValueError("populate_exit_trend must return a dataframe")
-        condition = self.ema_trend_condition
-        if condition["enabled"]:
-            condition_timeframe = str(condition["timeframe"])
-            source = self.informative_candles.get(condition_timeframe)
-            if source is None:
-                raise ValueError(
-                    f"Missing informative candles for EMA trend condition timeframe "
-                    f"{condition_timeframe}"
-                )
-            exits = apply_trend_condition(
+        if self._mtf_config.enabled:
+            exits = apply_mtf_filter(
                 exits,
-                source[source["date"] <= result.iloc[-1]["date"]],
-                base_timeframe=self.strategy.timeframe,
-                condition=condition,
+                self._mtf_config,
+                self.strategy.timeframe,
+                mtf_frame=self._mtf_frame_covering(exits),
             )
         self._cached_length = len(candles)
         self._cached_frame = exits
@@ -362,6 +363,7 @@ class FreqtradeStrategyAdapter:
     def signal_series(self, candles: pd.DataFrame) -> list[Signal]:
         """Return one signal per candle, precomputing only opt-in causal strategies."""
         if not getattr(self.strategy, "precompute_backtest_indicators", False):
+            self._prepare_mtf(candles)
             return [
                 self.signal(candles.iloc[: index + 1])
                 for index in range(len(candles))

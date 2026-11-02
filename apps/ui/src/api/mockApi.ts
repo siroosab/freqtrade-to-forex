@@ -250,11 +250,10 @@ export type StrategyReview = {
       bestMinimalRoi?: Record<string, number>
       trailingStopLoss?: boolean
       optimizeRoi?: boolean
-      emaTrendCondition?: EmaTrendConditionSettings
+      mtfFilter?: MtfFilterSettings
       runSettings?: {
         analyzePerEpoch?: boolean
-        emaTrendCondition?: EmaTrendConditionSettings
-        emaTrendTimeperiodMode?: 'fixed' | 'automatic'
+        mtfFilter?: MtfFilterSettings
       }
       stopLoss?: {
         mode: 'pips' | 'percent' | 'money'
@@ -266,13 +265,31 @@ export type StrategyReview = {
   } | null
 }
 
-export type EmaTrendConditionSettings = {
+export type MtfSession = 'off' | 'london_ny_overlap' | 'london' | 'new_york'
+
+export type MtfFilterSettings = {
   enabled: boolean
-  timeframe: '15m' | '30m' | '1h' | '4h' | '1d'
-  timeperiod: number
-  mode?: 'ema' | 'swing'
-  atrPeriod?: number
-  atrMultiplier?: number
+  useMacro?: boolean
+  useMeso?: boolean
+  zoneAtr?: number
+  enterThreshold?: number
+  exitThreshold?: number
+  cooldownBars?: number
+  adxFilter?: boolean
+  adxThreshold?: number
+  session?: MtfSession
+  newsBlackouts?: string[]
+  entryTimeframe?: string
+  mesoTimeframe?: string
+  macroTimeframe?: string
+}
+
+export type MacroStateRow = {
+  state: 'TRANSITION' | 'STRONG_TREND' | 'WEAKENING_TREND' | 'CONFIRMED_REVERSAL'
+  trades: number
+  wins: number
+  winRate: string
+  netPl: string
 }
 
 export type HyperoptCandidateRow = {
@@ -280,7 +297,7 @@ export type HyperoptCandidateRow = {
   trailingStopLoss?: boolean
   optimizeRoi?: boolean
   useExitSignal?: boolean
-  emaTrendCondition?: EmaTrendConditionSettings
+  mtfFilter?: MtfFilterSettings
   parameters: Record<string, string | number | boolean>
   minimal_roi?: Record<string, number>
   stopLoss?: {
@@ -330,10 +347,10 @@ export type HyperoptReport = {
   trailingStopLoss?: boolean
   optimizeRoi?: boolean
   useExitSignal?: boolean
-  emaTrendCondition?: EmaTrendConditionSettings
+  mtfFilter?: MtfFilterSettings
   runSettings?: {
     analyzePerEpoch?: boolean
-    emaTrendTimeperiodMode?: 'fixed' | 'automatic'
+    mtfFilter?: MtfFilterSettings
   }
   positionSizing?: {
     mode: 'risk' | 'units' | 'account_amount'
@@ -526,9 +543,10 @@ export type BacktestRunResult = {
     trailingStopLoss: boolean
     useRoi: boolean
     useExitSignal: boolean
-    emaTrendCondition: EmaTrendConditionSettings
+    mtfFilter: MtfFilterSettings
     configSource: 'approved-hyperopt' | 'default'
   }
+  macroStateBreakdown?: MacroStateRow[]
   tradeDetails?: Array<Record<string, string | number | null | boolean>>
   summary?: Record<string, string | number | null>
   result?: BacktestRunResult
@@ -655,7 +673,7 @@ async function throwApiError(response: Response, message: string): Promise<never
   throw new Error(`${message}: ${detail}`)
 }
 
-export async function startHyperopt(payload: { pair: string; timeframe: string; strategyClass: string; steps: number; attempts: number; workers: number; resetPrevious?: boolean; historyMode?: 'candles' | 'days' | 'date_range'; historyValue?: number; startDate?: string; endDate?: string; hyperoptLoss?: string; spread?: string; slippage?: string; financingRatePerDayPercent?: string; commissionRatePercent?: string; positionSizeMode?: 'risk' | 'units' | 'account_amount'; positionSize?: string; stopDistanceMode?: 'static' | 'automatic'; stopLossMode?: 'pips' | 'percent' | 'money'; stopLossValue?: string; trailingStopLoss?: boolean; optimizeRoi?: boolean; analyzePerEpoch?: boolean; optimizeEmaTrendTimeperiod?: boolean; emaTrendCondition?: EmaTrendConditionSettings }): Promise<{ pair: string; status: string; attemptsTotal: number; workers: number }> {
+export async function startHyperopt(payload: { pair: string; timeframe: string; strategyClass: string; steps: number; attempts: number; workers: number; resetPrevious?: boolean; historyMode?: 'candles' | 'days' | 'date_range'; historyValue?: number; startDate?: string; endDate?: string; hyperoptLoss?: string; spread?: string; slippage?: string; financingRatePerDayPercent?: string; commissionRatePercent?: string; positionSizeMode?: 'risk' | 'units' | 'account_amount'; positionSize?: string; stopDistanceMode?: 'static' | 'automatic'; stopLossMode?: 'pips' | 'percent' | 'money'; stopLossValue?: string; trailingStopLoss?: boolean; optimizeRoi?: boolean; analyzePerEpoch?: boolean; mtfFilter?: MtfFilterSettings }): Promise<{ pair: string; status: string; attemptsTotal: number; workers: number }> {
   const response = await fetch(buildApiUrl('/api/v1/hyperopt/start'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1771,7 +1789,7 @@ export async function getBacktestJob(jobId: string): Promise<BacktestRunResult> 
   return response.json() as Promise<BacktestRunResult>
 }
 
-export async function runBacktest(payload: { pair: string; timeframe: string; strategyClass: string; steps: number; historyMode?: 'candles' | 'days' | 'date_range'; historyValue?: number; startDate?: string; endDate?: string; spread?: string; slippage?: string; financingRatePerDayPercent?: string; commissionRatePercent?: string; positionSizeMode?: 'risk' | 'units' | 'account_amount'; positionSize?: string | null; stopLossMode?: 'pips' | 'percent' | 'money'; stopLossValue?: string; emaTrendCondition?: EmaTrendConditionSettings }): Promise<BacktestRunResult> {
+export async function runBacktest(payload: { pair: string; timeframe: string; strategyClass: string; steps: number; historyMode?: 'candles' | 'days' | 'date_range'; historyValue?: number; startDate?: string; endDate?: string; spread?: string; slippage?: string; financingRatePerDayPercent?: string; commissionRatePercent?: string; positionSizeMode?: 'risk' | 'units' | 'account_amount'; positionSize?: string | null; stopLossMode?: 'pips' | 'percent' | 'money'; stopLossValue?: string; mtfFilter?: MtfFilterSettings }): Promise<BacktestRunResult> {
   const response = await fetch(buildApiUrl('/api/v1/backtests/run'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

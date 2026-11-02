@@ -35,13 +35,14 @@ function objectiveLabel(value: string): string {
   return spaced.trim().replace(/\bPl\b/gi, 'P/L').replace(/\bP L\b/gi, 'P/L') || value
 }
 
-function emaLabel(report: HyperoptReport): string {
-  const ema = report.emaTrendCondition
-  if (!ema?.enabled) return 'EMA Off'
-  if (ema.mode === 'swing') {
-    return `${ema.timeframe} · Swing ZigZag ATR(${ema.atrPeriod ?? 14}) × ${ema.atrMultiplier ?? 1.5}`
-  }
-  return `${ema.timeframe} · EMA ${ema.timeperiod}`
+function mtfLabel(report: HyperoptReport): string {
+  const mtf = report.mtfFilter
+  if (!mtf?.enabled) return 'MTF Off'
+  const chain = [mtf.entryTimeframe, mtf.mesoTimeframe, mtf.macroTimeframe].filter(Boolean).join(' → ')
+  const off = [mtf.useMacro === false ? 'no Macro' : '', mtf.useMeso === false ? 'no Meso' : '']
+    .filter(Boolean)
+    .join(', ')
+  return `${chain}${off ? ` (${off})` : ''}`
 }
 
 async function withRetry<T>(task: () => Promise<T>): Promise<T> {
@@ -78,7 +79,7 @@ export function StrategyCenterPage() {
   const [endDateFilter, setEndDateFilter] = useState('')
   const [expandedRunIds, setExpandedRunIds] = useState<Set<string>>(new Set())
   const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(new Set())
-  const [tableSort, setTableSort] = useState<{ key: 'rank' | 'pair' | 'strategy' | 'objective' | 'ema' | 'pl' | 'winRate' | 'trades'; direction: 'asc' | 'desc' }>({ key: 'pl', direction: 'desc' })
+  const [tableSort, setTableSort] = useState<{ key: 'rank' | 'pair' | 'strategy' | 'objective' | 'mtf' | 'pl' | 'winRate' | 'trades'; direction: 'asc' | 'desc' }>({ key: 'pl', direction: 'desc' })
 
   const strategyCatalogQuery = useQuery({ queryKey: ['strategy-catalog'], queryFn: getAvailableStrategies })
   const lossFunctionsQuery = useQuery({ queryKey: ['hyperopt-loss-functions'], queryFn: getHyperoptLossFunctions })
@@ -214,8 +215,8 @@ export function StrategyCenterPage() {
         case 'pair': comparison = textCollator.compare(left.pair, right.pair) || textCollator.compare(left.timeframe, right.timeframe); break
         case 'strategy': comparison = textCollator.compare(left.strategyClass ?? left.strategy, right.strategyClass ?? right.strategy); break
         case 'objective': comparison = textCollator.compare(objectiveLabel(left.objective || left.hyperoptLoss), objectiveLabel(right.objective || right.hyperoptLoss)); break
-        case 'ema': comparison = Number(Boolean(left.emaTrendCondition?.enabled)) - Number(Boolean(right.emaTrendCondition?.enabled))
-          || textCollator.compare(emaLabel(left), emaLabel(right)); break
+        case 'mtf': comparison = Number(Boolean(left.mtfFilter?.enabled)) - Number(Boolean(right.mtfFilter?.enabled))
+          || textCollator.compare(mtfLabel(left), mtfLabel(right)); break
         case 'pl': comparison = numberValue(left.validation.netPl) - numberValue(right.validation.netPl); break
         case 'winRate': comparison = numberValue(left.validation.winRate) - numberValue(right.validation.winRate); break
         case 'trades': comparison = left.validation.trades - right.validation.trades; break
@@ -247,7 +248,7 @@ export function StrategyCenterPage() {
   const changeTableSort = (key: typeof tableSort.key) => {
     setTableSort((current) => current.key === key
       ? { key, direction: current.direction === 'asc' ? 'desc' : 'asc' }
-      : { key, direction: key === 'rank' || key === 'pair' || key === 'strategy' || key === 'objective' || key === 'ema' ? 'asc' : 'desc' })
+      : { key, direction: key === 'rank' || key === 'pair' || key === 'strategy' || key === 'objective' || key === 'mtf' ? 'asc' : 'desc' })
   }
 
   const sortLabel = {
@@ -255,7 +256,7 @@ export function StrategyCenterPage() {
     pair: 'Pair · timeframe',
     strategy: 'Strategy',
     objective: 'Objective',
-    ema: 'EMA filter',
+    mtf: 'MTF filter',
     pl: 'Validation P/L',
     winRate: 'Win rate',
     trades: 'Trades',
@@ -356,7 +357,7 @@ export function StrategyCenterPage() {
             <div className="panel-header"><div><p className="eyebrow">Saved Hyperopt rankings</p><h3>📊 Best configurations</h3></div><div className="hyperopt-panel-tools"><span className="pill neutral">Sorted by {sortLabel} {tableSort.direction === 'asc' ? '↑' : '↓'}</span>{selectedRows.length > 0 && <button type="button" className="quiet-button" onClick={deleteSelectedRows} disabled={bulkDeleteMutation.isPending} title="Delete all selected results">{bulkDeleteMutation.isPending ? '⏳ Deleting…' : `🗑️ Delete selected (${selectedRows.length})`}</button>}{bulkDeleteMutation.isError && <span className="pill negative">{bulkDeleteMutation.error.message}</span>}<button type="button" className="quiet-button" onClick={() => void reportsQuery.refetch()} disabled={reportsQuery.isFetching} title="Reload saved results without refreshing the page">{reportsQuery.isFetching ? '⏳ Refreshing…' : '🔄 Refresh'}</button></div></div>
             <div className="strategy-table-wrap">
               <table className="positions-table hyperopt-results-table">
-                <thead><tr><th><input type="checkbox" checked={allSelected} onChange={() => setSelectedRowKeys(allSelected ? new Set() : new Set(deletableRows.map(rowKeyOf)))} disabled={!deletableRows.length || bulkDeleteMutation.isPending} aria-label="Select all results" /></th><th>{sortHeader('rank', 'Rank')}</th><th>{sortHeader('pair', 'Pair · timeframe')}</th><th>{sortHeader('strategy', 'Strategy')}</th><th>{sortHeader('objective', 'Objective')}</th><th>{sortHeader('ema', 'EMA filter')}</th><th>{sortHeader('pl', 'Validation P/L')}</th><th>{sortHeader('winRate', 'Win rate')}</th><th>{sortHeader('trades', 'Trades')}</th><th><span className="hyperopt-sort-header">Actions</span></th></tr></thead>
+                <thead><tr><th><input type="checkbox" checked={allSelected} onChange={() => setSelectedRowKeys(allSelected ? new Set() : new Set(deletableRows.map(rowKeyOf)))} disabled={!deletableRows.length || bulkDeleteMutation.isPending} aria-label="Select all results" /></th><th>{sortHeader('rank', 'Rank')}</th><th>{sortHeader('pair', 'Pair · timeframe')}</th><th>{sortHeader('strategy', 'Strategy')}</th><th>{sortHeader('objective', 'Objective')}</th><th>{sortHeader('mtf', 'MTF filter')}</th><th>{sortHeader('pl', 'Validation P/L')}</th><th>{sortHeader('winRate', 'Win rate')}</th><th>{sortHeader('trades', 'Trades')}</th><th><span className="hyperopt-sort-header">Actions</span></th></tr></thead>
                 <tbody>
                   {tableRows.map((item) => {
                     const strategyName = item.strategyClass ?? item.strategy
@@ -372,7 +373,7 @@ export function StrategyCenterPage() {
                       <td><strong className="hyperopt-pair-cell" style={{ color: paletteColor(item.pair, PAIR_COLORS) }}>{item.active ? '🟢 ' : ''}{item.pair}</strong><small className="table-subvalue hyperopt-timeframe-value">{item.timeframe}</small></td>
                       <td><span className="hyperopt-strategy-cell" style={{ color: paletteColor(strategyName, STRATEGY_COLORS) }}>{item.active ? '🟢 ' : ''}{strategyName}</span></td>
                       <td><span className="objective-pill">🏆 {objectiveLabel(item.objective || item.hyperoptLoss)}</span></td>
-                      <td><span className={`ema-filter-badge ${item.emaTrendCondition?.enabled ? 'ema-on' : 'ema-off'}`}>{item.emaTrendCondition?.enabled ? '📈' : '📉'} {emaLabel(item)}</span></td>
+                      <td><span className={`mtf-filter-badge ${item.mtfFilter?.enabled ? 'mtf-on' : 'mtf-off'}`}>{item.mtfFilter?.enabled ? '🧭' : '⛔'} {mtfLabel(item)}</span></td>
                       <td><strong className={`hyperopt-pl-value ${netPl >= 0 ? 'positive' : 'negative'}`}>{netPl >= 0 ? '+' : '-'}{Math.abs(netPl).toFixed(2)}</strong></td>
                       <td><span className={`hyperopt-win-badge ${winRate >= 50 ? 'positive' : 'negative'}`}>{winRate.toFixed(2)}%</span></td>
                       <td>{item.validation.trades}</td>

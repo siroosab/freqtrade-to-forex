@@ -10,7 +10,6 @@ from typing import Any
 
 import pandas as pd
 
-from freqtrade.forex.conditions import normalize_approved_ema_trend_condition
 from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.market_calendar import get_active_calendar, instrument_schedule
 from freqtrade.forex.market_hours import market_schedule
@@ -466,9 +465,7 @@ class OandaAutoStrategyExecutor:
         minimal_roi = parameters.get("minimal_roi", parameters.get("bestMinimalRoi"))
         run_settings = parameters.get("runSettings")
         run_settings = run_settings if isinstance(run_settings, dict) else {}
-        ema_trend_condition = normalize_approved_ema_trend_condition(
-            parameters.get("emaTrendCondition", run_settings.get("emaTrendCondition"))
-        )
+        mtf_filter = parameters.get("mtfFilter", run_settings.get("mtfFilter"))
         strategy = load_strategy(
             str(revision["strategyClass"]),
             freqtrade_timeframe(timeframe),
@@ -482,14 +479,11 @@ class OandaAutoStrategyExecutor:
             ),
         )
         informative_candles: dict[str, pd.DataFrame] = {}
-        for informative_timeframe in strategy_required_informative_timeframes(
-            strategy, pair, ema_trend_condition
-        ):
+        for informative_timeframe in strategy_required_informative_timeframes(strategy, pair):
             count = strategy_informative_candle_count(
                 strategy,
                 informative_timeframe,
                 len(candles),
-                ema_trend_condition,
             )
             raw_informative = await self.client.get_candles(
                 instrument,
@@ -501,7 +495,7 @@ class OandaAutoStrategyExecutor:
             strategy,
             pair,
             informative_candles,
-            ema_trend_condition=ema_trend_condition,
+            mtf_filter=mtf_filter if isinstance(mtf_filter, dict) else None,
         )
 
     async def _run_pair(

@@ -15,16 +15,12 @@ from rich.console import Console
 from rich.table import Table
 
 from freqtrade.forex.backtest import ForexBacktester
-from freqtrade.forex.conditions import (
-    EMA_TREND_TIMEPERIODS,
-    normalize_approved_ema_trend_condition,
-    normalize_ema_trend_condition,
-)
 from freqtrade.forex.config import OandaSettings, load_forex_config, save_forex_config
 from freqtrade.forex.execution import ExecutionMode, OandaExecutionGateway
 from freqtrade.forex.health import OandaHealthCheck, OandaHealthReport
 from freqtrade.forex.historical import HistoricalCandleStore
 from freqtrade.forex.ledger import PaperLedger, PaperPerformance
+from freqtrade.forex.mtf.strategy import normalize_mtf_filter
 from freqtrade.forex.oanda import OandaClient
 from freqtrade.forex.paper import DryRunSession
 from freqtrade.forex.practice_runs import PracticeRunRecord, PracticeRunRecorder
@@ -45,6 +41,19 @@ from freqtrade.forex.strategy_hyperopt import (
 )
 from freqtrade.forex.strategy_loop import DryRunStrategyLoop, EmaCrossStrategy
 from freqtrade.timeframe import timeframe_to_seconds
+
+_MTF_HELP = "Enable the multi-timeframe filter (MESO/MACRO timeframes derive from --timeframe)"
+
+
+def _mtf_filter_from_args(args: argparse.Namespace) -> dict[str, object]:
+    return normalize_mtf_filter(
+        {
+            "enabled": bool(getattr(args, "mtf_filter", False)),
+            "useMacro": not getattr(args, "mtf_disable_macro", False),
+            "useMeso": not getattr(args, "mtf_disable_meso", False),
+        },
+        freqtrade_timeframe(args.timeframe),
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -149,16 +158,9 @@ def build_parser() -> argparse.ArgumentParser:
     backtest.add_argument("--stop-pips", type=Decimal, default=Decimal("10"))
     backtest.add_argument("--slippage", type=Decimal, default=Decimal("0"))
     backtest.add_argument("--financing-rate-per-day", type=Decimal, default=Decimal("0"))
-    backtest.add_argument("--disable-ema-trend-condition", action="store_true")
-    backtest.add_argument(
-        "--ema-trend-timeframe", choices=("M15", "M30", "H1", "H4", "D1"), default="H1"
-    )
-    backtest.add_argument(
-        "--ema-trend-timeperiod", type=int, choices=EMA_TREND_TIMEPERIODS, default=7
-    )
-    backtest.add_argument("--trend-mode", choices=("ema", "swing"), default="ema")
-    backtest.add_argument("--swing-atr-period", type=int, default=14)
-    backtest.add_argument("--swing-atr-multiplier", type=float, default=1.5)
+    backtest.add_argument("--mtf-filter", action="store_true", help=_MTF_HELP)
+    backtest.add_argument("--mtf-disable-macro", action="store_true")
+    backtest.add_argument("--mtf-disable-meso", action="store_true")
     hyperopt = subparsers.add_parser(
         "hyperopt", help="Optimize a Freqtrade strategy's declared parameters"
     )
@@ -184,16 +186,9 @@ def build_parser() -> argparse.ArgumentParser:
         default="ForexEmaStrategy",
         help="Freqtrade strategy class whose declared parameters should be optimized",
     )
-    hyperopt.add_argument("--disable-ema-trend-condition", action="store_true")
-    hyperopt.add_argument(
-        "--ema-trend-timeframe", choices=("M15", "M30", "H1", "H4", "D1"), default="H1"
-    )
-    hyperopt.add_argument(
-        "--ema-trend-timeperiod", type=int, choices=EMA_TREND_TIMEPERIODS, default=7
-    )
-    hyperopt.add_argument("--trend-mode", choices=("ema", "swing"), default="ema")
-    hyperopt.add_argument("--swing-atr-period", type=int, default=14)
-    hyperopt.add_argument("--swing-atr-multiplier", type=float, default=1.5)
+    hyperopt.add_argument("--mtf-filter", action="store_true", help=_MTF_HELP)
+    hyperopt.add_argument("--mtf-disable-macro", action="store_true")
+    hyperopt.add_argument("--mtf-disable-meso", action="store_true")
     hyperopt.add_argument(
         "--hyperopt-loss", choices=HYPEROPT_LOSS_FUNCTIONS, default=DEFAULT_HYPEROPT_LOSS
     )
@@ -327,16 +322,14 @@ async def run_dry_run(settings: OandaSettings, args: argparse.Namespace) -> int:
         parameters = hyperopt.get("parameters", hyperopt.get("bestParameters", {}))
         run_settings = hyperopt.get("runSettings")
         run_settings = run_settings if isinstance(run_settings, dict) else {}
-        ema_trend_condition = normalize_approved_ema_trend_condition(
-            hyperopt.get("emaTrendCondition", run_settings.get("emaTrendCondition"))
-        )
+        mtf_filter = hyperopt.get("mtfFilter", run_settings.get("mtfFilter"))
         stop_pips = approved_stop_distance_pips(hyperopt.get("stopLoss"))
         selected_scopes[instrument_name] = (
             strategy_class,
             timeframe,
             parameters if isinstance(parameters, dict) else {},
             stop_pips if stop_pips is not None else args.stop_pips,
-            ema_trend_condition,
+            mtf_filter if isinstance(mtf_filter, dict) else None,
         )
     async with OandaClient(
         settings.token, settings.account_id, environment=settings.environment
@@ -367,7 +360,7 @@ async def run_dry_run(settings: OandaSettings, args: argparse.Namespace) -> int:
         workers: list[DryRunWorker] = []
         for instrument_name in instrument_names:
             pair = instrument_name.replace("_", "/")
-            strategy_class, timeframe, parameters, stop_pips, ema_trend_condition = selected_scopes[
+            strategy_class, timeframe, parameters, stop_pips, mtf_filter = selected_scopes[
                 instrument_name
             ]
             strategy = load_strategy(
@@ -379,7 +372,7 @@ async def run_dry_run(settings: OandaSettings, args: argparse.Namespace) -> int:
             adapter = FreqtradeStrategyAdapter(
                 strategy,
                 pair,
-                ema_trend_condition=ema_trend_condition,
+                mtf_filter=mtf_filter,
             )
             loop = DryRunStrategyLoop(
                 provider,
@@ -654,7 +647,6 @@ async def _fetch_strategy_informative_candles(
     store: HistoricalCandleStore,
     refresh: bool,
     config_overrides: dict[str, object] | None = None,
-    ema_trend_condition: dict[str, object] | None = None,
 ) -> dict[str, pd.DataFrame]:
     strategy = load_strategy(
         strategy_class,
@@ -663,9 +655,7 @@ async def _fetch_strategy_informative_candles(
         config_overrides=config_overrides,
     )
     informative_candles: dict[str, pd.DataFrame] = {}
-    informative_timeframes = strategy_required_informative_timeframes(
-        strategy, pair, ema_trend_condition
-    )
+    informative_timeframes = strategy_required_informative_timeframes(strategy, pair)
     for informative_timeframe in informative_timeframes:
         informative_count = min(
             5000,
@@ -673,7 +663,6 @@ async def _fetch_strategy_informative_candles(
                 strategy,
                 informative_timeframe,
                 base_candle_count,
-                ema_trend_condition,
             ),
         )
         if start and end:
@@ -746,16 +735,7 @@ async def run_backtest(settings: OandaSettings, args: argparse.Namespace) -> int
             strategy = EmaCrossStrategy()
             backtest_strategy = strategy
         else:
-            ema_trend_condition = normalize_ema_trend_condition(
-                {
-                    "enabled": not getattr(args, "disable_ema_trend_condition", False),
-                    "timeframe": getattr(args, "ema_trend_timeframe", "H1"),
-                    "timeperiod": getattr(args, "ema_trend_timeperiod", 7),
-                    "mode": getattr(args, "trend_mode", "ema"),
-                    "atrPeriod": getattr(args, "swing_atr_period", 14),
-                    "atrMultiplier": getattr(args, "swing_atr_multiplier", 1.5),
-                }
-            )
+            mtf_filter = _mtf_filter_from_args(args)
             timeframe = freqtrade_timeframe(args.timeframe)
             strategy = load_strategy(args.strategy, timeframe, args.pair)
             informative_candles = await _fetch_strategy_informative_candles(
@@ -768,13 +748,12 @@ async def run_backtest(settings: OandaSettings, args: argparse.Namespace) -> int
                 end=args.end,
                 store=store,
                 refresh=args.refresh_data,
-                ema_trend_condition=ema_trend_condition,
             )
             backtest_strategy = FreqtradeStrategyAdapter(
                 strategy,
                 args.pair,
                 informative_candles,
-                ema_trend_condition=ema_trend_condition,
+                mtf_filter=mtf_filter,
             )
             backtest_strategy.prepare_backtest(frame)
 
@@ -910,16 +889,7 @@ async def run_hyperopt(settings: OandaSettings, args: argparse.Namespace) -> int
             if gbp_usd is None:
                 raise ValueError("GBP_USD price is required for GBP account hyperopt conversion")
             conversion = Decimal("1") / gbp_usd.midpoint
-        ema_trend_condition = normalize_ema_trend_condition(
-            {
-                "enabled": not getattr(args, "disable_ema_trend_condition", False),
-                "timeframe": getattr(args, "ema_trend_timeframe", "H1"),
-                "timeperiod": getattr(args, "ema_trend_timeperiod", 7),
-                "mode": getattr(args, "trend_mode", "ema"),
-                "atrPeriod": getattr(args, "swing_atr_period", 14),
-                "atrMultiplier": getattr(args, "swing_atr_multiplier", 1.5),
-            }
-        )
+        mtf_filter = _mtf_filter_from_args(args)
         informative_candles = await _fetch_strategy_informative_candles(
             provider,
             strategy_class=args.strategy,
@@ -930,7 +900,6 @@ async def run_hyperopt(settings: OandaSettings, args: argparse.Namespace) -> int
             end=args.end,
             store=store,
             refresh=args.refresh_data,
-            ema_trend_condition=ema_trend_condition,
         )
         strategy_timeframe = freqtrade_timeframe(args.timeframe)
 
@@ -960,7 +929,7 @@ async def run_hyperopt(settings: OandaSettings, args: argparse.Namespace) -> int
             max_attempts=args.epochs,
             hyperopt_loss=args.hyperopt_loss,
             on_candidate=show_strategy_epoch,
-            ema_trend_condition=ema_trend_condition,
+            mtf_filter=mtf_filter,
         )
         report_path = Path(args.results_dir) / (
             f"{instrument_name}_{args.timeframe}_{args.strategy}_hyperopt.json"
