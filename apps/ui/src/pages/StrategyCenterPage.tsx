@@ -77,6 +77,7 @@ export function StrategyCenterPage() {
   const [startDateFilter, setStartDateFilter] = useState('')
   const [endDateFilter, setEndDateFilter] = useState('')
   const [expandedRunIds, setExpandedRunIds] = useState<Set<string>>(new Set())
+  const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(new Set())
   const [tableSort, setTableSort] = useState<{ key: 'rank' | 'pair' | 'strategy' | 'objective' | 'ema' | 'pl' | 'winRate' | 'trades'; direction: 'asc' | 'desc' }>({ key: 'pl', direction: 'desc' })
 
   const strategyCatalogQuery = useQuery({ queryKey: ['strategy-catalog'], queryFn: getAvailableStrategies })
@@ -152,6 +153,18 @@ export function StrategyCenterPage() {
     },
   })
 
+  const bulkDeleteMutation = useMutation({
+    mutationFn: async (items: Array<Parameters<typeof deleteHyperoptReport>[0]>) => {
+      const results = await Promise.allSettled(items.map((payload) => deleteHyperoptReport(payload)))
+      const failed = results.filter((result) => result.status === 'rejected').length
+      if (failed > 0) throw new Error(`${failed} of ${items.length} results could not be deleted.`)
+    },
+    onSettled: async () => {
+      setSelectedRowKeys(new Set())
+      await reportsQuery.refetch()
+    },
+  })
+
   const reports = reportsQuery.data?.rows ?? []
   const failedScopes = reportsQuery.data?.failedScopes ?? 0
   const isRefreshing = reportsQuery.isFetching || savedScopesQuery.isFetching || strategyCatalogQuery.isFetching
@@ -211,6 +224,26 @@ export function StrategyCenterPage() {
     })
   }, [ranked, tableSort])
 
+  const rowKeyOf = (item: (typeof tableRows)[number]) => `${item.hyperoptId ?? item.dataRevision}-${item.scopeIndex}`
+  const deletableRows = tableRows.filter((item) => item.dataRevision)
+  const selectedRows = deletableRows.filter((item) => selectedRowKeys.has(rowKeyOf(item)))
+  const allSelected = deletableRows.length > 0 && selectedRows.length === deletableRows.length
+  const toggleRowSelected = (key: string) => setSelectedRowKeys((current) => {
+    const next = new Set(current)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    return next
+  })
+  const deleteSelectedRows = () => {
+    if (!selectedRows.length) return
+    if (!window.confirm(`Delete ${selectedRows.length} selected Hyperopt result(s) from history? This does not change the currently approved strategy.`)) return
+    bulkDeleteMutation.mutate(selectedRows.map((item) => ({
+      pair: item.pair,
+      strategyClass: item.strategyClass ?? item.strategy,
+      timeframe: item.timeframe,
+      dataRevision: item.dataRevision,
+    })))
+  }
   const changeTableSort = (key: typeof tableSort.key) => {
     setTableSort((current) => current.key === key
       ? { key, direction: current.direction === 'asc' ? 'desc' : 'asc' }
@@ -320,10 +353,10 @@ export function StrategyCenterPage() {
           </section>
 
           <section className="panel hyperopt-results-panel">
-            <div className="panel-header"><div><p className="eyebrow">Saved Hyperopt rankings</p><h3>📊 Best configurations</h3></div><div className="hyperopt-panel-tools"><span className="pill neutral">Sorted by {sortLabel} {tableSort.direction === 'asc' ? '↑' : '↓'}</span><button type="button" className="quiet-button" onClick={() => void reportsQuery.refetch()} disabled={reportsQuery.isFetching} title="Reload saved results without refreshing the page">{reportsQuery.isFetching ? '⏳ Refreshing…' : '🔄 Refresh'}</button></div></div>
+            <div className="panel-header"><div><p className="eyebrow">Saved Hyperopt rankings</p><h3>📊 Best configurations</h3></div><div className="hyperopt-panel-tools"><span className="pill neutral">Sorted by {sortLabel} {tableSort.direction === 'asc' ? '↑' : '↓'}</span>{selectedRows.length > 0 && <button type="button" className="quiet-button" onClick={deleteSelectedRows} disabled={bulkDeleteMutation.isPending} title="Delete all selected results">{bulkDeleteMutation.isPending ? '⏳ Deleting…' : `🗑️ Delete selected (${selectedRows.length})`}</button>}{bulkDeleteMutation.isError && <span className="pill negative">{bulkDeleteMutation.error.message}</span>}<button type="button" className="quiet-button" onClick={() => void reportsQuery.refetch()} disabled={reportsQuery.isFetching} title="Reload saved results without refreshing the page">{reportsQuery.isFetching ? '⏳ Refreshing…' : '🔄 Refresh'}</button></div></div>
             <div className="strategy-table-wrap">
               <table className="positions-table hyperopt-results-table">
-                <thead><tr><th>{sortHeader('rank', 'Rank')}</th><th>{sortHeader('pair', 'Pair · timeframe')}</th><th>{sortHeader('strategy', 'Strategy')}</th><th>{sortHeader('objective', 'Objective')}</th><th>{sortHeader('ema', 'EMA filter')}</th><th>{sortHeader('pl', 'Validation P/L')}</th><th>{sortHeader('winRate', 'Win rate')}</th><th>{sortHeader('trades', 'Trades')}</th><th><span className="hyperopt-sort-header">Actions</span></th></tr></thead>
+                <thead><tr><th><input type="checkbox" checked={allSelected} onChange={() => setSelectedRowKeys(allSelected ? new Set() : new Set(deletableRows.map(rowKeyOf)))} disabled={!deletableRows.length || bulkDeleteMutation.isPending} aria-label="Select all results" /></th><th>{sortHeader('rank', 'Rank')}</th><th>{sortHeader('pair', 'Pair · timeframe')}</th><th>{sortHeader('strategy', 'Strategy')}</th><th>{sortHeader('objective', 'Objective')}</th><th>{sortHeader('ema', 'EMA filter')}</th><th>{sortHeader('pl', 'Validation P/L')}</th><th>{sortHeader('winRate', 'Win rate')}</th><th>{sortHeader('trades', 'Trades')}</th><th><span className="hyperopt-sort-header">Actions</span></th></tr></thead>
                 <tbody>
                   {tableRows.map((item) => {
                     const strategyName = item.strategyClass ?? item.strategy
@@ -334,6 +367,7 @@ export function StrategyCenterPage() {
                     const expanded = expandedRunIds.has(runId)
                     return <Fragment key={`${runId}-${item.scopeIndex}`}>
                     <tr className={item.active ? 'hyperopt-row-active' : undefined}>
+                      <td><input type="checkbox" checked={selectedRowKeys.has(rowKeyOf(item))} onChange={() => toggleRowSelected(rowKeyOf(item))} disabled={!item.dataRevision || bulkDeleteMutation.isPending} aria-label={`Select result for ${strategyName}, ${item.pair}, ${item.timeframe}`} /></td>
                       <td><span className={`hyperopt-rank ${originalRank === 1 ? 'best' : ''}`}>{originalRank === 1 ? '🏆' : originalRank}</span></td>
                       <td><strong className="hyperopt-pair-cell" style={{ color: paletteColor(item.pair, PAIR_COLORS) }}>{item.active ? '🟢 ' : ''}{item.pair}</strong><small className="table-subvalue hyperopt-timeframe-value">{item.timeframe}</small></td>
                       <td><span className="hyperopt-strategy-cell" style={{ color: paletteColor(strategyName, STRATEGY_COLORS) }}>{item.active ? '🟢 ' : ''}{strategyName}</span></td>
@@ -399,7 +433,7 @@ export function StrategyCenterPage() {
                     </tr>
                     {expanded && (
                       <tr className="hyperopt-detail-row">
-                        <td colSpan={9}>
+                        <td colSpan={10}>
                           <div className="hyperopt-detail-grid">
                             <span><small>🆔 Run ID</small><strong>{runId}</strong></span>
                             <span><small>🕒 Hyperopt executed</small><strong>{item.executedAt ? new Date(item.executedAt).toLocaleString() : 'Not recorded'}</strong></span>
