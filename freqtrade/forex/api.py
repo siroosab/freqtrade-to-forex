@@ -9077,7 +9077,72 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             else:
                 HYPEROPT_REPORTS.pop(scope_key, None)
             PENDING_HYPEROPT_RESULTS.pop(scope_key, None)
-        return {"pair": normalized_pair, "dataRevision": data_revision, "deleted": True}
+
+        # Deleting the approved result must halt the pair until a new strategy is approved.
+        setup_path = Path(os.environ.get("OANDA_CONFIG_PATH", "user_data/config.json"))
+        setup_config = load_forex_config(setup_path)
+        approved_revisions = dict(setup_config.get("pair_approved_revisions") or {})
+        pair_key = normalized_pair.replace("/", "_")
+        approved = approved_revisions.get(pair_key)
+        approval_revoked = False
+        if isinstance(approved, dict):
+            approved_hyperopt = approved.get("hyperopt")
+            approved_hyperopt = approved_hyperopt if isinstance(approved_hyperopt, dict) else {}
+            approved_revision_ids = {
+                str(approved.get("configRevision", "")),
+                str(approved_hyperopt.get("dataRevision", "")),
+            }
+            try:
+                same_timeframe = freqtrade_timeframe(
+                    str(approved.get("timeframe", ""))
+                ) == freqtrade_timeframe(timeframe)
+            except ValueError:
+                same_timeframe = False
+            if (
+                approved.get("strategyClass") == strategy_class
+                and same_timeframe
+                and data_revision in approved_revision_ids
+            ):
+                approved_revisions.pop(pair_key, None)
+                pair_strategies = dict(setup_config.get("pair_strategies") or {})
+                pair_timeframes = dict(setup_config.get("pair_timeframes") or {})
+                pair_strategies.pop(pair_key, None)
+                pair_timeframes.pop(pair_key, None)
+                setup_config["pair_approved_revisions"] = approved_revisions
+                setup_config["pair_strategies"] = pair_strategies
+                setup_config["pair_timeframes"] = pair_timeframes
+                save_forex_config(setup_config, setup_path)
+                for review_scope, review in list(STRATEGY_REVIEW_BY_SCOPE.items()):
+                    review_pair, review_timeframe, review_strategy = review_scope
+                    if normalize_pair(review_pair) == normalized_pair and (
+                        review_strategy == strategy_class
+                    ):
+                        STRATEGY_REVIEW_BY_SCOPE[review_scope] = {
+                            **review,
+                            "status": "pending",
+                            "approvedRevision": None,
+                            "notes": "Approved Hyperopt result was deleted; approve a new strategy to resume.",
+                            "lastUpdated": datetime.now(timezone.utc).isoformat(),
+                        }
+                        persist_scope_revision(review_pair, review_timeframe, review_strategy)
+                approval_revoked = True
+                record_audit_event(
+                    "strategy.approval_revoked",
+                    details={
+                        "pair": normalized_pair,
+                        "strategyClass": strategy_class,
+                        "reason": "approved hyperopt result deleted",
+                    },
+                    username=user_role,
+                    role=user_role,
+                    allowed=True,
+                )
+        return {
+            "pair": normalized_pair,
+            "dataRevision": data_revision,
+            "deleted": True,
+            "approvalRevoked": approval_revoked,
+        }
 
     @app.get("/api/v1/strategy/review")
     async def strategy_review(

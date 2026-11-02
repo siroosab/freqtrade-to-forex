@@ -342,6 +342,7 @@ def test_hyperopt_report_deletion_persists_and_removes_current_report(tmp_path):
             "pair": "EUR/USD",
             "dataRevision": "revision-1",
             "deleted": True,
+            "approvalRevoked": False,
         }
         history = test_client.get(
             "/api/v1/hyperopt/reports"
@@ -364,6 +365,54 @@ def test_hyperopt_report_deletion_persists_and_removes_current_report(tmp_path):
         )
         assert history.status_code == 200, history.text
         assert history.json()["reports"] == []
+
+
+def test_deleting_approved_hyperopt_report_revokes_pair_approval(tmp_path, monkeypatch):
+    database_path = tmp_path / "hyperopt-approved-deletion.sqlite"
+    config_path = tmp_path / "config.json"
+    approved = {
+        "pair": "EUR/USD",
+        "timeframe": "M15",
+        "strategyClass": "ForexMasterStrategy",
+        "configRevision": "revision-1",
+    }
+    config_path.write_text(
+        json.dumps(
+            {
+                "pair_approved_revisions": {"EUR_USD": approved, "GBP_USD": {**approved}},
+                "pair_strategies": {"EUR_USD": "ForexMasterStrategy"},
+                "pair_timeframes": {"EUR_USD": "15m"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_CONFIG_PATH", str(config_path))
+    create_app(database_path)
+    scope = "EUR/USD|ForexMasterStrategy|M15"
+    report = {"dataRevision": "revision-1", "status": "completed"}
+    with sqlite3.connect(database_path) as database:
+        database.execute(
+            "INSERT INTO strategy_hyperopt_history(scope, data_revision, completed_at, report_json) "
+            "VALUES (?, ?, ?, ?)",
+            (scope, "revision-1", "2026-10-23T12:00:00+00:00", json.dumps(report)),
+        )
+
+    with TestClient(create_app(database_path)) as test_client:
+        response = test_client.delete(
+            "/api/v1/hyperopt/reports"
+            "?pair=EUR%2FUSD&timeframe=M15&strategy_class=ForexMasterStrategy"
+            "&data_revision=revision-1",
+            headers=_auth_headers(test_client),
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["approvalRevoked"] is True
+
+    saved = json.loads(config_path.read_text(encoding="utf-8"))
+    assert "EUR_USD" not in saved["pair_approved_revisions"]
+    assert "GBP_USD" in saved["pair_approved_revisions"]
+    assert "EUR_USD" not in saved["pair_strategies"]
+    assert "EUR_USD" not in saved["pair_timeframes"]
+
 
 
 def test_deleting_current_hyperopt_report_promotes_remaining_result(tmp_path):
