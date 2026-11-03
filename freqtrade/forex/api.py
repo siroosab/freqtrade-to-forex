@@ -1,4 +1,4 @@
-"""HTTP API for OANDA-backed trading controls and paper performance."""
+﻿"""HTTP API for OANDA-backed trading controls and paper performance."""
 
 from __future__ import annotations
 
@@ -1635,6 +1635,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         strategies = setup.get("pair_strategies", {})
         timeframes = setup.get("pair_timeframes", {})
         pair_issues: dict[str, list[str]] = {}
+        available_strategy_classes = {item.name for item in discover_strategy_files()}
         for instrument in settings.instruments:
             pair_key = instrument.upper().replace("/", "_")
             pair = instrument.replace("_", "/").upper()
@@ -1654,6 +1655,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 issues.append(
                     f"{pair} needs a current approved strategy revision"
                 )
+            else:
+                approved_strategy_class = str(revision.get("strategyClass"))
+                if approved_strategy_class not in available_strategy_classes:
+                    issues.append(
+                        f"{pair} approved strategy {approved_strategy_class} is missing "
+                        "from the strategies folder; approve an available strategy"
+                    )
             risk = effective_risk_config_for_pair(pair)
             if not risk.get("stopLoss"):
                 issues.append(
@@ -1688,6 +1696,29 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 issues.append(f"Configure maximum exposure for {pair}")
             pair_issues[pair] = issues
         return pair_issues
+
+    def current_execution_results(
+        results: object, settings: OandaSettings | None
+    ) -> list[object]:
+        """Hide blocked results for pairs whose readiness is now reported by pair status."""
+        if not isinstance(results, list):
+            return []
+        if settings is None:
+            return results
+        pair_issues = automatic_execution_pair_issues(settings)
+        return [
+            result
+            for result in results
+            if not (
+                isinstance(result, dict)
+                and result.get("status") == "blocked"
+                and result.get("pair") != "ALL"
+                and (
+                    result.get("pair") not in pair_issues
+                    or pair_issues[str(result.get("pair"))]
+                )
+            )
+        ]
 
     def automatic_execution_pair_statuses(
         settings: OandaSettings | None,
@@ -1795,10 +1826,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     for result in results
                     if result.get("status") != "already_processed"
                 ]
+                current_pairs = {result.get("pair") for result in visible_results}
                 previous_results = [
                     result
                     for result in state.get("results", [])
-                    if isinstance(result, dict) and result.get("status") != "already_processed"
+                    if isinstance(result, dict)
+                    and result.get("status") != "already_processed"
+                    and not (
+                        result.get("status") == "blocked" and result.get("pair") in current_pairs
+                    )
                 ]
                 latest_status_by_pair: dict[object, object] = {}
                 for previous in previous_results:
@@ -6352,7 +6388,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 enabled=state.get("enabled") is True,
                 worker_running=worker_running,
             ),
-            "results": state.get("results", []),
+            "results": current_execution_results(state.get("results", []), settings),
         }
 
     @app.post("/api/v1/strategy/fast-trade")
@@ -6564,7 +6600,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     and not app.state.strategy_execution_task.done()
                 ),
             ),
-            "results": state.get("results", []),
+            "results": current_execution_results(state.get("results", []), settings),
         }
 
     @app.get("/api/v1/setup/hyperopt-backup")

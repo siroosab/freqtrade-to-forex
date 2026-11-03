@@ -4,6 +4,7 @@ import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -31,6 +32,16 @@ from freqtrade.forex.models import (
 from freqtrade.forex.oanda import OandaAPIError, OandaClient
 from freqtrade.forex.state import OandaAccountState, OandaPosition
 from freqtrade.forex.strategy_loop import Signal
+
+
+@pytest.fixture(autouse=True)
+def _discoverable_test_strategy(monkeypatch):
+    original = forex_api.discover_strategy_files
+
+    def discover_with_test_strategy():
+        return [*original(), SimpleNamespace(name="TestStrategy")]
+
+    monkeypatch.setattr(forex_api, "discover_strategy_files", discover_with_test_strategy)
 
 
 def _auth_headers(client, role: str = "operator") -> dict[str, str]:
@@ -2124,6 +2135,59 @@ def test_auto_execution_reports_missing_stop_loss_for_all_configured_pairs(
         ("EUR/USD", "stopped", False),
         ("GBP/USD", "stopped", False),
     ]
+
+
+def test_auto_execution_reports_deleted_approved_strategy_and_hides_stale_blocked_results(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OANDA_CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.setenv("OANDA_AUTO_EXECUTION_STATE_PATH", str(tmp_path / "auto-execution.json"))
+    monkeypatch.setenv("OANDA_TOKEN", "test-token")
+    monkeypatch.setenv("OANDA_ACCOUNT_ID", "test-account")
+    monkeypatch.setenv("OANDA_ENVIRONMENT", "practice")
+    monkeypatch.setenv("OANDA_EXECUTION_MODE", "practice")
+    monkeypatch.setenv("OANDA_INSTRUMENTS", "AUD_CHF")
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(tmp_path / "risk-config.json"))
+    setup = {
+        "pair_strategies": {"AUD_CHF": "DeletedStrategy"},
+        "pair_timeframes": {"AUD_CHF": "5m"},
+        "pair_approved_revisions": {
+            "AUD_CHF": {
+                "pair": "AUD/CHF",
+                "strategyClass": "DeletedStrategy",
+                "timeframe": "5m",
+            },
+        },
+    }
+    (tmp_path / "config.json").write_text(json.dumps(setup), encoding="utf-8")
+    (tmp_path / "auto-execution.json").write_text(
+        json.dumps(
+            {
+                "enabled": False,
+                "results": [
+                    {
+                        "pair": "AUD/CHF",
+                        "timeframe": "5m",
+                        "status": "blocked",
+                        "reason": "Strategy class DeletedStrategy is not available.",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with TestClient(create_app(tmp_path / "api.sqlite")) as client:
+        status = client.get("/api/v1/strategy/auto-execution").json()
+
+    assert status["results"] == []
+    assert status["pairStatuses"][0]["status"] == "stopped"
+    assert any(
+        "DeletedStrategy" in reason and "missing" in reason
+        for reason in status["pairStatuses"][0]["reasons"]
+    )
 
 
 def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
