@@ -532,8 +532,26 @@ export function RiskPage() {
                 Applies to every pair's entry risk and position-size estimate. Orders are still sent to OANDA as market orders; if the selected row is unavailable, that entry is blocked. Weighted depth preserves the existing behavior.
               </small>
             </div>
+            <label className="portfolio-risk-buffer-control">
+              <span>Open-trade trailing profit buffer <strong>{portfolioConfig.trailingProfitBufferPips} pips</strong></span>
+              <input
+                aria-label="Account-wide open-trade trailing profit buffer in pips"
+                type="number"
+                min="0.1"
+                step="0.1"
+                inputMode="decimal"
+                value={portfolioConfig.trailingProfitBufferPips}
+                onChange={(event) => setPortfolioDraft({
+                  ...portfolioConfig,
+                  trailingProfitBufferPips: event.target.value,
+                })}
+              />
+              <small>
+                Adds this many pips beyond OANDA's minimum trailing distance before activation and keeps the nominal stop this far into profit. Applies to every pair when approved Hyperopt has trailing enabled; it does not enable trailing.
+              </small>
+            </label>
             <div className="portfolio-risk-actions">
-              <button className="secondary-action" type="button" disabled={portfolioMutation.isPending} onClick={() => portfolioMutation.mutate(portfolioConfig)}>{portfolioMutation.isPending ? 'Saving…' : '💾 Save limits'}</button>
+              <button className="secondary-action" type="button" disabled={portfolioMutation.isPending} onClick={() => portfolioMutation.mutate(portfolioConfig)}>{portfolioMutation.isPending ? 'Saving…' : '💾 Save portfolio settings'}</button>
               <button className={portfolioConfig.stopped ? 'primary-action' : 'risk-emergency-button'} type="button" disabled={portfolioMutation.isPending} onClick={() => portfolioMutation.mutate({ ...portfolioConfig, stopped: !portfolioConfig.stopped, stopReason: !portfolioConfig.stopped ? 'Manually stopped from the portfolio risk panel' : null })}>{portfolioConfig.stopped ? '▶ Resume trading' : '⛔ Stop new trades'}</button>
             </div>
             {portfolioMutation.isSuccess && <small className="portfolio-risk-feedback positive">✅ Portfolio risk settings saved</small>}
@@ -700,22 +718,8 @@ export function RiskPage() {
                   ))}
                 </div>
               </fieldset>
-              <label className="field-block">
-                <span>Open-trade trailing profit buffer (pips)</span>
-                <input
-                  type="number"
-                  min="0.1"
-                  step="0.1"
-                  inputMode="decimal"
-                  value={form.trailingProfitBufferPips}
-                  onChange={(event) => update('trailingProfitBufferPips', event.target.value)}
-                />
-                <small className="risk-field-help">
-                  The auto-trader activates trailing at the broker's minimum allowed distance plus this buffer (default 1 pip). The nominal stop is kept at least this far into profit. Applies only when trailing is enabled in the approved Hyperopt settings; it does not enable trailing.
-                </small>
-              </label>
             </div>
-            <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. Exposure and direction limits apply before an automatic order; the trailing buffer applies only to open automated trades when approved Hyperopt has trailing enabled.</p>
+            <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. Exposure and direction limits apply before an automatic order; account-wide trailing applies only to open automated trades when approved Hyperopt has trailing enabled.</p>
             <section className="risk-margin-panel" aria-label="OANDA margin usage">
               <div className="risk-margin-heading">
                 <div><span>Account margin</span><small>Live OANDA account · {quote?.accountCurrency ?? '—'}</small></div>

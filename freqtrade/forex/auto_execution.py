@@ -600,7 +600,7 @@ class OandaAutoStrategyExecutor:
             [trade for trade in automated_trades if trade in open_trades],
             price,
             parameters,
-            risk.get("trailingProfitBufferPips", "1"),
+            risk.get("trailingProfitBufferPips", "3"),
             candles,
         )
         if trailing_result is not None:

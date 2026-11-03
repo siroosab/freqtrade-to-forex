@@ -1311,7 +1311,6 @@ def test_risk_config_accepts_pips_for_post_trade_controls(tmp_path):
                 "takeProfitMode": "pips",
                 "averageEntry": "20",
                 "averageEntryMode": "pips",
-                "trailingProfitBufferPips": "2.5",
             },
         )
 
@@ -1319,37 +1318,36 @@ def test_risk_config_accepts_pips_for_post_trade_controls(tmp_path):
     assert response.json()["stopLossMode"] == "pips"
     assert response.json()["takeProfitMode"] == "pips"
     assert response.json()["averageEntryMode"] == "pips"
-    assert response.json()["trailingProfitBufferPips"] == "2.5"
 
 
 @pytest.mark.parametrize("buffer", ["0", "-1", "NaN"])
-def test_risk_config_rejects_non_positive_trailing_profit_buffer(tmp_path, buffer):
+def test_portfolio_risk_config_rejects_non_positive_trailing_profit_buffer(tmp_path, buffer):
     with TestClient(create_app(tmp_path / "risk-trailing-buffer.sqlite")) as scoped_client:
         response = scoped_client.post(
-            "/api/v1/account/risk/config",
+            "/api/v1/account/risk/portfolio/config",
             headers=_auth_headers(scoped_client),
-            json={
-                "pair": "EUR/USD",
-                "trailingProfitBufferPips": buffer,
-            },
+            json={"trailingProfitBufferPips": buffer},
         )
 
     assert response.status_code == 400
 
 
-def test_trailing_profit_buffer_is_pair_scoped_and_persisted(tmp_path, monkeypatch):
+def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypatch):
     risk_path = tmp_path / "risk-config.json"
+    portfolio_risk_path = tmp_path / "portfolio-risk.json"
     risk_path.write_text(
         json.dumps({
             "EUR/USD": {
                 "pair": "EUR/USD",
                 "side": "BOTH",
                 "source": "operator-config",
+                "trailingProfitBufferPips": "2.5",
             }
         }),
         encoding="utf-8",
     )
     monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(portfolio_risk_path))
 
     with TestClient(create_app(tmp_path / "risk-config.sqlite")) as client:
         default = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
@@ -1363,18 +1361,26 @@ def test_trailing_profit_buffer_is_pair_scoped_and_persisted(tmp_path, monkeypat
             headers=_auth_headers(client),
             json={"pair": "GBP/USD", "trailingProfitBufferPips": "3"},
         )
+        global_save = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            headers=_auth_headers(client),
+            json={"trailingProfitBufferPips": "4.25"},
+        )
         eur_after_gbp_save = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+        gbp_after_save = client.get("/api/v1/account/risk/config?pair=GBP%2FUSD")
 
     with TestClient(create_app(tmp_path / "risk-config-restarted.sqlite")) as restarted:
         restored_eur = restarted.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
         restored_gbp = restarted.get("/api/v1/account/risk/config?pair=GBP%2FUSD")
 
-    assert default.json()["trailingProfitBufferPips"] == "1"
-    assert eur.json()["trailingProfitBufferPips"] == "2.5"
+    assert default.json()["trailingProfitBufferPips"] == "3"
+    assert eur.json()["trailingProfitBufferPips"] == "3"
     assert gbp.json()["trailingProfitBufferPips"] == "3"
-    assert eur_after_gbp_save.json()["trailingProfitBufferPips"] == "2.5"
-    assert restored_eur.json()["trailingProfitBufferPips"] == "2.5"
-    assert restored_gbp.json()["trailingProfitBufferPips"] == "3"
+    assert global_save.json()["trailingProfitBufferPips"] == "4.25"
+    assert eur_after_gbp_save.json()["trailingProfitBufferPips"] == "4.25"
+    assert gbp_after_save.json()["trailingProfitBufferPips"] == "4.25"
+    assert restored_eur.json()["trailingProfitBufferPips"] == "4.25"
+    assert restored_gbp.json()["trailingProfitBufferPips"] == "4.25"
 
 
 def test_risk_default_side_allows_entries_and_preserves_operator_pause(tmp_path, monkeypatch):

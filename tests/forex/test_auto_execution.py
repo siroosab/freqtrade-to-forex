@@ -101,20 +101,27 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         assert initial.status_code == 200
         assert initial.json()["entryPriceSource"] == "order_book"
         assert initial.json()["orderBookLevel"] == 1
+        assert initial.json()["trailingProfitBufferPips"] == "3"
 
         headers = _auth_headers(client)
         saved = client.post(
             "/api/v1/account/risk/portfolio/config",
-            json={"entryPriceSource": "order_book_level", "orderBookLevel": 3},
+            json={
+                "entryPriceSource": "order_book_level",
+                "orderBookLevel": 3,
+                "trailingProfitBufferPips": "2.5",
+            },
             headers=headers,
         )
         assert saved.status_code == 200, saved.text
         assert saved.json()["entryPriceSource"] == "order_book_level"
         assert saved.json()["orderBookLevel"] == 3
+        assert saved.json()["trailingProfitBufferPips"] == "2.5"
 
         reloaded = client.get("/api/v1/account/risk/portfolio/config")
         assert reloaded.json()["entryPriceSource"] == "order_book_level"
         assert reloaded.json()["orderBookLevel"] == 3
+        assert reloaded.json()["trailingProfitBufferPips"] == "2.5"
 
         invalid_source = client.post(
             "/api/v1/account/risk/portfolio/config",
@@ -126,14 +133,21 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
             json={"orderBookLevel": 11},
             headers=headers,
         )
+        invalid_buffer = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            json={"trailingProfitBufferPips": "0"},
+            headers=headers,
+        )
 
     with TestClient(create_app(tmp_path / "api.sqlite")) as restarted_client:
         after_restart = restarted_client.get("/api/v1/account/risk/portfolio/config")
 
     assert invalid_source.status_code == 400
     assert invalid_level.status_code == 400
+    assert invalid_buffer.status_code == 400
     assert after_restart.json()["entryPriceSource"] == "order_book_level"
     assert after_restart.json()["orderBookLevel"] == 3
+    assert after_restart.json()["trailingProfitBufferPips"] == "2.5"
 
 
 def test_average_order_cleanup_guides_when_oanda_is_not_configured(
@@ -2106,11 +2120,11 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
     assert status.json()["preCloseProtectionEnabled"] is False
     assert default_risk.status_code == 200
     assert default_risk.json()["side"] == "NONE"
-    assert default_risk.json()["trailingProfitBufferPips"] == "1"
+    assert default_risk.json()["trailingProfitBufferPips"] == "3"
     assert "riskBudget" not in default_risk.json()
     assert "riskBudgetMode" not in default_risk.json()
     assert saved_risk.status_code == 200
-    assert saved_risk.json()["trailingProfitBufferPips"] == "2.5"
+    assert saved_risk.json()["trailingProfitBufferPips"] == "3"
     assert "riskBudget" not in saved_risk.json()
     assert "riskBudgetMode" not in saved_risk.json()
     assert "units" not in saved_risk.json()
@@ -2118,12 +2132,13 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
     assert "units" not in saved_other_pair.json()
     assert "units" not in eur_after_gbp_save.json()
     assert eur_after_gbp_save.json()["side"] == "BOTH"
+    assert eur_after_gbp_save.json()["trailingProfitBufferPips"] == "3"
     assert "units" not in gbp_after_save.json()
     assert gbp_after_save.json()["side"] == "SHORT"
     assert gbp_after_save.json()["trailingProfitBufferPips"] == "3"
     assert restored_risk.status_code == 200
     assert restored_risk.json()["side"] == "BOTH"
-    assert restored_risk.json()["trailingProfitBufferPips"] == "2.5"
+    assert restored_risk.json()["trailingProfitBufferPips"] == "3"
     assert "units" not in restored_risk.json()
     assert restored_other_pair.json()["side"] == "SHORT"
     assert restored_other_pair.json()["trailingProfitBufferPips"] == "3"

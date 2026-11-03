@@ -1438,7 +1438,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "side": "BOTH",
             "stopLoss": None,
             "stopLossMode": "price",
-            "trailingProfitBufferPips": "1",
+            "trailingProfitBufferPips": "3",
             "takeProfit": None,
             "takeProfitMode": "price",
             "averageEntry": None,
@@ -1461,6 +1461,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
     def effective_risk_config_for_pair(pair: str) -> dict[str, object]:
         risk = dict(risk_config_for_pair(pair))
+        risk["trailingProfitBufferPips"] = load_portfolio_risk_state()[
+            "trailingProfitBufferPips"
+        ]
         stop_loss_override = risk.get("stopLossOverride")
         if not isinstance(stop_loss_override, bool):
             stop_loss_override = (
@@ -3105,6 +3108,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "stopped": False,
             "stopReason": None,
             "emailSummaryEnabled": True,
+            "trailingProfitBufferPips": "3",
         }
 
     def load_portfolio_risk_state() -> dict[str, object]:
@@ -3147,6 +3151,19 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 detail="Saved account-wide order-book row must be between 1 and 10",
             )
         merged["orderBookLevel"] = int(order_book_level)
+        try:
+            trailing_profit_buffer = Decimal(str(merged["trailingProfitBufferPips"]))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide trailing profit buffer is invalid",
+            ) from exc
+        if not trailing_profit_buffer.is_finite() or trailing_profit_buffer <= 0:
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide trailing profit buffer must be positive",
+            )
+        merged["trailingProfitBufferPips"] = format(trailing_profit_buffer, "f")
         return merged
 
     def save_portfolio_risk_state(state: dict[str, object]) -> None:
@@ -3315,6 +3332,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     detail="orderBookLevel must be an integer from 1 to 10",
                 )
             candidate["orderBookLevel"] = int(level)
+        if "trailingProfitBufferPips" in payload:
+            candidate["trailingProfitBufferPips"] = str(
+                positive_risk_config_value(
+                    payload["trailingProfitBufferPips"],
+                    "trailingProfitBufferPips",
+                )
+            )
         candidate["stopped"] = bool(payload.get("stopped", current.get("stopped", False)))
         if candidate["stopped"]:
             candidate["stopReason"] = str(payload.get("stopReason") or "Manually stopped from the risk control panel")
@@ -3385,7 +3409,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "side",
             "stopLoss",
             "stopLossMode",
-            "trailingProfitBufferPips",
             "takeProfit",
             "takeProfitMode",
             "averageEntry",

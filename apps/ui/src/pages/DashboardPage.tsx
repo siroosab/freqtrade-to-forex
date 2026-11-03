@@ -1212,6 +1212,11 @@ export function DashboardPage() {
                             <span className="fast-trade-blink" aria-hidden="true">⚡</span>Fast Trade
                           </span>
                         )}
+                        {positionView === 'open' && position.stopLossType === 'trailing' && (
+                          <span className="fast-trade-badge trailing-profit-badge" title="OANDA reports an active trailing stop for this trade">
+                            <span className="fast-trade-blink" aria-hidden="true">⚡</span>Trailing Active
+                          </span>
+                        )}
                         {positionView === 'open' && fastTradeEnabled && !position.fastTradeActive && position.fastTradeDueAt && (
                           <span className="fast-trade-badge is-waiting">
                             ⚡ in {formatFastTradeCountdown(Date.parse(position.fastTradeDueAt) - clockNow)}
