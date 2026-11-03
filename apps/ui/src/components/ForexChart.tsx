@@ -10,6 +10,7 @@ type ChartSignal = {
   price: number
   sourceTimeframe: string
   signalType: ChartSignalType
+  repeat?: boolean
 }
 type ChartTrade = { time?: string; createdAt?: string; side: 'BUY' | 'SELL'; price?: number; pnl?: string; source?: string; markerType: 'entry' | 'exit' }
 export type StrategyChartIndicator = { panel: 'overlay' | 'lower'; values: Array<number | null> }
@@ -359,7 +360,7 @@ export function ForexChart({
               ? signal.x - labelWidth - 11
               : signal.x + 11
             return (
-              <g key={`${signal.time}-${signalType}-${index}`} className={`chart-signal-marker ${isExit ? 'is-exit' : 'is-entry'} ${isLong ? 'is-long' : 'is-short'}`}>
+              <g key={`${signal.time}-${signalType}-${index}`} className={`chart-signal-marker ${isExit ? 'is-exit' : 'is-entry'}               ${isLong ? 'is-long' : 'is-short'}${signal.repeat ? ' is-repeat' : ''}`}>
                 {isExit ? (
                   <polygon points={isLong
                     ? `${signal.x - 8},${signal.y - 7} ${signal.x + 8},${signal.y - 7} ${signal.x},${signal.y + 8}`
@@ -370,7 +371,7 @@ export function ForexChart({
                 )}
                 <rect x={labelX} y={signal.y - 10} width={labelWidth} height="18" rx="5" />
                 <text x={labelX + 5} y={signal.y + 3}>{label}</text>
-                <title>{label} · approved strategy {signal.sourceTimeframe}</title>
+                <title>{label}{signal.repeat ? ' (repeat: a position in this direction is already open, so no new trade)' : ''} · approved strategy {signal.sourceTimeframe}</title>
               </g>
             )
           })}

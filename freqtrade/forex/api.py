@@ -3981,6 +3981,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 "signalType": f"exit_{direction}",
                             }
                         )
+                # Backtests hold one position per pair, so an entry signal repeated
+                # while the same direction is still open does not become a new trade.
+                open_direction: str | None = None
+                for chart_signal in signals:
+                    signal_type = chart_signal["signalType"]
+                    if signal_type.startswith("entry_"):
+                        direction = signal_type.removeprefix("entry_")
+                        chart_signal["repeat"] = open_direction == direction
+                        open_direction = direction
+                    elif signal_type.removeprefix("exit_") == open_direction:
+                        open_direction = None
                 open_trades = await client.get_open_trades()
                 closed_trades = await client.get_closed_trades(count=100)
                 chart_trades: list[dict] = []

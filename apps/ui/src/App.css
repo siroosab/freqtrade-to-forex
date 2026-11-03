@@ -4082,6 +4082,9 @@
 .chart-signal-marker rect { fill: rgba(2, 6, 23, 0.92); stroke: currentColor; stroke-width: 1; }
 .chart-signal-marker text { fill: currentColor; font-size: 9px; font-weight: 700; letter-spacing: 0.25px; }
 .chart-signal-marker { pointer-events: none; }
+.chart-signal-marker.is-repeat { opacity: 0.3; }
+.chart-signal-marker.is-repeat rect,
+.chart-signal-marker.is-repeat text { display: none; }
 .chart-signal-marker.is-entry.is-long { color: #34d399; }
 .chart-signal-marker.is-entry.is-short { color: #f97316; }
 .chart-signal-marker.is-exit.is-long { color: #fb7185; }
