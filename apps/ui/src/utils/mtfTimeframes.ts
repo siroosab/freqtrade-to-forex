@@ -30,5 +30,5 @@ export function sanitizeMtfTimeframes(entry: string, selected: readonly string[]
 
 export function describeMtfFilter(filter: MtfFilterSettings | undefined): string {
   if (!filter?.enabled || !filter.timeframes?.length) return 'Off'
-  return `Close vs ${filter.timeframes.join(' + ')}`
+  return `Close vs high/low ${filter.timeframes.join(' + ')}`
 }

@@ -43,8 +43,8 @@ from freqtrade.forex.strategy_loop import DryRunStrategyLoop, EmaCrossStrategy
 from freqtrade.timeframe import timeframe_to_seconds
 
 _MTF_HELP = (
-    "Comma-separated higher timeframes (M30,H1,H4): long needs close above, short below, the "
-    "last closed close of each"
+    "Comma-separated higher timeframes (M30,H1,H4): long needs close above the high, short "
+    "below the low, of the last closed candle of each"
 )
 
 

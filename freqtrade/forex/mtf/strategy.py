@@ -1,8 +1,8 @@
-"""Higher-timeframe close filter applied to strategy entries without lookahead.
+"""Higher-timeframe breakout filter applied to strategy entries without lookahead.
 
-The entry-timeframe close is compared with the close of the last CLOSED candle of every
-selected higher timeframe. Longs need ``close > close_htf`` and shorts need
-``close < close_htf`` for all selected timeframes.
+The entry-timeframe close is compared with the high/low of the last CLOSED candle of every
+selected higher timeframe. Longs need ``close > high_htf`` and shorts need
+``close < low_htf`` for all selected timeframes.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import pandas as pd
 from freqtrade.forex.mtf.timeframes import FILTER_MINUTES, FILTER_TIMEFRAMES, timeframe_minutes
 
 
-REQUIRED_COLUMNS = ("date", "close")
+REQUIRED_COLUMNS = ("date", "high", "low", "close")
 MTF_COLUMNS = ("mtf_allow_long", "mtf_allow_short")
 
 
@@ -94,19 +94,23 @@ def compute_mtf_frame(
     if missing:
         raise ValueError(f"MTF candles missing columns: {', '.join(missing)}")
     index = pd.DatetimeIndex(pd.to_datetime(candles["date"], utc=True)).as_unit("ns")
-    close = pd.Series(candles["close"].to_numpy(dtype=float), index=index)
+    frame = pd.DataFrame(
+        {column: candles[column].to_numpy(dtype=float) for column in ("high", "low", "close")},
+        index=index,
+    )
+    close = frame["close"]
     allow_long = pd.Series(True, index=index)
     allow_short = pd.Series(True, index=index)
     for name in config.active:
         higher = (
-            close.resample(f"{FILTER_MINUTES[name]}min", label="left", closed="left")
-            .last()
-            .dropna()
+            frame.resample(f"{FILTER_MINUTES[name]}min", label="left", closed="left")
+            .agg({"high": "max", "low": "min", "close": "last"})
+            .dropna(subset=["close"])
             .shift(1)
         )
         reference = higher.reindex(index, method="ffill")
-        allow_long &= (close > reference).fillna(False)
-        allow_short &= (close < reference).fillna(False)
+        allow_long &= (close > reference["high"]).fillna(False)
+        allow_short &= (close < reference["low"]).fillna(False)
     return pd.DataFrame(
         {"mtf_allow_long": allow_long.astype(bool), "mtf_allow_short": allow_short.astype(bool)},
         index=index,

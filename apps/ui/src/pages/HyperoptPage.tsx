@@ -1133,8 +1133,8 @@ export function HyperoptPage() {
             <section className="hyperopt-mtf-group" aria-labelledby="hyperopt-mtf-title">
               <div className="hyperopt-mtf-heading">
                 <div>
-                  <h4 id="hyperopt-mtf-title">🧭 Higher-timeframe close filter</h4>
-                  <p>Compares the entry close with the last closed close of each selected higher timeframe. Long needs close above all selected, short needs close below all selected. Only timeframes larger than {timeframe.toUpperCase()} can be used.</p>
+                  <h4 id="hyperopt-mtf-title">🧭 Higher-timeframe breakout filter</h4>
+                  <p>Compares the entry close with the high/low of the last closed candle of each selected higher timeframe. Long needs close above the high of all selected, short needs close below the low of all selected. Only timeframes larger than {timeframe.toUpperCase()} can be used.</p>
                 </div>
                 <span className="hyperopt-step-badge step-5" aria-label="Step 5">5️⃣ <strong>Step 5</strong></span>
                 <label className="hyperopt-mtf-toggle">
@@ -1164,8 +1164,8 @@ export function HyperoptPage() {
                           />
                           <strong>{value}</strong>
                           <span className="mtf-matrix-cell">
-                            <span><b>Long</b> close &gt; close_{value}</span>
-                            <span><b>Short</b> close &lt; close_{value}</span>
+                            <span><b>Long</b> close &gt; high_{value}</span>
+                            <span><b>Short</b> close &lt; low_{value}</span>
                           </span>
                           {!allowed && <small className="mtf-matrix-note">Must be larger than {timeframe.toUpperCase()}</small>}
                         </label>
