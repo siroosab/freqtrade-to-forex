@@ -96,8 +96,14 @@ def test_average_order_cleanup_guides_when_oanda_is_not_configured(
 
 
 class FakeOandaClient:
-    def __init__(self, candles: list[OandaCandle]) -> None:
+    def __init__(
+        self,
+        candles: list[OandaCandle],
+        *,
+        minimum_trailing_stop_distance: Decimal | None = None,
+    ) -> None:
         self.candles = candles
+        self.minimum_trailing_stop_distance = minimum_trailing_stop_distance
         self.orders: list[tuple[tuple, dict]] = []
         self.open_trades: list[dict] = []
         self.open_positions: list[OandaPosition] = []
@@ -175,6 +181,7 @@ class FakeOandaClient:
                 trade_units_precision=0,
                 minimum_trade_size=Decimal(1),
                 margin_rate=Decimal("0.02"),
+                minimum_trailing_stop_distance=self.minimum_trailing_stop_distance,
             )
         ]
 
@@ -1198,7 +1205,7 @@ async def test_approved_optimized_stop_distance_overrides_risk_config(
 
 
 @pytest.mark.asyncio
-async def test_trailing_stop_stays_unmodified_until_profit_covers_distance_and_buffer(
+async def test_trailing_stop_stays_unmodified_until_profit_covers_minimum_distance_and_buffer(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1228,20 +1235,26 @@ async def test_trailing_stop_stays_unmodified_until_profit_covers_distance_and_b
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("entry_price", "expected_status"),
+    ("profit_buffer_pips", "entry_price", "expected_status"),
     [
-        ("1.09901", "not_activated"),
-        ("1.0990", "trailing_activated"),
+        ("1", "1.09971", "not_activated"),
+        ("1", "1.09970", "trailing_activated"),
+        ("4", "1.09941", "not_activated"),
+        ("4", "1.09940", "trailing_activated"),
     ],
 )
-async def test_trailing_stop_starts_at_about_ten_pips_profit(
+async def test_trailing_stop_activates_at_broker_minimum_plus_configured_profit_buffer(
     tmp_path,
     monkeypatch,
+    profit_buffer_pips,
     entry_price,
     expected_status,
 ) -> None:
     _strategy_directory(tmp_path, monkeypatch)
-    client = FakeOandaClient(_candles("long"))
+    client = FakeOandaClient(
+        _candles("long"),
+        minimum_trailing_stop_distance=Decimal("0.0002"),
+    )
     client.open_trades = [
         {
             "id": "auto-early-trailing",
@@ -1256,6 +1269,7 @@ async def test_trailing_stop_starts_at_about_ten_pips_profit(
         "stopLoss": {"mode": "pips", "value": "40"},
         "trailingStopLoss": True,
     }
+    executor.risk_configs["EUR/USD"]["trailingProfitBufferPips"] = profit_buffer_pips
 
     results = await executor.run_cycle()
 
@@ -1266,7 +1280,7 @@ async def test_trailing_stop_starts_at_about_ten_pips_profit(
         assert client.order_modifications == [
             (
                 "auto-early-trailing",
-                {"trailing_stop_loss_distance": "0.0009", "instrument": "EUR_USD"},
+                {"trailing_stop_loss_distance": "0.0002", "instrument": "EUR_USD"},
             )
         ]
 
@@ -1319,8 +1333,8 @@ async def test_existing_trailing_stop_tightens_after_early_activation(
             "price": "1.0989",
             "trailingStopLossOrder": {
                 "id": "existing-trailing",
-                "distance": "0.0009",
-                "trailingStopValue": "1.0991",
+                "distance": "0.002",
+                "trailingStopValue": "1.0980",
             },
             "tradeClientExtensions": {"tag": "auto"},
         }
@@ -1333,11 +1347,14 @@ async def test_existing_trailing_stop_tightens_after_early_activation(
 
     results = await executor.run_cycle()
 
-    assert results[0]["status"] == "trailing_updated"
+    assert results[0]["status"] == "trailing_updated", (
+        results[0].get("reason"),
+        client.order_modifications,
+    )
     assert client.order_modifications == [
         (
             "auto-trailing",
-            {"trailing_stop_loss_distance": "0.00082", "instrument": "EUR_USD"},
+            {"trailing_stop_loss_distance": "0.001", "instrument": "EUR_USD"},
         )
     ]
 
@@ -1883,6 +1900,7 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
                 "maxExposureMode": "absolute",
                 "stopLoss": "10",
                 "stopLossMode": "pips",
+                "trailingProfitBufferPips": "2.5",
             },
             headers=_auth_headers(client),
         )
@@ -1896,6 +1914,7 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
                 "maxExposureMode": "absolute",
                 "stopLoss": "12",
                 "stopLossMode": "pips",
+                "trailingProfitBufferPips": "3",
             },
             headers=_auth_headers(client),
         )
@@ -1979,9 +1998,11 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
     assert status.json()["preCloseProtectionEnabled"] is False
     assert default_risk.status_code == 200
     assert default_risk.json()["side"] == "NONE"
+    assert default_risk.json()["trailingProfitBufferPips"] == "1"
     assert "riskBudget" not in default_risk.json()
     assert "riskBudgetMode" not in default_risk.json()
     assert saved_risk.status_code == 200
+    assert saved_risk.json()["trailingProfitBufferPips"] == "2.5"
     assert "riskBudget" not in saved_risk.json()
     assert "riskBudgetMode" not in saved_risk.json()
     assert "units" not in saved_risk.json()
@@ -1991,10 +2012,13 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
     assert eur_after_gbp_save.json()["side"] == "BOTH"
     assert "units" not in gbp_after_save.json()
     assert gbp_after_save.json()["side"] == "SHORT"
+    assert gbp_after_save.json()["trailingProfitBufferPips"] == "3"
     assert restored_risk.status_code == 200
     assert restored_risk.json()["side"] == "BOTH"
+    assert restored_risk.json()["trailingProfitBufferPips"] == "2.5"
     assert "units" not in restored_risk.json()
     assert restored_other_pair.json()["side"] == "SHORT"
+    assert restored_other_pair.json()["trailingProfitBufferPips"] == "3"
     assert "units" not in restored_other_pair.json()
     assert enable.status_code == 409
     assert "approved strategy revision" in enable.json()["detail"]

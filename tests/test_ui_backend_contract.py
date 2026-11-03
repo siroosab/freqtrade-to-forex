@@ -1311,6 +1311,7 @@ def test_risk_config_accepts_pips_for_post_trade_controls(tmp_path):
                 "takeProfitMode": "pips",
                 "averageEntry": "20",
                 "averageEntryMode": "pips",
+                "trailingProfitBufferPips": "2.5",
             },
         )
 
@@ -1318,6 +1319,62 @@ def test_risk_config_accepts_pips_for_post_trade_controls(tmp_path):
     assert response.json()["stopLossMode"] == "pips"
     assert response.json()["takeProfitMode"] == "pips"
     assert response.json()["averageEntryMode"] == "pips"
+    assert response.json()["trailingProfitBufferPips"] == "2.5"
+
+
+@pytest.mark.parametrize("buffer", ["0", "-1", "NaN"])
+def test_risk_config_rejects_non_positive_trailing_profit_buffer(tmp_path, buffer):
+    with TestClient(create_app(tmp_path / "risk-trailing-buffer.sqlite")) as scoped_client:
+        response = scoped_client.post(
+            "/api/v1/account/risk/config",
+            headers=_auth_headers(scoped_client),
+            json={
+                "pair": "EUR/USD",
+                "trailingProfitBufferPips": buffer,
+            },
+        )
+
+    assert response.status_code == 400
+
+
+def test_trailing_profit_buffer_is_pair_scoped_and_persisted(tmp_path, monkeypatch):
+    risk_path = tmp_path / "risk-config.json"
+    risk_path.write_text(
+        json.dumps({
+            "EUR/USD": {
+                "pair": "EUR/USD",
+                "side": "BOTH",
+                "source": "operator-config",
+            }
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
+
+    with TestClient(create_app(tmp_path / "risk-config.sqlite")) as client:
+        default = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+        eur = client.post(
+            "/api/v1/account/risk/config",
+            headers=_auth_headers(client),
+            json={"pair": "EUR/USD", "trailingProfitBufferPips": "2.5"},
+        )
+        gbp = client.post(
+            "/api/v1/account/risk/config",
+            headers=_auth_headers(client),
+            json={"pair": "GBP/USD", "trailingProfitBufferPips": "3"},
+        )
+        eur_after_gbp_save = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+
+    with TestClient(create_app(tmp_path / "risk-config-restarted.sqlite")) as restarted:
+        restored_eur = restarted.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+        restored_gbp = restarted.get("/api/v1/account/risk/config?pair=GBP%2FUSD")
+
+    assert default.json()["trailingProfitBufferPips"] == "1"
+    assert eur.json()["trailingProfitBufferPips"] == "2.5"
+    assert gbp.json()["trailingProfitBufferPips"] == "3"
+    assert eur_after_gbp_save.json()["trailingProfitBufferPips"] == "2.5"
+    assert restored_eur.json()["trailingProfitBufferPips"] == "2.5"
+    assert restored_gbp.json()["trailingProfitBufferPips"] == "3"
 
 
 def test_risk_default_side_allows_entries_and_preserves_operator_pause(tmp_path, monkeypatch):

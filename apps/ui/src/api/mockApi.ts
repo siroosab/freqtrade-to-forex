@@ -12,7 +12,7 @@ import type {
 } from '../types'
 import type { ForexChartData } from '../components/ForexChart'
 
-export type RiskConfig = { pair: string; leverage: string; maxExposure: string; maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'; side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE'; stopLoss: string | null; stopLossMode: 'percent' | 'price' | 'pips'; stopLossOverride?: boolean; stopLossSource?: string; stopLossIssue?: string; takeProfit: string | null; takeProfitMode: 'percent' | 'price' | 'pips'; averageEntry: string | null; averageEntryMode: 'percent' | 'price' | 'pips'; maxAdds: string; source: string }
+export type RiskConfig = { pair: string; leverage: string; maxExposure: string; maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'; side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE'; stopLoss: string | null; stopLossMode: 'percent' | 'price' | 'pips'; trailingProfitBufferPips: string; stopLossOverride?: boolean; stopLossSource?: string; stopLossIssue?: string; takeProfit: string | null; takeProfitMode: 'percent' | 'price' | 'pips'; averageEntry: string | null; averageEntryMode: 'percent' | 'price' | 'pips'; maxAdds: string; source: string }
 export type PortfolioRiskConfig = { maxOpenTrades: number; maxDrawdownPercent: number; dailyLossLimitPercent: number; maxMarginUsagePercent: number; maxAccountExposurePercent: number; stopped: boolean; stopReason: string | null; emailSummaryEnabled: boolean }
 export type PortfolioRiskSummary = RiskSummary & { config: PortfolioRiskConfig }
 export type LiquidityLevel = { price: string; units: string }

@@ -1438,6 +1438,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "side": "BOTH",
             "stopLoss": None,
             "stopLossMode": "price",
+            "trailingProfitBufferPips": "1",
             "takeProfit": None,
             "takeProfitMode": "price",
             "averageEntry": None,
@@ -3323,6 +3324,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "side",
             "stopLoss",
             "stopLossMode",
+            "trailingProfitBufferPips",
             "takeProfit",
             "takeProfitMode",
             "averageEntry",
@@ -3375,6 +3377,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 detail="maxExposure must be positive; margin_percent cannot exceed 100",
             )
         candidate["maxExposure"] = str(max_exposure)
+        candidate["trailingProfitBufferPips"] = str(
+            positive_risk_config_value(
+                candidate["trailingProfitBufferPips"],
+                "trailingProfitBufferPips",
+            )
+        )
         persisted_configs = {
             **RISK_CONFIG_BY_PAIR,
             candidate["pair"]: candidate,

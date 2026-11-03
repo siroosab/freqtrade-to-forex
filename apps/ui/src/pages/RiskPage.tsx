@@ -600,7 +600,7 @@ export function RiskPage() {
 
             <div className="panel risk-controls-panel risk-child-panel risk-child-panel--policy">
           <div className="panel-header compact">
-            <div><p className="eyebrow">🛡️ PRE-TRADE · PRIORITY POLICY</p><h3>Before order controls</h3><p className="risk-panel-intro">Saved here, these controls take priority over strategy risk settings on every automatic order sent to OANDA.</p></div>
+            <div><p className="eyebrow">🛡️ TRADE WORKFLOW · PER-PAIR POLICY</p><h3>Automatic trade controls</h3><p className="risk-panel-intro">Saved here, these settings apply to automatic entries and open-trade trailing for this pair.</p></div>
             <div className="risk-policy-header-actions">
               <label className="risk-policy-pair">
                 <span>Pair</span>
@@ -664,8 +664,22 @@ export function RiskPage() {
                   ))}
                 </div>
               </fieldset>
+              <label className="field-block">
+                <span>Open-trade trailing profit buffer (pips)</span>
+                <input
+                  type="number"
+                  min="0.1"
+                  step="0.1"
+                  inputMode="decimal"
+                  value={form.trailingProfitBufferPips}
+                  onChange={(event) => update('trailingProfitBufferPips', event.target.value)}
+                />
+                <small className="risk-field-help">
+                  The auto-trader activates trailing at the broker's minimum allowed distance plus this buffer (default 1 pip). The nominal stop is kept at least this far into profit. Applies only when trailing is enabled in the approved Hyperopt settings; it does not enable trailing.
+                </small>
+              </label>
             </div>
-            <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. These controls independently enforce the exposure, direction, and protection limits before an automatic order reaches OANDA.</p>
+            <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. Exposure and direction limits apply before an automatic order; the trailing buffer applies only to open automated trades when approved Hyperopt has trailing enabled.</p>
             <section className="risk-margin-panel" aria-label="OANDA margin usage">
               <div className="risk-margin-heading">
                 <div><span>Account margin</span><small>Live OANDA account · {quote?.accountCurrency ?? '—'}</small></div>

@@ -596,6 +596,7 @@ class OandaAutoStrategyExecutor:
             [trade for trade in automated_trades if trade in open_trades],
             price,
             parameters,
+            risk.get("trailingProfitBufferPips", "1"),
             candles,
         )
         if trailing_result is not None:
@@ -772,6 +773,7 @@ class OandaAutoStrategyExecutor:
         automated_trades: list[dict[str, Any]],
         price: OandaPrice,
         parameters: dict[str, Any],
+        profit_buffer_pips: object,
         candles: pd.DataFrame,
     ) -> dict[str, object] | None:
         if not automated_trades or parameters.get("trailingStopLoss") is not True:
@@ -789,6 +791,10 @@ class OandaAutoStrategyExecutor:
             ) from exc
         if not trailing_pips.is_finite() or trailing_pips <= 0:
             raise AutoExecutionError(f"Approved trailing-stop distance for {pair} must be positive")
+        profit_buffer = _positive_decimal(
+            profit_buffer_pips,
+            f"Trailing profit buffer for {pair}",
+        )
 
         metadata_values = await self.client.get_instruments((instrument,))
         if not metadata_values:
@@ -802,6 +808,7 @@ class OandaAutoStrategyExecutor:
                 metadata,
                 distance,
                 candles,
+                profit_buffer,
             )
             if update is None:
                 continue
@@ -1389,6 +1396,7 @@ def _adaptive_trailing_stop_update(
     instrument: OandaInstrument,
     base_distance: Decimal,
     candles: pd.DataFrame,
+    profit_buffer_pips: Decimal,
 ) -> tuple[Decimal | None, str] | None:
     try:
         entry = Decimal(str(trade.get("price", "")))
@@ -1406,15 +1414,14 @@ def _adaptive_trailing_stop_update(
     )
     existing_trailing = trade.get("trailingStopLossOrder")
     previous_stop_price: Decimal | None = None
-    minimum_distance = (
-        instrument.round_trailing_stop_distance(instrument.minimum_trailing_stop_distance)
-        if instrument.minimum_trailing_stop_distance is not None
-        else Decimal(0)
+    precision_step = Decimal(1).scaleb(-instrument.display_precision)
+    minimum_distance = instrument.round_trailing_stop_distance(
+        max(
+            precision_step,
+            instrument.minimum_trailing_stop_distance or Decimal(0),
+        )
     )
-    activation_profit_pips = max(
-        Decimal(10),
-        minimum_distance / instrument.pip_size + Decimal(1),
-    )
+    activation_profit_pips = minimum_distance / instrument.pip_size + profit_buffer_pips
     if existing_trailing is not None:
         if not isinstance(existing_trailing, dict):
             return None
@@ -1445,11 +1452,10 @@ def _adaptive_trailing_stop_update(
         age_hours=_trade_age_hours(trade, price.time),
     )
     profit_tightening_cap = (
-        (activation_profit_pips - Decimal(1))
+        (profit_pips - profit_buffer_pips)
         * instrument.pip_size
-        * activation_profit_pips
-        / max(profit_pips, activation_profit_pips)
-    )
+        / precision_step
+    ).to_integral_value(rounding=ROUND_DOWN) * precision_step
     adaptive_distance = max(
         minimum_distance,
         min(adaptive_distance, profit_tightening_cap),
