@@ -20,23 +20,18 @@ import {
   stopHyperopt,
   stopManualHyperoptWorkflow,
 } from '../api/mockApi'
-import type { MtfFilterSettings, MtfSession } from '../api/mockApi'
+import type { MtfFilterSettings, MtfFilterShift, MtfFilterTimeframe } from '../api/mockApi'
 import { useUiStore } from '../store/useUiStore'
-import { MtfTip } from '../components/MtfTip'
-import { DEFAULT_MTF_FILTER, DEFAULT_MTF_LEVEL, MTF_LEVELS, MTF_SESSIONS, deriveMtfTimeframes, matchMtfLevel, mtfTipId } from '../utils/mtfTimeframes'
+import {
+  DEFAULT_MTF_FILTER,
+  MTF_FILTER_SHIFTS,
+  MTF_FILTER_TIMEFRAMES,
+  describeMtfFilter,
+  isMtfTimeframeAllowed,
+  sanitizeMtfConditions,
+} from '../utils/mtfTimeframes'
 
 const TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H2', 'H4', 'H6', 'H8', 'H12', 'D1', 'W1', 'MN1']
-
-function mtfLabel(filter: MtfFilterSettings): string {
-  if (!filter.enabled) return 'Off'
-  const chain = [filter.entryTimeframe, filter.mesoTimeframe, filter.macroTimeframe]
-    .filter(Boolean)
-    .join(' → ')
-  const off = [filter.useMacro === false ? 'no Macro' : '', filter.useMeso === false ? 'no Meso' : '']
-    .filter(Boolean)
-    .join(', ')
-  return `${chain}${off ? ` (${off})` : ''}`
-}
 
 function describePair(quote: {
   pair: string
@@ -184,16 +179,7 @@ export function HyperoptPage() {
   const [optimizeRoi, setOptimizeRoi] = useState(false)
   const [analyzePerEpoch, setAnalyzePerEpoch] = useState(false)
   const [mtfEnabled, setMtfEnabled] = useState(true)
-  const [mtfUseMacro, setMtfUseMacro] = useState(true)
-  const [mtfUseMeso, setMtfUseMeso] = useState(true)
-  const [mtfZoneAtr, setMtfZoneAtr] = useState(0.5)
-  const [mtfEnter, setMtfEnter] = useState(3)
-  const [mtfExit, setMtfExit] = useState(1)
-  const [mtfCooldown, setMtfCooldown] = useState(3)
-  const [mtfAdxFilter, setMtfAdxFilter] = useState(false)
-  const [mtfAdxThreshold, setMtfAdxThreshold] = useState(20)
-  const [mtfSession, setMtfSession] = useState<MtfSession>('off')
-  const [mtfLevelPick, setMtfLevelPick] = useState(DEFAULT_MTF_LEVEL)
+  const [mtfSelection, setMtfSelection] = useState<MtfFilterSettings['conditions']>(DEFAULT_MTF_FILTER.conditions)
   const [stopLossPips, setStopLossPips] = useState('25')
   const [backtestStopLossPipsOverride, setBacktestStopLossPipsOverride] = useState<{
     scope: string
@@ -317,16 +303,7 @@ export function HyperoptPage() {
     setAnalyzePerEpoch(runSettings?.analyzePerEpoch === true)
     const filter = revision.hyperopt?.mtfFilter ?? runSettings?.mtfFilter
     setMtfEnabled(filter?.enabled === true)
-    if (!filter) return
-    setMtfUseMacro(filter.useMacro !== false)
-    setMtfUseMeso(filter.useMeso !== false)
-    setMtfZoneAtr(filter.zoneAtr ?? DEFAULT_MTF_FILTER.zoneAtr!)
-    setMtfEnter(filter.enterThreshold ?? DEFAULT_MTF_FILTER.enterThreshold!)
-    setMtfExit(filter.exitThreshold ?? DEFAULT_MTF_FILTER.exitThreshold!)
-    setMtfCooldown(filter.cooldownBars ?? DEFAULT_MTF_FILTER.cooldownBars!)
-    setMtfAdxFilter(filter.adxFilter === true)
-    setMtfAdxThreshold(filter.adxThreshold ?? DEFAULT_MTF_FILTER.adxThreshold!)
-    setMtfSession(filter.session ?? 'off')
+    setMtfSelection(filter?.conditions ?? DEFAULT_MTF_FILTER.conditions)
   }, [pair, reviewQuery.data?.approvedRevision, strategyClass, timeframe])
   const backtestQuery = useQuery({
     queryKey: ['backtest-job', backtestJobId],
@@ -473,46 +450,14 @@ export function HyperoptPage() {
   const backtestStopLossValid = Number.isFinite(Number(backtestStopLossValue))
     && Number(backtestStopLossValue) > 0
   const hyperoptStopLossValid = stopDistanceMode === 'automatic' || stopLossValid
-  const mtfDerivation = deriveMtfTimeframes(timeframe)
-  const mtfMatchedLevel = matchMtfLevel({
-    useMacro: mtfUseMacro,
-    useMeso: mtfUseMeso,
-    zoneAtr: mtfZoneAtr,
-    enterThreshold: mtfEnter,
-    exitThreshold: mtfExit,
-    cooldownBars: mtfCooldown,
-    adxFilter: mtfAdxFilter,
-    adxThreshold: mtfAdxThreshold,
-  })
-  const mtfIsCustom = mtfMatchedLevel === null
-  const mtfLevel = mtfMatchedLevel ?? mtfLevelPick
-  const applyMtfLevel = (level: number) => {
-    const preset = MTF_LEVELS[level - 1]
-    if (!preset) return
-    setMtfLevelPick(level)
-    setMtfUseMacro(preset.values.useMacro)
-    setMtfUseMeso(preset.values.useMeso)
-    setMtfZoneAtr(preset.values.zoneAtr)
-    setMtfEnter(preset.values.enterThreshold)
-    setMtfExit(preset.values.exitThreshold)
-    setMtfCooldown(preset.values.cooldownBars)
-    setMtfAdxFilter(preset.values.adxFilter)
-    setMtfAdxThreshold(preset.values.adxThreshold)
+  const mtfConditions = sanitizeMtfConditions(timeframe, mtfSelection)
+  const toggleMtfCondition = (name: MtfFilterTimeframe, shift: MtfFilterShift) => {
+    const current = mtfSelection[name] ?? []
+    const next = current.includes(shift) ? current.filter((item) => item !== shift) : [...current, shift]
+    setMtfSelection({ ...mtfSelection, [name]: next })
   }
-  const mtfFilterValid = !mtfEnabled || (mtfDerivation.ok && mtfExit < mtfEnter
-    && mtfZoneAtr >= 0.1 && mtfZoneAtr <= 3)
-  const mtfFilter: MtfFilterSettings = {
-    enabled: mtfEnabled,
-    useMacro: mtfUseMacro,
-    useMeso: mtfUseMeso,
-    zoneAtr: mtfZoneAtr,
-    enterThreshold: mtfEnter,
-    exitThreshold: mtfExit,
-    cooldownBars: mtfCooldown,
-    adxFilter: mtfAdxFilter,
-    adxThreshold: mtfAdxThreshold,
-    session: mtfSession,
-  }
+  const mtfFilterValid = !mtfEnabled || Object.keys(mtfConditions).length > 0
+  const mtfFilter: MtfFilterSettings = { enabled: mtfEnabled, conditions: mtfConditions }
 
   useEffect(() => {
     if (backtestQuery.data?.status === 'completed') {
@@ -998,7 +943,7 @@ export function HyperoptPage() {
                   <span>Multi-timeframe filter</span>
                   <strong>
                     {backtest.execution.mtfFilter?.enabled
-                      ? `${mtfLabel(backtest.execution.mtfFilter)} · zone ${backtest.execution.mtfFilter.zoneAtr ?? 0.5} ATR`
+                      ? describeMtfFilter(backtest.execution.mtfFilter)
                       : 'Disabled'}
                     {backtest.execution.configSource === 'approved-hyperopt'
                       ? ' · approved Hyperopt'
@@ -1007,27 +952,6 @@ export function HyperoptPage() {
                 </div>
               )}
               {backtest.warning && <div><span>Data note</span><strong>{backtest.warning}</strong></div>}
-            </div>
-          )}
-          {backtest?.macroStateBreakdown && backtest.macroStateBreakdown.length > 0 && (
-            <div className="mtf-breakdown">
-              <h4>Performance by Macro state</h4>
-              <table>
-                <thead>
-                  <tr><th>State</th><th>Trades</th><th>Wins</th><th>Win rate</th><th>Net P/L</th></tr>
-                </thead>
-                <tbody>
-                  {backtest.macroStateBreakdown.map((row) => (
-                    <tr key={row.state}>
-                      <td>{row.state.replace('_', ' ').toLowerCase()}</td>
-                      <td>{row.trades}</td>
-                      <td>{row.wins}</td>
-                      <td>{row.winRate}%</td>
-                      <td>{row.netPl}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
             </div>
           )}
           {backtestQuery.data?.status === 'running' && (
@@ -1212,8 +1136,8 @@ export function HyperoptPage() {
             <section className="hyperopt-mtf-group" aria-labelledby="hyperopt-mtf-title">
               <div className="hyperopt-mtf-heading">
                 <div>
-                  <h4 id="hyperopt-mtf-title">🧭 Multi-timeframe (top-down) filter</h4>
-                  <p>Pick one entry timeframe. The zone (Meso) and trend (Macro) timeframes are derived automatically and use only closed higher-timeframe candles.</p>
+                  <h4 id="hyperopt-mtf-title">🧭 Higher-timeframe EMA9 filter</h4>
+                  <p>Each timeframe compares its own EMA9 with its value 1, 2 and 3 candles earlier, using only closed candles. Longs need EMA9 above, shorts need EMA9 below. Only timeframes larger than {timeframe.toUpperCase()} can be used.</p>
                 </div>
                 <span className="hyperopt-step-badge step-5" aria-label="Step 5">5️⃣ <strong>Step 5</strong></span>
                 <label className="hyperopt-mtf-toggle">
@@ -1228,138 +1152,50 @@ export function HyperoptPage() {
               </div>
               {mtfEnabled && (
                 <>
-                  <ol className="mtf-ladder" aria-label="Derived timeframes">
-                    <li className={`mtf-layer mtf-macro ${mtfUseMacro ? '' : 'mtf-layer-off'}`}>
-                      <span className="mtf-layer-role">Macro · trend state</span>
-                      <strong>{mtfDerivation.ok ? mtfDerivation.macro : '—'}</strong>
-                      <small>{mtfUseMacro ? 'Gates direction and risk' : 'Disabled'}</small>
-                    </li>
-                    <li className={`mtf-layer mtf-meso ${mtfUseMeso ? '' : 'mtf-layer-off'}`}>
-                      <span className="mtf-layer-role">Meso · zone</span>
-                      <strong>{mtfDerivation.ok ? mtfDerivation.meso : '—'}</strong>
-                      <small>{mtfUseMeso ? `Within ${mtfZoneAtr} ATR of a zone` : 'Disabled'}</small>
-                    </li>
-                    <li className="mtf-layer mtf-micro">
-                      <span className="mtf-layer-role">Micro · entry</span>
-                      <strong>{mtfDerivation.ok ? mtfDerivation.entry : timeframe.toUpperCase()}</strong>
-                      <small>Your strategy timeframe</small>
-                    </li>
-                  </ol>
-                  {mtfDerivation.ok && (
-                    <p className="mtf-hint">
-                      Macro needs about {mtfDerivation.warmupCandles.toLocaleString()} {mtfDerivation.entry} candles of history before the first valid signal. Pick a start date accordingly.
-                    </p>
-                  )}
-                  <div className="mtf-level mtf-has-tip">
-                    <div className="mtf-level-head">
-                      <label htmlFor="mtf-level-slider">Entry strictness</label>
-                      <span className={`mtf-level-badge ${mtfIsCustom ? 'mtf-level-custom' : ''}`}>
-                        {mtfIsCustom ? `Custom (closest: ${MTF_LEVELS[mtfLevel - 1].name})` : `Level ${mtfLevel} · ${MTF_LEVELS[mtfLevel - 1].name}`}
-                      </span>
+                  <div className="mtf-matrix" role="group" aria-label="EMA9 conditions per timeframe">
+                    <div className="mtf-matrix-head" aria-hidden="true">
+                      <span>Timeframe</span>
+                      {MTF_FILTER_SHIFTS.map((shift) => (
+                        <span key={shift}>EMA9 vs shift {shift}</span>
+                      ))}
                     </div>
-                    <input
-                      id="mtf-level-slider"
-                      className="mtf-level-slider"
-                      type="range"
-                      min="1"
-                      max="5"
-                      step="1"
-                      value={mtfLevel}
-                      aria-describedby={mtfTipId('level')}
-                      aria-valuetext={`Level ${mtfLevel}, ${MTF_LEVELS[mtfLevel - 1].name}`}
-                      onChange={(event) => applyMtfLevel(Number(event.target.value))}
-                    />
-                    <div className="mtf-level-scale" aria-hidden="true">
-                      <span>Easier · more trades</span>
-                      <span>Stricter · fewer trades</span>
-                    </div>
-                    <small>{MTF_LEVELS[mtfLevel - 1].summary}</small>
-                    <MtfTip tip="level" />
+                    {MTF_FILTER_TIMEFRAMES.map(({ value }) => {
+                      const allowed = isMtfTimeframeAllowed(timeframe, value)
+                      const selected = mtfConditions[value] ?? []
+                      return (
+                        <div key={value} className={`mtf-matrix-row ${allowed ? '' : 'mtf-matrix-row-off'} ${selected.length ? 'mtf-matrix-row-on' : ''}`}>
+                          <strong>{value}</strong>
+                          {MTF_FILTER_SHIFTS.map((shift) => (
+                            <label key={shift} className="mtf-matrix-cell">
+                              <input
+                                className="trailing-stop-checkbox"
+                                type="checkbox"
+                                disabled={!allowed}
+                                checked={allowed && selected.includes(shift)}
+                                onChange={() => toggleMtfCondition(value, shift)}
+                              />
+                              <span>
+                                <b>Long</b> EMA9 &gt; shift{shift}
+                                <b>Short</b> EMA9 &lt; shift{shift}
+                              </span>
+                            </label>
+                          ))}
+                          {!allowed && <small className="mtf-matrix-note">Must be larger than {timeframe.toUpperCase()}</small>}
+                        </div>
+                      )
+                    })}
                   </div>
-                  <div className="hyperopt-mtf-fields">
-                    <label className="mtf-check mtf-has-tip">
-                      <input
-                        className="trailing-stop-checkbox"
-                        type="checkbox"
-                        checked={mtfUseMacro}
-                        aria-describedby={mtfTipId('macro')}
-                        onChange={(event) => setMtfUseMacro(event.target.checked)}
-                      />
-                      <span>Use Macro trend filter<small>Blocks entries in TRANSITION and against the trend.</small></span>
-                      <MtfTip tip="macro" />
-                    </label>
-                    <label className="mtf-check mtf-has-tip">
-                      <input
-                        className="trailing-stop-checkbox"
-                        type="checkbox"
-                        checked={mtfUseMeso}
-                        aria-describedby={mtfTipId('meso')}
-                        onChange={(event) => setMtfUseMeso(event.target.checked)}
-                      />
-                      <span>Use Meso zone filter<small>Requires price near EMA(50), a swing or the previous day/week high/low.</small></span>
-                      <MtfTip tip="meso" />
-                    </label>
-                    <label className="field-block mtf-has-tip">
-                      <span>Zone distance (ATR)</span>
-                      <input
-                        type="number"
-                        min="0.1"
-                        max="3"
-                        step="0.1"
-                        value={mtfZoneAtr}
-                        disabled={!mtfUseMeso}
-                        aria-describedby={mtfTipId('zone')}
-                        onChange={(event) => setMtfZoneAtr(Number(event.target.value))}
-                      />
-                      <small>Allowed 0.1 - 3.</small>
-                      <MtfTip tip="zone" />
-                    </label>
-                    <label className="field-block mtf-has-tip">
-                      <span>Trading session</span>
-                      <select value={mtfSession} aria-describedby={mtfTipId('session')} onChange={(event) => setMtfSession(event.target.value as MtfSession)}>
-                        {MTF_SESSIONS.map((item) => (
-                          <option key={item.value} value={item.value}>{item.label}</option>
-                        ))}
-                      </select>
-                      <MtfTip tip="session" />
-                    </label>
-                  </div>
-                  <details className="mtf-advanced">
-                    <summary>Advanced Macro settings</summary>
-                    <div className="hyperopt-mtf-fields">
-                      <label className="field-block mtf-has-tip">
-                        <span>Enter trend at |score| ≥</span>
-                        <input type="number" min="2" max="4" step="1" value={mtfEnter} aria-describedby={mtfTipId('enter')} onChange={(event) => setMtfEnter(Number(event.target.value))} />
-                        <MtfTip tip="enter" />
-                      </label>
-                      <label className="field-block mtf-has-tip">
-                        <span>Leave trend at |score| ≤</span>
-                        <input type="number" min="1" max="3" step="1" value={mtfExit} aria-describedby={mtfTipId('exit')} onChange={(event) => setMtfExit(Number(event.target.value))} />
-                        <MtfTip tip="exit" />
-                      </label>
-                      <label className="field-block mtf-has-tip">
-                        <span>Cooldown after state change (bars)</span>
-                        <input type="number" min="0" max="20" step="1" value={mtfCooldown} aria-describedby={mtfTipId('cooldown')} onChange={(event) => setMtfCooldown(Number(event.target.value))} />
-                        <MtfTip tip="cooldown" />
-                      </label>
-                      <label className="mtf-check mtf-has-tip">
-                        <input className="trailing-stop-checkbox" type="checkbox" checked={mtfAdxFilter} aria-describedby={mtfTipId('adx')} onChange={(event) => setMtfAdxFilter(event.target.checked)} />
-                        <span>ADX regime filter<small>No trades while Macro ADX(14) is below the threshold.</small></span>
-                        <MtfTip tip="adx" />
-                      </label>
-                      <label className="field-block mtf-has-tip">
-                        <span>ADX threshold</span>
-                        <input type="number" min="5" max="50" step="1" value={mtfAdxThreshold} disabled={!mtfAdxFilter} aria-describedby={mtfTipId('adxThreshold')} onChange={(event) => setMtfAdxThreshold(Number(event.target.value))} />
-                        <MtfTip tip="adxThreshold" />
-                      </label>
-                    </div>
-                  </details>
+                  <p className="mtf-hint">
+                    {describeMtfFilter({ enabled: true, conditions: mtfConditions }) === 'Off'
+                      ? 'Select at least one condition.'
+                      : `Active: ${describeMtfFilter({ enabled: true, conditions: mtfConditions })}. Every selected condition on every selected timeframe must hold.`}
+                  </p>
                 </>
               )}
             </section>
             {!mtfFilterValid && (
               <p className="field-block" role="alert">
-                {mtfDerivation.ok ? 'Exit threshold must be lower than the enter threshold.' : mtfDerivation.error}
+                Select at least one EMA9 condition on a timeframe larger than {timeframe.toUpperCase()}, or disable the filter.
               </p>
             )}
           {quoteQuery.error && <p role="alert">Could not load the default broker spread: {quoteQuery.error.message}</p>}

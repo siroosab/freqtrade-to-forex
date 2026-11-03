@@ -15,7 +15,7 @@ from typing import Any
 import pandas as pd
 
 from freqtrade.enums import CandleType, RunMode
-from freqtrade.forex.mtf.config import config_from_settings
+from freqtrade.forex.mtf.strategy import config_from_settings
 from freqtrade.forex.mtf.strategy import (
     apply_mtf_filter,
     compute_mtf_frame,
@@ -244,8 +244,8 @@ class FreqtradeStrategyAdapter:
 
     @property
     def mtf_warmup_base_candles(self) -> int:
-        """Entry candles the MTF filter needs before its MACRO layer becomes valid."""
-        if not self._mtf_config.enabled:
+        """Entry candles the MTF filter needs before its slowest EMA9 is stable."""
+        if not self._mtf_config.active:
             return 0
         return mtf_warmup_candles(self.strategy.timeframe, self._mtf_config)
 
@@ -258,7 +258,7 @@ class FreqtradeStrategyAdapter:
         # The MTF filter is causal, so one pass over the full window equals per-prefix runs.
         self._mtf_frame = (
             compute_mtf_frame(candles, self._mtf_config, self.strategy.timeframe)
-            if self._mtf_config.enabled and not candles.empty
+            if self._mtf_config.active and not candles.empty
             else None
         )
 
@@ -339,7 +339,7 @@ class FreqtradeStrategyAdapter:
         exits = self.strategy.populate_exit_trend(entries, metadata)
         if exits is None:
             raise ValueError("populate_exit_trend must return a dataframe")
-        if self._mtf_config.enabled:
+        if self._mtf_config.active:
             exits = apply_mtf_filter(
                 exits,
                 self._mtf_config,

@@ -1,21 +1,20 @@
-"""Multi-timeframe (top-down) entry filter: MACRO bias, MESO zone, MICRO trigger."""
+"""Higher-timeframe EMA9 entry filter (M30 / H1 / H4)."""
 
-from freqtrade.forex.mtf.config import MacroState, MtfConfig
 from freqtrade.forex.mtf.strategy import (
+    MtfConfig,
     apply_mtf_filter,
     compute_mtf_frame,
+    config_from_settings,
     mtf_warmup_candles,
     normalize_mtf_filter,
 )
-from freqtrade.forex.mtf.timeframes import get_timeframes
 
 
 __all__ = [
-    "MacroState",
     "MtfConfig",
     "apply_mtf_filter",
     "compute_mtf_frame",
-    "get_timeframes",
+    "config_from_settings",
     "mtf_warmup_candles",
     "normalize_mtf_filter",
 ]

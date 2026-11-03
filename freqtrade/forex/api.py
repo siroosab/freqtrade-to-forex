@@ -42,7 +42,6 @@ from freqtrade.forex.auto_execution import (
     prepare_for_market_close,
 )
 from freqtrade.forex.backtest import ForexBacktester
-from freqtrade.forex.mtf.backtest import macro_state_breakdown
 from freqtrade.forex.mtf.strategy import normalize_mtf_filter
 from freqtrade.forex.config import (
     VALID_EXECUTION_MODES,
@@ -9928,11 +9927,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     "dataRevision": data_revision,
                     "summary": backtest_metrics,
                     "strategyParameters": strategy_parameters,
-                    "macroStateBreakdown": (
-                        macro_state_breakdown(result.trades, strategy.mtf_frame)
-                        if strategy.mtf_frame is not None
-                        else []
-                    ),
                     "minimalRoi": dict(getattr(strategy_instance, "minimal_roi", {})),
                     "execution": {
                         "timeframe": timeframe,

@@ -42,16 +42,17 @@ from freqtrade.forex.strategy_hyperopt import (
 from freqtrade.forex.strategy_loop import DryRunStrategyLoop, EmaCrossStrategy
 from freqtrade.timeframe import timeframe_to_seconds
 
-_MTF_HELP = "Enable the multi-timeframe filter (MESO/MACRO timeframes derive from --timeframe)"
+_MTF_HELP = (
+    "Comma-separated higher timeframes (M30,H1,H4) whose EMA9 must rise (long) or fall "
+    "(short) versus shift 1, 2 and 3"
+)
 
 
 def _mtf_filter_from_args(args: argparse.Namespace) -> dict[str, object]:
+    names = [item.strip().upper() for item in (getattr(args, "mtf_filter", "") or "").split(",")]
+    names = [item for item in names if item]
     return normalize_mtf_filter(
-        {
-            "enabled": bool(getattr(args, "mtf_filter", False)),
-            "useMacro": not getattr(args, "mtf_disable_macro", False),
-            "useMeso": not getattr(args, "mtf_disable_meso", False),
-        },
+        {"enabled": bool(names), "conditions": {name: [1, 2, 3] for name in names}},
         freqtrade_timeframe(args.timeframe),
     )
 
@@ -158,9 +159,7 @@ def build_parser() -> argparse.ArgumentParser:
     backtest.add_argument("--stop-pips", type=Decimal, default=Decimal("10"))
     backtest.add_argument("--slippage", type=Decimal, default=Decimal("0"))
     backtest.add_argument("--financing-rate-per-day", type=Decimal, default=Decimal("0"))
-    backtest.add_argument("--mtf-filter", action="store_true", help=_MTF_HELP)
-    backtest.add_argument("--mtf-disable-macro", action="store_true")
-    backtest.add_argument("--mtf-disable-meso", action="store_true")
+    backtest.add_argument("--mtf-filter", default="", metavar="TIMEFRAMES", help=_MTF_HELP)
     hyperopt = subparsers.add_parser(
         "hyperopt", help="Optimize a Freqtrade strategy's declared parameters"
     )
@@ -186,9 +185,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="ForexEmaStrategy",
         help="Freqtrade strategy class whose declared parameters should be optimized",
     )
-    hyperopt.add_argument("--mtf-filter", action="store_true", help=_MTF_HELP)
-    hyperopt.add_argument("--mtf-disable-macro", action="store_true")
-    hyperopt.add_argument("--mtf-disable-meso", action="store_true")
+    hyperopt.add_argument("--mtf-filter", default="", metavar="TIMEFRAMES", help=_MTF_HELP)
     hyperopt.add_argument(
         "--hyperopt-loss", choices=HYPEROPT_LOSS_FUNCTIONS, default=DEFAULT_HYPEROPT_LOSS
     )

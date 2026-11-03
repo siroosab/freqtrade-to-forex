@@ -11,6 +11,7 @@ import {
   saveStrategyReview,
   type HyperoptReport,
 } from '../api/mockApi'
+import { describeMtfFilter } from '../utils/mtfTimeframes'
 
 const TIMEFRAMES = ['M15', 'M30', 'H1', 'H4']
 const PAIR_COLORS = ['#38bdf8', '#fbbf24', '#4ade80', '#c084fc', '#fb7185', '#22d3ee', '#a3e635', '#f97316']
@@ -36,13 +37,8 @@ function objectiveLabel(value: string): string {
 }
 
 function mtfLabel(report: HyperoptReport): string {
-  const mtf = report.mtfFilter
-  if (!mtf?.enabled) return 'MTF Off'
-  const chain = [mtf.entryTimeframe, mtf.mesoTimeframe, mtf.macroTimeframe].filter(Boolean).join(' → ')
-  const off = [mtf.useMacro === false ? 'no Macro' : '', mtf.useMeso === false ? 'no Meso' : '']
-    .filter(Boolean)
-    .join(', ')
-  return `${chain}${off ? ` (${off})` : ''}`
+  const label = describeMtfFilter(report.mtfFilter)
+  return label === 'Off' ? 'MTF Off' : label
 }
 
 async function withRetry<T>(task: () => Promise<T>): Promise<T> {

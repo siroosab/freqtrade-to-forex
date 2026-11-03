@@ -384,18 +384,12 @@ class EmaConditionStrategy(IStrategy):
         max_attempts=12,
         hyperopt_loss="ProfitDrawDownHyperOptLoss",
         optimize_roi=False,
-        mtf_filter={"enabled": True, "useMeso": False},
+        mtf_filter={"enabled": True, "conditions": {"H1": [1, 2], "H4": [1, 2, 3]}},
     )
 
     assert len(seen_filters) == 12
     for applied in seen_filters:
-        assert applied["enabled"] is True
-        assert applied["useMeso"] is False
-        assert (applied["entryTimeframe"], applied["mesoTimeframe"], applied["macroTimeframe"]) == (
-            "M15",
-            "H1",
-            "H4",
-        )
+        assert applied == {"enabled": True, "conditions": {"H1": [1, 2], "H4": [1, 2, 3]}}
     assert all(candidate["mtfFilter"] == seen_filters[0] for candidate in candidates)
 
 

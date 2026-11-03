@@ -265,31 +265,12 @@ export type StrategyReview = {
   } | null
 }
 
-export type MtfSession = 'off' | 'london_ny_overlap' | 'london' | 'new_york'
+export type MtfFilterTimeframe = 'M30' | 'H1' | 'H4'
+export type MtfFilterShift = 1 | 2 | 3
 
 export type MtfFilterSettings = {
   enabled: boolean
-  useMacro?: boolean
-  useMeso?: boolean
-  zoneAtr?: number
-  enterThreshold?: number
-  exitThreshold?: number
-  cooldownBars?: number
-  adxFilter?: boolean
-  adxThreshold?: number
-  session?: MtfSession
-  newsBlackouts?: string[]
-  entryTimeframe?: string
-  mesoTimeframe?: string
-  macroTimeframe?: string
-}
-
-export type MacroStateRow = {
-  state: 'TRANSITION' | 'STRONG_TREND' | 'WEAKENING_TREND' | 'CONFIRMED_REVERSAL'
-  trades: number
-  wins: number
-  winRate: string
-  netPl: string
+  conditions: Partial<Record<MtfFilterTimeframe, MtfFilterShift[]>>
 }
 
 export type HyperoptCandidateRow = {
@@ -546,7 +527,6 @@ export type BacktestRunResult = {
     mtfFilter: MtfFilterSettings
     configSource: 'approved-hyperopt' | 'default'
   }
-  macroStateBreakdown?: MacroStateRow[]
   tradeDetails?: Array<Record<string, string | number | null | boolean>>
   summary?: Record<string, string | number | null>
   result?: BacktestRunResult
