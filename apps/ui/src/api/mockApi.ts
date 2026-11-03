@@ -266,11 +266,10 @@ export type StrategyReview = {
 }
 
 export type MtfFilterTimeframe = 'M30' | 'H1' | 'H4'
-export type MtfFilterShift = 1 | 2 | 3
 
 export type MtfFilterSettings = {
   enabled: boolean
-  conditions: Partial<Record<MtfFilterTimeframe, MtfFilterShift[]>>
+  timeframes: MtfFilterTimeframe[]
 }
 
 export type HyperoptCandidateRow = {

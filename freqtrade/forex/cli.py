@@ -43,8 +43,8 @@ from freqtrade.forex.strategy_loop import DryRunStrategyLoop, EmaCrossStrategy
 from freqtrade.timeframe import timeframe_to_seconds
 
 _MTF_HELP = (
-    "Comma-separated higher timeframes (M30,H1,H4) whose EMA9 must rise (long) or fall "
-    "(short) versus shift 1, 2 and 3"
+    "Comma-separated higher timeframes (M30,H1,H4): long needs close above, short below, the "
+    "last closed close of each"
 )
 
 
@@ -52,7 +52,7 @@ def _mtf_filter_from_args(args: argparse.Namespace) -> dict[str, object]:
     names = [item.strip().upper() for item in (getattr(args, "mtf_filter", "") or "").split(",")]
     names = [item for item in names if item]
     return normalize_mtf_filter(
-        {"enabled": bool(names), "conditions": {name: [1, 2, 3] for name in names}},
+        {"enabled": bool(names), "timeframes": names},
         freqtrade_timeframe(args.timeframe),
     )
 

@@ -22,8 +22,14 @@ def _candles(close: np.ndarray, freq: str = "15min") -> pd.DataFrame:
     )
 
 
+def _config(timeframes, entry="M15"):
+    return config_from_settings(
+        normalize_mtf_filter({"enabled": True, "timeframes": timeframes}, entry)
+    )
+
+
 def test_normalize_disabled_and_none():
-    assert normalize_mtf_filter(None, "M15") == {"enabled": False, "conditions": {}}
+    assert normalize_mtf_filter(None, "M15") == {"enabled": False, "timeframes": []}
     assert normalize_mtf_filter({"enabled": False}, "M15")["enabled"] is False
 
 
@@ -31,9 +37,8 @@ def test_normalize_disabled_and_none():
     "settings",
     [
         {"enabled": True},
-        {"enabled": True, "conditions": {"H1": [4]}},
-        {"enabled": True, "conditions": {"D1": [1]}},
-        {"enabled": True, "conditions": {"M30": [1]}},
+        {"enabled": True, "timeframes": ["D1"]},
+        {"enabled": True, "timeframes": ["M30"]},
     ],
 )
 def test_normalize_rejects_invalid(settings):
@@ -41,48 +46,41 @@ def test_normalize_rejects_invalid(settings):
         normalize_mtf_filter(settings, "M30")
 
 
-def test_normalize_requires_larger_timeframe():
-    ok = normalize_mtf_filter({"enabled": True, "conditions": {"H1": [3, 1], "M30": []}}, "M15")
-    assert ok == {"enabled": True, "conditions": {"H1": [1, 3]}}
+def test_normalize_orders_and_dedupes():
+    result = normalize_mtf_filter({"enabled": True, "timeframes": ["H4", "H1", "H1"]}, "M15")
+    assert result == {"enabled": True, "timeframes": ["H1", "H4"]}
 
 
-def test_uptrend_allows_short_only_and_downtrend_long_only():
-    up = _candles(1.1 + np.arange(400) * 0.0001)
-    settings = normalize_mtf_filter({"enabled": True, "conditions": {"H1": [1, 2, 3]}}, "M15")
-    config = config_from_settings(settings)
-    frame = compute_mtf_frame(up, config, "M15")
-    assert frame["mtf_allow_short"].iloc[-1] and not frame["mtf_allow_long"].iloc[-1]
-    assert not frame["mtf_allow_short"].iloc[:40].any()
-    down = _candles(1.5 - np.arange(400) * 0.0001)
-    frame = compute_mtf_frame(down, config, "M15")
-    assert frame["mtf_allow_long"].iloc[-1] and not frame["mtf_allow_short"].iloc[-1]
+def test_uptrend_allows_long_and_downtrend_short():
+    config = _config(["H1", "H4"])
+    up = compute_mtf_frame(_candles(1.1 + np.arange(400) * 0.0001), config, "M15")
+    assert up["mtf_allow_long"].iloc[-1] and not up["mtf_allow_short"].iloc[-1]
+    assert not up["mtf_allow_long"].iloc[:4].any()
+    down = compute_mtf_frame(_candles(1.5 - np.arange(400) * 0.0001), config, "M15")
+    assert down["mtf_allow_short"].iloc[-1] and not down["mtf_allow_long"].iloc[-1]
 
 
 def test_all_selected_timeframes_must_agree():
-    rise = 1.1 + np.arange(400) * 0.0001
-    close = np.concatenate([rise, rise[-1] - np.arange(1, 17) * 0.0003])
+    # Slow rise then a drop below the last closed H1 close but above the last closed H4 close.
+    rise = 1.0 + np.arange(400) * 0.001
+    close = np.concatenate([rise, rise[-1] - np.array([0.01, 0.02, 0.03, 0.04])])
     candles = _candles(close)
-    config = config_from_settings(
-        normalize_mtf_filter({"enabled": True, "conditions": {"M30": [1], "H4": [1]}}, "M15")
-    )
-    frame = compute_mtf_frame(candles, config, "M15")
-    # M30 turns down quickly while H4 still rises, so neither side is permitted.
-    assert not frame["mtf_allow_long"].iloc[-1]
-    assert not frame["mtf_allow_short"].iloc[-1]
+    h1 = compute_mtf_frame(candles, _config(["H1"]), "M15")
+    both = compute_mtf_frame(candles, _config(["H1", "H4"]), "M15")
+    assert not h1["mtf_allow_long"].iloc[-1]
+    assert not both["mtf_allow_long"].iloc[-1]
+    assert (both["mtf_allow_long"] <= compute_mtf_frame(candles, _config(["H4"]), "M15")["mtf_allow_long"]).all()
 
 
-def test_filter_has_no_lookahead_and_gates_entries():
-    close = 1.1 + np.arange(600) * 0.0001
-    candles = _candles(close)
-    config = config_from_settings(
-        normalize_mtf_filter({"enabled": True, "conditions": {"H1": [1, 2, 3]}}, "M15")
-    )
+def test_no_lookahead_and_gates_entries():
+    candles = _candles(1.1 + np.arange(600) * 0.0001)
+    config = _config(["H1"])
     full = compute_mtf_frame(candles, config, "M15")
     prefix = compute_mtf_frame(candles.iloc[:300], config, "M15")
-    assert prefix["mtf_allow_short"].equals(full["mtf_allow_short"].iloc[:300])
+    assert prefix["mtf_allow_long"].equals(full["mtf_allow_long"].iloc[:300])
 
     candles["enter_long"] = True
     candles["enter_short"] = True
     gated = apply_mtf_filter(candles, config, "M15")
-    assert gated["enter_short"].iloc[-1] and not gated["enter_long"].any()
-    assert not gated["enter_short"].iloc[0]
+    assert gated["enter_long"].iloc[-1] and not gated["enter_short"].any()
+    assert not gated["enter_long"].iloc[0]

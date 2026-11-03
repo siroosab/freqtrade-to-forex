@@ -20,15 +20,14 @@ import {
   stopHyperopt,
   stopManualHyperoptWorkflow,
 } from '../api/mockApi'
-import type { MtfFilterSettings, MtfFilterShift, MtfFilterTimeframe } from '../api/mockApi'
+import type { MtfFilterSettings, MtfFilterTimeframe } from '../api/mockApi'
 import { useUiStore } from '../store/useUiStore'
 import {
   DEFAULT_MTF_FILTER,
-  MTF_FILTER_SHIFTS,
   MTF_FILTER_TIMEFRAMES,
   describeMtfFilter,
   isMtfTimeframeAllowed,
-  sanitizeMtfConditions,
+  sanitizeMtfTimeframes,
 } from '../utils/mtfTimeframes'
 
 const TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H2', 'H4', 'H6', 'H8', 'H12', 'D1', 'W1', 'MN1']
@@ -179,7 +178,7 @@ export function HyperoptPage() {
   const [optimizeRoi, setOptimizeRoi] = useState(false)
   const [analyzePerEpoch, setAnalyzePerEpoch] = useState(false)
   const [mtfEnabled, setMtfEnabled] = useState(true)
-  const [mtfSelection, setMtfSelection] = useState<MtfFilterSettings['conditions']>(DEFAULT_MTF_FILTER.conditions)
+  const [mtfSelection, setMtfSelection] = useState<MtfFilterTimeframe[]>(DEFAULT_MTF_FILTER.timeframes)
   const [stopLossPips, setStopLossPips] = useState('25')
   const [backtestStopLossPipsOverride, setBacktestStopLossPipsOverride] = useState<{
     scope: string
@@ -303,7 +302,7 @@ export function HyperoptPage() {
     setAnalyzePerEpoch(runSettings?.analyzePerEpoch === true)
     const filter = revision.hyperopt?.mtfFilter ?? runSettings?.mtfFilter
     setMtfEnabled(filter?.enabled === true)
-    setMtfSelection(filter?.conditions ?? DEFAULT_MTF_FILTER.conditions)
+    setMtfSelection(filter?.timeframes ?? DEFAULT_MTF_FILTER.timeframes)
   }, [pair, reviewQuery.data?.approvedRevision, strategyClass, timeframe])
   const backtestQuery = useQuery({
     queryKey: ['backtest-job', backtestJobId],
@@ -450,14 +449,12 @@ export function HyperoptPage() {
   const backtestStopLossValid = Number.isFinite(Number(backtestStopLossValue))
     && Number(backtestStopLossValue) > 0
   const hyperoptStopLossValid = stopDistanceMode === 'automatic' || stopLossValid
-  const mtfConditions = sanitizeMtfConditions(timeframe, mtfSelection)
-  const toggleMtfCondition = (name: MtfFilterTimeframe, shift: MtfFilterShift) => {
-    const current = mtfSelection[name] ?? []
-    const next = current.includes(shift) ? current.filter((item) => item !== shift) : [...current, shift]
-    setMtfSelection({ ...mtfSelection, [name]: next })
+  const mtfTimeframes = sanitizeMtfTimeframes(timeframe, mtfSelection)
+  const toggleMtfTimeframe = (name: MtfFilterTimeframe) => {
+    setMtfSelection(mtfSelection.includes(name) ? mtfSelection.filter((item) => item !== name) : [...mtfSelection, name])
   }
-  const mtfFilterValid = !mtfEnabled || Object.keys(mtfConditions).length > 0
-  const mtfFilter: MtfFilterSettings = { enabled: mtfEnabled, conditions: mtfConditions }
+  const mtfFilterValid = !mtfEnabled || mtfTimeframes.length > 0
+  const mtfFilter: MtfFilterSettings = { enabled: mtfEnabled, timeframes: mtfTimeframes }
 
   useEffect(() => {
     if (backtestQuery.data?.status === 'completed') {
@@ -1136,8 +1133,8 @@ export function HyperoptPage() {
             <section className="hyperopt-mtf-group" aria-labelledby="hyperopt-mtf-title">
               <div className="hyperopt-mtf-heading">
                 <div>
-                  <h4 id="hyperopt-mtf-title">🧭 Higher-timeframe EMA9 filter</h4>
-                  <p>Each timeframe compares its own EMA9 with its value 1, 2 and 3 candles earlier, using only closed candles. Longs need EMA9 below, shorts need EMA9 above. Only timeframes larger than {timeframe.toUpperCase()} can be used.</p>
+                  <h4 id="hyperopt-mtf-title">🧭 Higher-timeframe close filter</h4>
+                  <p>Compares the entry close with the last closed close of each selected higher timeframe. Long needs close above all selected, short needs close below all selected. Only timeframes larger than {timeframe.toUpperCase()} can be used.</p>
                 </div>
                 <span className="hyperopt-step-badge step-5" aria-label="Step 5">5️⃣ <strong>Step 5</strong></span>
                 <label className="hyperopt-mtf-toggle">
@@ -1152,50 +1149,40 @@ export function HyperoptPage() {
               </div>
               {mtfEnabled && (
                 <>
-                  <div className="mtf-matrix" role="group" aria-label="EMA9 conditions per timeframe">
-                    <div className="mtf-matrix-head" aria-hidden="true">
-                      <span>Timeframe</span>
-                      {MTF_FILTER_SHIFTS.map((shift) => (
-                        <span key={shift}>EMA9 vs shift {shift}</span>
-                      ))}
-                    </div>
+                  <div className="mtf-matrix" role="group" aria-label="Higher timeframes">
                     {MTF_FILTER_TIMEFRAMES.map(({ value }) => {
                       const allowed = isMtfTimeframeAllowed(timeframe, value)
-                      const selected = mtfConditions[value] ?? []
+                      const checked = allowed && mtfTimeframes.includes(value)
                       return (
-                        <div key={value} className={`mtf-matrix-row ${allowed ? '' : 'mtf-matrix-row-off'} ${selected.length ? 'mtf-matrix-row-on' : ''}`}>
+                        <label key={value} className={`mtf-matrix-row ${allowed ? '' : 'mtf-matrix-row-off'} ${checked ? 'mtf-matrix-row-on' : ''}`}>
+                          <input
+                            className="trailing-stop-checkbox"
+                            type="checkbox"
+                            disabled={!allowed}
+                            checked={checked}
+                            onChange={() => toggleMtfTimeframe(value)}
+                          />
                           <strong>{value}</strong>
-                          {MTF_FILTER_SHIFTS.map((shift) => (
-                            <label key={shift} className="mtf-matrix-cell">
-                              <input
-                                className="trailing-stop-checkbox"
-                                type="checkbox"
-                                disabled={!allowed}
-                                checked={allowed && selected.includes(shift)}
-                                onChange={() => toggleMtfCondition(value, shift)}
-                              />
-                              <span>
-                                <b>Long</b> EMA9 &lt; shift{shift}
-                                                                <b>Short</b> EMA9 &gt; shift{shift}
-                              </span>
-                            </label>
-                          ))}
+                          <span className="mtf-matrix-cell">
+                            <span><b>Long</b> close &gt; close_{value}</span>
+                            <span><b>Short</b> close &lt; close_{value}</span>
+                          </span>
                           {!allowed && <small className="mtf-matrix-note">Must be larger than {timeframe.toUpperCase()}</small>}
-                        </div>
+                        </label>
                       )
                     })}
                   </div>
                   <p className="mtf-hint">
-                    {describeMtfFilter({ enabled: true, conditions: mtfConditions }) === 'Off'
-                      ? 'Select at least one condition.'
-                      : `Active: ${describeMtfFilter({ enabled: true, conditions: mtfConditions })}. Every selected condition on every selected timeframe must hold.`}
+                    {mtfTimeframes.length
+                      ? `Active: ${describeMtfFilter({ enabled: true, timeframes: mtfTimeframes })}. All selected timeframes must agree.`
+                      : 'Select at least one higher timeframe.'}
                   </p>
                 </>
               )}
             </section>
             {!mtfFilterValid && (
               <p className="field-block" role="alert">
-                Select at least one EMA9 condition on a timeframe larger than {timeframe.toUpperCase()}, or disable the filter.
+                Select at least one timeframe larger than {timeframe.toUpperCase()}, or disable the filter.
               </p>
             )}
           {quoteQuery.error && <p role="alert">Could not load the default broker spread: {quoteQuery.error.message}</p>}

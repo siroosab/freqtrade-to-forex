@@ -1,8 +1,8 @@
-"""Higher-timeframe EMA9 momentum filter applied to strategy entries without lookahead.
+"""Higher-timeframe close filter applied to strategy entries without lookahead.
 
-For every selected timeframe the EMA9 of that timeframe's own closes is compared with its
-own value 1, 2 and/or 3 candles earlier. Longs need ``ema9 < ema9.shift(n)`` and shorts need
-``ema9 > ema9.shift(n)`` for every selected ``n`` of every selected timeframe.
+The entry-timeframe close is compared with the close of the last CLOSED candle of every
+selected higher timeframe. Longs need ``close > close_htf`` and shorts need
+``close < close_htf`` for all selected timeframes.
 """
 
 from __future__ import annotations
@@ -15,23 +15,18 @@ import pandas as pd
 from freqtrade.forex.mtf.timeframes import FILTER_MINUTES, FILTER_TIMEFRAMES, timeframe_minutes
 
 
-EMA_PERIOD = 9
-SHIFTS: tuple[int, ...] = (1, 2, 3)
-REQUIRED_COLUMNS = ("date", "open", "high", "low", "close")
+REQUIRED_COLUMNS = ("date", "close")
 MTF_COLUMNS = ("mtf_allow_long", "mtf_allow_short")
-_PERIOD_WARMUP = EMA_PERIOD * 3 + max(SHIFTS) + 1
 
 
 @dataclass(frozen=True)
 class MtfConfig:
-    """``conditions`` maps a timeframe (``M30``/``H1``/``H4``) to the selected shifts."""
-
     enabled: bool = False
-    conditions: Mapping[str, tuple[int, ...]] | None = None
+    timeframes: tuple[str, ...] = ()
 
     @property
-    def active(self) -> dict[str, tuple[int, ...]]:
-        return dict(self.conditions or {}) if self.enabled else {}
+    def active(self) -> tuple[str, ...]:
+        return self.timeframes if self.enabled else ()
 
 
 def normalize_mtf_filter(settings: object | None, entry_timeframe: str) -> dict[str, object]:
@@ -41,64 +36,50 @@ def normalize_mtf_filter(settings: object | None, entry_timeframe: str) -> dict[
     and API clients behaving exactly as before.
     """
     if settings is None:
-        return {"enabled": False, "conditions": {}}
+        return {"enabled": False, "timeframes": []}
     if not isinstance(settings, Mapping):
         raise ValueError("mtfFilter must be an object")
     enabled = settings.get("enabled", False)
     if not isinstance(enabled, bool):
         raise ValueError("mtfFilter.enabled must be a boolean")
-    raw = settings.get("conditions") or {}
-    if not isinstance(raw, Mapping):
-        raise ValueError("mtfFilter.conditions must be an object")
-    unknown = set(raw) - set(FILTER_TIMEFRAMES)
+    raw = settings.get("timeframes")
+    if raw is None:
+        legacy = settings.get("conditions")
+        raw = list(legacy) if isinstance(legacy, Mapping) else []
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("mtfFilter.timeframes must be a list")
+    unknown = [item for item in raw if item not in FILTER_TIMEFRAMES]
     if unknown:
-        raise ValueError(f"Unsupported mtfFilter timeframes: {', '.join(sorted(map(str, unknown)))}")
-    conditions: dict[str, list[int]] = {}
-    for name in FILTER_TIMEFRAMES:
-        shifts = raw.get(name)
-        if shifts is None:
-            continue
-        if not isinstance(shifts, (list, tuple)) or any(
-            isinstance(item, bool) or item not in SHIFTS for item in shifts
-        ):
-            raise ValueError(f"mtfFilter.conditions.{name} must list shifts from {list(SHIFTS)}")
-        if shifts:
-            conditions[name] = sorted(set(shifts))
+        raise ValueError(f"Unsupported mtfFilter timeframes: {', '.join(map(str, unknown))}")
+    timeframes = [name for name in FILTER_TIMEFRAMES if name in raw]
     if enabled:
-        if not conditions:
-            raise ValueError("mtfFilter needs at least one timeframe condition when enabled")
+        if not timeframes:
+            raise ValueError("mtfFilter needs at least one higher timeframe when enabled")
         entry_minutes = timeframe_minutes(entry_timeframe)
-        for name in conditions:
+        for name in timeframes:
             if FILTER_MINUTES[name] <= entry_minutes:
                 raise ValueError(
                     f"mtfFilter timeframe {name} must be larger than the entry timeframe "
                     f"{entry_timeframe}"
                 )
-    return {"enabled": enabled, "conditions": conditions}
+    return {"enabled": enabled, "timeframes": timeframes}
 
 
 def config_from_settings(settings: Mapping[str, object]) -> MtfConfig:
-    conditions = settings.get("conditions") or {}
     return MtfConfig(
         enabled=bool(settings.get("enabled")),
-        conditions={name: tuple(shifts) for name, shifts in dict(conditions).items()},  # type: ignore[call-overload]
+        timeframes=tuple(settings.get("timeframes") or ()),  # type: ignore[call-overload]
     )
 
 
 def mtf_warmup_candles(entry_timeframe: str, config: MtfConfig) -> int:
-    """Entry candles needed before the slowest selected timeframe's EMA9 is stable."""
+    """Entry candles needed before the slowest selected timeframe has a closed candle."""
     active = config.active
     if not active:
         return 0
     entry_minutes = timeframe_minutes(entry_timeframe)
     slowest = max(FILTER_MINUTES[name] for name in active)
-    return -(-slowest // entry_minutes) * _PERIOD_WARMUP
-
-
-def _resample_close(candles: pd.DataFrame, minutes: int) -> pd.Series:
-    index = pd.DatetimeIndex(pd.to_datetime(candles["date"], utc=True)).as_unit("ns")
-    close = pd.Series(candles["close"].to_numpy(dtype=float), index=index)
-    return close.resample(f"{minutes}min", label="left", closed="left").last().dropna()
+    return -(-slowest // entry_minutes) * 2
 
 
 def compute_mtf_frame(
@@ -113,18 +94,19 @@ def compute_mtf_frame(
     if missing:
         raise ValueError(f"MTF candles missing columns: {', '.join(missing)}")
     index = pd.DatetimeIndex(pd.to_datetime(candles["date"], utc=True)).as_unit("ns")
+    close = pd.Series(candles["close"].to_numpy(dtype=float), index=index)
     allow_long = pd.Series(True, index=index)
     allow_short = pd.Series(True, index=index)
-    for name, shifts in config.active.items():
-        ema = _resample_close(candles, FILTER_MINUTES[name]).ewm(
-            span=EMA_PERIOD, adjust=False, min_periods=EMA_PERIOD
-        ).mean()
-        rising = pd.DataFrame({n: (ema < ema.shift(n)) & ema.shift(n).notna() for n in shifts})
-        falling = pd.DataFrame({n: (ema > ema.shift(n)) & ema.shift(n).notna() for n in shifts})
-        long_ok = rising.all(axis=1).astype(float).shift(1)
-        short_ok = falling.all(axis=1).astype(float).shift(1)
-        allow_long &= long_ok.reindex(index, method="ffill").fillna(0.0).astype(bool)
-        allow_short &= short_ok.reindex(index, method="ffill").fillna(0.0).astype(bool)
+    for name in config.active:
+        higher = (
+            close.resample(f"{FILTER_MINUTES[name]}min", label="left", closed="left")
+            .last()
+            .dropna()
+            .shift(1)
+        )
+        reference = higher.reindex(index, method="ffill")
+        allow_long &= (close > reference).fillna(False)
+        allow_short &= (close < reference).fillna(False)
     return pd.DataFrame(
         {"mtf_allow_long": allow_long.astype(bool), "mtf_allow_short": allow_short.astype(bool)},
         index=index,
@@ -148,7 +130,7 @@ def apply_mtf_filter(
     *,
     mtf_frame: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """Keep ``enter_long`` / ``enter_short`` only where the EMA9 conditions hold."""
+    """Keep ``enter_long`` / ``enter_short`` only where the close comparison holds."""
     if not config.active:
         return dataframe
     permissions = (
