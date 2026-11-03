@@ -1137,7 +1137,7 @@ export function HyperoptPage() {
               <div className="hyperopt-mtf-heading">
                 <div>
                   <h4 id="hyperopt-mtf-title">🧭 Higher-timeframe EMA9 filter</h4>
-                  <p>Each timeframe compares its own EMA9 with its value 1, 2 and 3 candles earlier, using only closed candles. Longs need EMA9 above, shorts need EMA9 below. Only timeframes larger than {timeframe.toUpperCase()} can be used.</p>
+                  <p>Each timeframe compares its own EMA9 with its value 1, 2 and 3 candles earlier, using only closed candles. Longs need EMA9 below, shorts need EMA9 above. Only timeframes larger than {timeframe.toUpperCase()} can be used.</p>
                 </div>
                 <span className="hyperopt-step-badge step-5" aria-label="Step 5">5️⃣ <strong>Step 5</strong></span>
                 <label className="hyperopt-mtf-toggle">
@@ -1175,8 +1175,8 @@ export function HyperoptPage() {
                                 onChange={() => toggleMtfCondition(value, shift)}
                               />
                               <span>
-                                <b>Long</b> EMA9 &gt; shift{shift}
-                                <b>Short</b> EMA9 &lt; shift{shift}
+                                <b>Long</b> EMA9 &lt; shift{shift}
+                                                                <b>Short</b> EMA9 &gt; shift{shift}
                               </span>
                             </label>
                           ))}

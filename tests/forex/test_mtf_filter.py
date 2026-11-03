@@ -46,16 +46,16 @@ def test_normalize_requires_larger_timeframe():
     assert ok == {"enabled": True, "conditions": {"H1": [1, 3]}}
 
 
-def test_uptrend_allows_long_only_and_downtrend_short_only():
+def test_uptrend_allows_short_only_and_downtrend_long_only():
     up = _candles(1.1 + np.arange(400) * 0.0001)
     settings = normalize_mtf_filter({"enabled": True, "conditions": {"H1": [1, 2, 3]}}, "M15")
     config = config_from_settings(settings)
     frame = compute_mtf_frame(up, config, "M15")
-    assert frame["mtf_allow_long"].iloc[-1] and not frame["mtf_allow_short"].iloc[-1]
-    assert not frame["mtf_allow_long"].iloc[:40].any()
+    assert frame["mtf_allow_short"].iloc[-1] and not frame["mtf_allow_long"].iloc[-1]
+    assert not frame["mtf_allow_short"].iloc[:40].any()
     down = _candles(1.5 - np.arange(400) * 0.0001)
     frame = compute_mtf_frame(down, config, "M15")
-    assert frame["mtf_allow_short"].iloc[-1] and not frame["mtf_allow_long"].iloc[-1]
+    assert frame["mtf_allow_long"].iloc[-1] and not frame["mtf_allow_short"].iloc[-1]
 
 
 def test_all_selected_timeframes_must_agree():
@@ -79,10 +79,10 @@ def test_filter_has_no_lookahead_and_gates_entries():
     )
     full = compute_mtf_frame(candles, config, "M15")
     prefix = compute_mtf_frame(candles.iloc[:300], config, "M15")
-    assert prefix["mtf_allow_long"].equals(full["mtf_allow_long"].iloc[:300])
+    assert prefix["mtf_allow_short"].equals(full["mtf_allow_short"].iloc[:300])
 
     candles["enter_long"] = True
     candles["enter_short"] = True
     gated = apply_mtf_filter(candles, config, "M15")
-    assert gated["enter_long"].iloc[-1] and not gated["enter_short"].any()
-    assert not gated["enter_long"].iloc[0]
+    assert gated["enter_short"].iloc[-1] and not gated["enter_long"].any()
+    assert not gated["enter_short"].iloc[0]

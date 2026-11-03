@@ -1,8 +1,8 @@
 """Higher-timeframe EMA9 momentum filter applied to strategy entries without lookahead.
 
 For every selected timeframe the EMA9 of that timeframe's own closes is compared with its
-own value 1, 2 and/or 3 candles earlier. Longs need ``ema9 > ema9.shift(n)`` and shorts need
-``ema9 < ema9.shift(n)`` for every selected ``n`` of every selected timeframe.
+own value 1, 2 and/or 3 candles earlier. Longs need ``ema9 < ema9.shift(n)`` and shorts need
+``ema9 > ema9.shift(n)`` for every selected ``n`` of every selected timeframe.
 """
 
 from __future__ import annotations
@@ -119,8 +119,8 @@ def compute_mtf_frame(
         ema = _resample_close(candles, FILTER_MINUTES[name]).ewm(
             span=EMA_PERIOD, adjust=False, min_periods=EMA_PERIOD
         ).mean()
-        rising = pd.DataFrame({n: (ema > ema.shift(n)) & ema.shift(n).notna() for n in shifts})
-        falling = pd.DataFrame({n: (ema < ema.shift(n)) & ema.shift(n).notna() for n in shifts})
+        rising = pd.DataFrame({n: (ema < ema.shift(n)) & ema.shift(n).notna() for n in shifts})
+        falling = pd.DataFrame({n: (ema > ema.shift(n)) & ema.shift(n).notna() for n in shifts})
         long_ok = rising.all(axis=1).astype(float).shift(1)
         short_ok = falling.all(axis=1).astype(float).shift(1)
         allow_long &= long_ok.reindex(index, method="ffill").fillna(0.0).astype(bool)
