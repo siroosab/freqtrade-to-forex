@@ -17,6 +17,7 @@ from freqtrade.forex.auto_execution import (
     OandaAutoStrategyExecutor,
     _adaptive_trailing_distance,
     _candle_frame,
+    _configured_entry_price,
     prepare_for_market_close,
 )
 from freqtrade.forex.config import OandaSettings
@@ -61,6 +62,78 @@ def _auth_headers(client, role: str = "operator") -> dict[str, str]:
         "X-User-Role": session["user"]["role"],
         "X-CSRF-Token": session["csrfToken"],
     }
+
+
+def test_configured_entry_price_uses_market_quote_or_account_wide_book_row() -> None:
+    price = OandaPrice(
+        instrument="EUR_USD",
+        time="2026-01-01T00:00:00Z",
+        bid=Decimal("1.1000"),
+        ask=Decimal("1.1002"),
+        bids=((Decimal("1.1000"), Decimal("100")), (Decimal("1.0998"), Decimal("200"))),
+        asks=((Decimal("1.1002"), Decimal("100")), (Decimal("1.1004"), Decimal("200"))),
+    )
+
+    assert _configured_entry_price(price, "long", "market", 2) == Decimal("1.1002")
+    assert _configured_entry_price(price, "short", "market", 2) == Decimal("1.1000")
+    assert _configured_entry_price(price, "long", "order_book_level", 2) == Decimal("1.1004")
+    assert _configured_entry_price(price, "short", "order_book_level", 2) == Decimal("1.0998")
+
+    with pytest.raises(AutoExecutionError, match="row 3 is unavailable"):
+        _configured_entry_price(price, "long", "order_book_level", 3)
+
+
+def test_portfolio_pricing_settings_are_global_persisted_and_validated(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv(
+        "OANDA_PORTFOLIO_RISK_CONFIG_PATH",
+        str(tmp_path / "portfolio-risk.json"),
+    )
+    monkeypatch.setenv(
+        "FOREX_API_USERS_JSON",
+        json.dumps({"operator": {"password": "test-operator-password", "role": "operator"}}),
+    )
+
+    with TestClient(create_app(tmp_path / "api.sqlite")) as client:
+        initial = client.get("/api/v1/account/risk/portfolio/config")
+        assert initial.status_code == 200
+        assert initial.json()["entryPriceSource"] == "order_book"
+        assert initial.json()["orderBookLevel"] == 1
+
+        headers = _auth_headers(client)
+        saved = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            json={"entryPriceSource": "order_book_level", "orderBookLevel": 3},
+            headers=headers,
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["entryPriceSource"] == "order_book_level"
+        assert saved.json()["orderBookLevel"] == 3
+
+        reloaded = client.get("/api/v1/account/risk/portfolio/config")
+        assert reloaded.json()["entryPriceSource"] == "order_book_level"
+        assert reloaded.json()["orderBookLevel"] == 3
+
+        invalid_source = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            json={"entryPriceSource": "limit"},
+            headers=headers,
+        )
+        invalid_level = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            json={"orderBookLevel": 11},
+            headers=headers,
+        )
+
+    with TestClient(create_app(tmp_path / "api.sqlite")) as restarted_client:
+        after_restart = restarted_client.get("/api/v1/account/risk/portfolio/config")
+
+    assert invalid_source.status_code == 400
+    assert invalid_level.status_code == 400
+    assert after_restart.json()["entryPriceSource"] == "order_book_level"
+    assert after_restart.json()["orderBookLevel"] == 3
 
 
 def test_average_order_cleanup_guides_when_oanda_is_not_configured(
@@ -280,6 +353,8 @@ def _executor(
     *,
     risk_fraction: str = "0.01",
     pre_close_protection_enabled: bool = False,
+    entry_price_source: str = "order_book",
+    order_book_level: int = 1,
 ) -> OandaAutoStrategyExecutor:
     setup = {
         "pair_approved_revisions": {
@@ -315,6 +390,8 @@ def _executor(
         setup,
         risk,
         pre_close_protection_enabled=pre_close_protection_enabled,
+        entry_price_source=entry_price_source,
+        order_book_level=order_book_level,
     )
 
 
@@ -640,6 +717,37 @@ async def test_approved_long_and_short_signals_submit_signed_protected_oanda_ord
         "1.1022" if direction == "long" else "1.0980"
     )
     assert client.orders[0][1]["trade_client_extensions"]["tag"] == "auto"
+
+
+@pytest.mark.asyncio
+async def test_order_book_row_sets_entry_risk_price_for_automatic_orders(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    _strategy_directory(tmp_path, monkeypatch)
+    client = FakeOandaClient(_candles("long"))
+    get_prices = client.get_prices
+
+    async def prices_with_multiple_rows(instruments: tuple[str, ...]) -> list[OandaPrice]:
+        current = (await get_prices(instruments))[0]
+        return [
+            replace(
+                current,
+                asks=(
+                    (Decimal("1.1002"), Decimal(1000)),
+                    (Decimal("1.1004"), Decimal(1000)),
+                ),
+            )
+        ]
+
+    client.get_prices = prices_with_multiple_rows
+    executor = _executor(client, entry_price_source="order_book_level", order_book_level=2)
+
+    results = await executor.run_cycle()
+
+    assert results[0]["status"] == "filled"
+    assert client.orders[0][1]["stop_loss_price"] == "1.0994"
+    assert client.orders[0][1]["take_profit_price"] == "1.1024"
 
 
 @pytest.mark.asyncio

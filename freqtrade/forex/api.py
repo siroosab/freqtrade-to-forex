@@ -1544,6 +1544,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
     async def auto_execution_cycle() -> list[dict[str, object]]:
         settings = OandaSettings.from_environment()
+        portfolio_settings = load_portfolio_risk_state()
         setup_path, _ = resolve_setup_paths()
         setup = load_forex_config(setup_path)
         if not settings.token or not settings.account_id:
@@ -1623,6 +1624,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 last_processed=last_processed,
                 checkpoint=checkpoint,
                 pre_close_protection_enabled=state.get("preCloseProtectionEnabled") is True,
+                entry_price_source=str(portfolio_settings["entryPriceSource"]),
+                order_book_level=int(portfolio_settings["orderBookLevel"]),
             )
             return await executor.run_cycle()
 
@@ -3097,6 +3100,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "dailyLossLimitPercent": 2.0,
             "maxMarginUsagePercent": 70.0,
             "maxAccountExposurePercent": 80.0,
+            "entryPriceSource": "order_book",
+            "orderBookLevel": 1,
             "stopped": False,
             "stopReason": None,
             "emailSummaryEnabled": True,
@@ -3117,6 +3122,31 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 loaded = {}
             PORTFOLIO_RISK_STATE = loaded
         merged = {**defaults, **PORTFOLIO_RISK_STATE}
+        if not isinstance(merged["entryPriceSource"], str) or merged[
+            "entryPriceSource"
+        ] not in {"market", "order_book", "order_book_level"}:
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide entry price source is invalid",
+            )
+        try:
+            order_book_level = Decimal(str(merged["orderBookLevel"]))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide order-book row is invalid",
+            ) from exc
+        if (
+            not order_book_level.is_finite()
+            or order_book_level != order_book_level.to_integral_value()
+            or order_book_level < 1
+            or order_book_level > 10
+        ):
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide order-book row must be between 1 and 10",
+            )
+        merged["orderBookLevel"] = int(order_book_level)
         return merged
 
     def save_portfolio_risk_state(state: dict[str, object]) -> None:
@@ -3254,6 +3284,37 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 if not value.is_finite() or value < Decimal(str(minimum)) or value > Decimal(str(maximum)):
                     raise HTTPException(status_code=400, detail=f"{key} is outside the allowed range")
                 candidate[key] = int(value) if integer_only else float(value)
+        if "entryPriceSource" in payload:
+            source = payload["entryPriceSource"]
+            if not isinstance(source, str) or source not in {
+                "market",
+                "order_book",
+                "order_book_level",
+            }:
+                raise HTTPException(
+                    status_code=400,
+                    detail="entryPriceSource must be 'market', 'order_book', or 'order_book_level'",
+                )
+            candidate["entryPriceSource"] = source
+        if "orderBookLevel" in payload:
+            try:
+                level = Decimal(str(payload["orderBookLevel"]))
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="orderBookLevel must be an integer from 1 to 10",
+                ) from exc
+            if (
+                not level.is_finite()
+                or level != level.to_integral_value()
+                or level < 1
+                or level > 10
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="orderBookLevel must be an integer from 1 to 10",
+                )
+            candidate["orderBookLevel"] = int(level)
         candidate["stopped"] = bool(payload.get("stopped", current.get("stopped", False)))
         if candidate["stopped"]:
             candidate["stopReason"] = str(payload.get("stopReason") or "Manually stopped from the risk control panel")

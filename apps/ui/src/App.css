@@ -9169,6 +9169,12 @@
 .portfolio-risk-control label { display:flex; justify-content:space-between; gap:12px; color:#94a3b8; font-size:.78rem; }
 .portfolio-risk-control label strong { color:#e2e8f0; }
 .portfolio-risk-control input { width:100%; accent-color:#60a5fa; margin-top:8px; }
+.portfolio-risk-price-control { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(110px,.7fr); gap:10px 12px; padding:12px; border:1px solid rgba(96,165,250,.2); border-radius:12px; background:rgba(30,64,175,.08); }
+.portfolio-risk-price-control label { display:grid; gap:6px; color:#cbd5e1; font-size:.78rem; }
+.portfolio-risk-price-control label strong { color:#e2e8f0; }
+.portfolio-risk-price-control select,
+.portfolio-risk-price-control input { width:100%; min-height:40px; padding:8px 10px; border:1px solid rgba(148,163,184,.2); border-radius:8px; color:#e2e8f0; background:#0b1220; }
+.portfolio-risk-price-control small { grid-column:1 / -1; max-width:72ch; color:#94a3b8; line-height:1.5; }
 .portfolio-risk-actions { display:flex; gap:8px; flex-wrap:wrap; }
 .risk-emergency-button { border:1px solid rgba(251,113,133,.35); border-radius:10px; padding:9px 12px; color:#fecdd3; background:rgba(190,24,93,.16); cursor:pointer; font-weight:800; }
 .portfolio-risk-feedback { display:block; margin-top:4px; }
@@ -9179,7 +9185,7 @@
 .dashboard-risk-stop-banner.armed { color:#4ade80; background:rgba(16,185,129,.08); }.dashboard-risk-stop-banner.stopped { color:#fb7185; background:rgba(190,24,93,.12); border-color:rgba(251,113,133,.25); }
 .dashboard-risk-stop-banner strong { color:#cbd5e1; font-size:.78rem; }
 @media(max-width:1100px){ .portfolio-risk-layout{grid-template-columns:1fr}.portfolio-risk-gauges{grid-template-columns:repeat(2,minmax(110px,1fr));} }
-@media(max-width:560px){ .portfolio-risk-gauges{grid-template-columns:repeat(2,minmax(0,1fr))}.portfolio-risk-ring{width:96px;height:96px}.portfolio-risk-stop-banner,.dashboard-risk-stop-banner{flex-direction:column;} }
+@media(max-width:560px){ .portfolio-risk-gauges{grid-template-columns:repeat(2,minmax(0,1fr))}.portfolio-risk-ring{width:96px;height:96px}.portfolio-risk-stop-banner,.dashboard-risk-stop-banner{flex-direction:column;}.portfolio-risk-price-control{grid-template-columns:1fr;} }
 
 /* Hyperopt strategy analytics dashboard */
 .hyperopt-dashboard-page {

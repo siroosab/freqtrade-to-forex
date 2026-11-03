@@ -52,6 +52,13 @@ manages its tagged trades with strategy exits, reversals, and the approved ROI
 schedule. Configured Take Profit orders are handled by OANDA and take
 precedence over strategy/ROI exits.
 
+The **Portfolio risk cockpit** also has an account-wide entry-price reference:
+use the market quote, the existing weighted order-book depth estimate, or a
+specific order-book row (1–10). This reference is used for automatic entry risk
+and position-size estimates across every configured pair; orders are still
+submitted as market orders. If the selected row is unavailable for a pair, that
+entry is blocked rather than priced from a different row.
+
 Live uses the same order lifecycle but is only available after an admin
 confirms the Live account in Setup. Starting Live additionally requires the
 explicit confirmation prompt there. The approval is stored server-side; no

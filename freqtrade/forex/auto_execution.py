@@ -323,6 +323,8 @@ class OandaAutoStrategyExecutor:
         last_processed: dict[str, str] | None = None,
         checkpoint: Callable[[], None] | None = None,
         pre_close_protection_enabled: bool = False,
+        entry_price_source: str = "order_book",
+        order_book_level: int = 1,
     ) -> None:
         if settings.environment.value not in {"practice", "live"}:
             raise AutoExecutionError(
@@ -341,6 +343,8 @@ class OandaAutoStrategyExecutor:
         self.last_processed = last_processed if last_processed is not None else {}
         self.checkpoint = checkpoint
         self.pre_close_protection_enabled = pre_close_protection_enabled
+        self.entry_price_source = entry_price_source
+        self.order_book_level = order_book_level
         self._conversion_cache: dict[str, OandaHomeConversion] = {}
         self._available_instruments: list[OandaInstrument] | None = None
 
@@ -889,7 +893,12 @@ class OandaAutoStrategyExecutor:
             if maximum_position_size is not None
             else None
         )
-        entry_price = price.price_for_side(side)
+        entry_price = _configured_entry_price(
+            price,
+            side,
+            self.entry_price_source,
+            self.order_book_level,
+        )
         depth_units = _depth_available_units(price, side, metadata.trade_units_precision)
         stop_price = _protection_price(
             risk.get("stopLoss"),
@@ -954,55 +963,55 @@ class OandaAutoStrategyExecutor:
                 f"{pair} risk size, available market depth, or OANDA instrument limits "
                 "are below the minimum trade size"
             )
-        depth_levels = price.asks if side == "long" else price.bids
-        if depth_levels:
-            entry_price = _depth_execution_price(price, side, units)
-            stop_price = _protection_price(
-                risk.get("stopLoss"),
-                str(risk.get("stopLossMode", "price")),
-                entry_price,
-                metadata,
-                side,
-                is_stop=True,
-            )
-            take_profit = _protection_price(
-                risk.get("takeProfit"),
-                str(risk.get("takeProfitMode", "price")),
-                entry_price,
-                metadata,
-                side,
-                is_stop=False,
-            )
-            risk_units = units_for_fixed_risk(
-                account_equity=account.nav,
-                risk_fraction=risk_fraction,
-                entry_price=entry_price,
-                stop_price=stop_price,
-                instrument=metadata,
-                quote_to_account_rate=conversion.account_loss,
-            )
-            unit_limits = [
-                units,
-                risk_units,
-                depth_units,
-                _max_exposure_units(
-                    risk.get("maxExposure"),
-                    str(risk.get("maxExposureMode", "margin_percent")),
+        if self.entry_price_source == "order_book":
+            depth_levels = price.asks if side == "long" else price.bids
+            if depth_levels:
+                entry_price = _depth_execution_price(price, side, units)
+                stop_price = _protection_price(
+                    risk.get("stopLoss"),
+                    str(risk.get("stopLossMode", "price")),
                     entry_price,
-                    conversion.position_value,
-                    metadata.trade_units_precision,
-                    account.nav,
-                    margin_available=account.margin_available,
-                    margin_rate=metadata.margin_rate,
-                    gbp_to_account_rate=gbp_to_account_rate,
-                ),
-            ]
-            if maximum_order_units is not None:
-                unit_limits.append(maximum_order_units)
-            if remaining_position_units is not None:
-                unit_limits.append(remaining_position_units)
-            units = min(unit_limits)
-            units = int(units)
+                    metadata,
+                    side,
+                    is_stop=True,
+                )
+                take_profit = _protection_price(
+                    risk.get("takeProfit"),
+                    str(risk.get("takeProfitMode", "price")),
+                    entry_price,
+                    metadata,
+                    side,
+                    is_stop=False,
+                )
+                risk_units = units_for_fixed_risk(
+                    account_equity=account.nav,
+                    risk_fraction=risk_fraction,
+                    entry_price=entry_price,
+                    stop_price=stop_price,
+                    instrument=metadata,
+                    quote_to_account_rate=conversion.account_loss,
+                )
+                unit_limits = [
+                    units,
+                    risk_units,
+                    depth_units,
+                    _max_exposure_units(
+                        risk.get("maxExposure"),
+                        str(risk.get("maxExposureMode", "margin_percent")),
+                        entry_price,
+                        conversion.position_value,
+                        metadata.trade_units_precision,
+                        account.nav,
+                        margin_available=account.margin_available,
+                        margin_rate=metadata.margin_rate,
+                        gbp_to_account_rate=gbp_to_account_rate,
+                    ),
+                ]
+                if maximum_order_units is not None:
+                    unit_limits.append(maximum_order_units)
+                if remaining_position_units is not None:
+                    unit_limits.append(remaining_position_units)
+                units = int(min(unit_limits))
         if units < int(metadata.minimum_trade_size):
             raise AutoExecutionError(
                 f"{pair} risk size, available market depth, or OANDA instrument limits "
@@ -1356,6 +1365,37 @@ def _depth_available_units(
     caps = [cap for cap in (available, visible if levels else None) if cap is not None]
     step = Decimal(1).scaleb(-units_precision)
     return int(min(caps).quantize(step, rounding=ROUND_DOWN))
+
+
+def _configured_entry_price(
+    price: OandaPrice,
+    side: str,
+    source: str,
+    order_book_level: int,
+) -> Decimal:
+    if source == "market":
+        return price.price_for_side(side)
+    if source == "order_book":
+        return price.price_for_side(side)
+    if source != "order_book_level":
+        raise AutoExecutionError(f"Unsupported account-wide entry price source: {source}")
+    if (
+        isinstance(order_book_level, bool)
+        or not isinstance(order_book_level, int)
+        or not 1 <= order_book_level <= 10
+    ):
+        raise AutoExecutionError("Order-book row must be between 1 and 10")
+    levels = price.asks if side == "long" else price.bids
+    try:
+        selected_price = levels[order_book_level - 1][0]
+    except IndexError as exc:
+        raise AutoExecutionError(
+            f"OANDA returned only {len(levels)} {side} price levels; "
+            f"configured order-book row {order_book_level} is unavailable"
+        ) from exc
+    if not selected_price.is_finite() or selected_price <= 0:
+        raise AutoExecutionError("OANDA returned an invalid configured order-book price")
+    return selected_price
 
 
 def _depth_execution_price(price: OandaPrice, side: str, units: int) -> Decimal:
