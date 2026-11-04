@@ -181,6 +181,19 @@ function formatFastTradeCountdown(milliseconds: number): string {
   return `${minutes}:${String(totalSeconds % 60).padStart(2, '0')}`
 }
 
+function getOrderBookDistance(price: string, marketPrice: number, pipSize: number) {
+  const levelPrice = Number(price)
+  if (!Number.isFinite(levelPrice) || !Number.isFinite(marketPrice) || marketPrice <= 0 || !Number.isFinite(pipSize) || pipSize <= 0) {
+    return null
+  }
+  const difference = levelPrice - marketPrice
+  const signed = (value: number, digits: number) => `${value > 0 ? '+' : ''}${value.toFixed(digits)}`
+  return {
+    pips: signed(difference / pipSize, 2),
+    percent: `${signed((difference / marketPrice) * 100, 4)}%`,
+  }
+}
+
 function formatExecutionResultStatus(status: string): { label: string; icon: string; tone: string } {
   const normalized = status.toLowerCase()
   const knownStatuses: Record<string, { label: string; icon: string; tone: string }> = {
@@ -433,6 +446,9 @@ export function DashboardPage() {
 
   const entryPrice = brokerQuote ? Number(side === 'BUY' ? brokerQuote.ask : brokerQuote.bid) : Number.NaN
   const pricePrecision = brokerQuote?.displayPrecision ?? (instrument.endsWith('/JPY') ? 3 : 5)
+  const orderBookMarketPrice = brokerQuote
+    ? (Number(brokerQuote.bid) + Number(brokerQuote.ask)) / 2
+    : Number.NaN
   const activeEntryPrice = orderType === 'limit' ? Number(limitPrice) : entryPrice
   const pipSize = Number(brokerQuote?.pipSize ?? (instrument.endsWith('/JPY') ? 0.01 : 0.0001))
   const modifyPipSize = Number(modifyPositionQuoteQuery.data?.pipSize)
@@ -1752,7 +1768,7 @@ export function DashboardPage() {
               <p className="dom-note">{brokerQuote?.bids?.length || brokerQuote?.asks?.length ? 'Broker-provided price/liquidity levels; not a centralized FX order book. Select a row to create a limit order at that price.' : 'No depth was returned by the broker. Suggested fallback: selectable top Bid/Ask only; volume is unavailable.'}</p>
               <div className="position-table-scroll">
                 <table className="positions-table dom-table">
-                  <thead><tr><th>Buy units</th><th>Price</th><th>Sell units</th></tr></thead>
+                  <thead><tr><th>Buy units</th><th>Price</th><th>Distance from mid</th><th>Sell units</th></tr></thead>
                   <tbody>
                     {(brokerQuote?.asks?.length
                       ? [...brokerQuote.asks].sort((a, b) => Number(b.price) - Number(a.price)).slice(0, 5)
@@ -1761,10 +1777,14 @@ export function DashboardPage() {
                       <tr key={`ask-${index}`} className="dom-ask-row">
                         <td>{Number.isFinite(Number(level.units)) ? Number(level.units).toLocaleString() : level.units}</td>
                         <td><button type="button" onClick={() => { setSide('BUY'); setOrderType('limit'); setLimitPrice(level.price) }}>{Number(level.price).toFixed(pricePrecision)}</button></td>
+                        <td>{(() => {
+                          const distance = getOrderBookDistance(level.price, orderBookMarketPrice, pipSize)
+                          return distance ? <span className="dom-distance"><strong>{distance.pips} pips</strong><small>{distance.percent}</small></span> : '—'
+                        })()}</td>
                         <td>—</td>
                       </tr>
                     ))}
-                    <tr className="dom-spread-row"><td colSpan={3}>Spread {displayQuote ? Number(displayQuote.spread).toFixed(pricePrecision) : '—'}</td></tr>
+                    <tr className="dom-spread-row"><td colSpan={4}>Mid-market {Number.isFinite(orderBookMarketPrice) ? orderBookMarketPrice.toFixed(pricePrecision) : '—'} · Spread {displayQuote ? Number(displayQuote.spread).toFixed(pricePrecision) : '—'}</td></tr>
                     {(brokerQuote?.bids?.length
                       ? [...brokerQuote.bids].sort((a, b) => Number(b.price) - Number(a.price)).slice(0, 5)
                       : brokerQuote ? [{ price: brokerQuote.bid, units: '—' }] : []
@@ -1772,10 +1792,14 @@ export function DashboardPage() {
                       <tr key={`bid-${index}`} className="dom-bid-row">
                         <td>—</td>
                         <td><button type="button" onClick={() => { setSide('SELL'); setOrderType('limit'); setLimitPrice(level.price) }}>{Number(level.price).toFixed(pricePrecision)}</button></td>
+                        <td>{(() => {
+                          const distance = getOrderBookDistance(level.price, orderBookMarketPrice, pipSize)
+                          return distance ? <span className="dom-distance"><strong>{distance.pips} pips</strong><small>{distance.percent}</small></span> : '—'
+                        })()}</td>
                         <td>{Number.isFinite(Number(level.units)) ? Number(level.units).toLocaleString() : level.units}</td>
                       </tr>
                     ))}
-                    {!brokerQuote && <tr><td colSpan={3} className="empty-cell">Waiting for live broker levels…</td></tr>}
+                    {!brokerQuote && <tr><td colSpan={4} className="empty-cell">Waiting for live broker levels…</td></tr>}
                   </tbody>
                 </table>
               </div>
