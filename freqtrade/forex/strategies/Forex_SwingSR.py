@@ -117,12 +117,12 @@ class ForexSwingSRStrategy(IStrategy):
     minimal_roi: dict[str, float] = {}
     stoploss = -0.08
 
-    enable_breakout_entries = BooleanParameter(default=True, space="buy", optimize=False)
-    enable_bounce_entries = BooleanParameter(default=False, space="buy", optimize=False)
-    enable_role_retest_entries = BooleanParameter(default=False, space="buy", optimize=False)
-    enable_breakout_exits = BooleanParameter(default=True, space="sell", optimize=False)
-    enable_bounce_exits = BooleanParameter(default=False, space="sell", optimize=False)
-    enable_role_retest_exits = BooleanParameter(default=False, space="sell", optimize=False)
+    enable_breakout_entries = BooleanParameter(default=True, space="buy", optimize=True)
+    enable_bounce_entries = BooleanParameter(default=False, space="buy", optimize=True)
+    enable_role_retest_entries = BooleanParameter(default=False, space="buy", optimize=True)
+    enable_breakout_exits = BooleanParameter(default=True, space="sell", optimize=True)
+    enable_bounce_exits = BooleanParameter(default=False, space="sell", optimize=True)
+    enable_role_retest_exits = BooleanParameter(default=False, space="sell", optimize=True)
     swing_left_bars = IntParameter(3, 30, default=8, space="buy")
     swing_right_bars = IntParameter(2, 20, default=5, space="buy")
     atr_period = IntParameter(7, 40, default=14, space="buy")
