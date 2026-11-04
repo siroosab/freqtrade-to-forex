@@ -1,7 +1,12 @@
 import numpy as np
 import pandas as pd
 
-from freqtrade.forex.strategies.Forex_SwingSR import _swing_trend_direction
+from freqtrade.forex.strategies.Forex_SwingSR import (
+    _confirmed_level_touch_count,
+    _confirmed_trendline,
+    _cooldown_entries,
+    _swing_trend_direction,
+)
 from freqtrade.forex.strategy_execution import load_strategy
 from freqtrade.plot.plotting import generate_candlestick_graph
 
@@ -68,6 +73,10 @@ def test_indicator_prefix_does_not_depend_on_future_candles():
         "confirmed_swing_high",
         "confirmed_swing_low",
         "swing_trend",
+        "support_touch_count",
+        "resistance_touch_count",
+        "swing_support",
+        "swing_resistance",
         "support_trendline",
         "resistance_trendline",
         "breakout_long",
@@ -89,6 +98,93 @@ def test_swing_trend_direction_uses_only_confirmed_pivot_structure():
     trend = _swing_trend_direction(high_events, low_events)
 
     assert trend.tolist() == [0, 0, 0, -1, -1]
+
+
+def test_levels_need_repeated_nearby_confirmed_pivots():
+    index = pd.RangeIndex(4)
+    pivots = pd.Series([10.0, 10.1, 12.0, 12.1], index=index)
+    atr = pd.Series([0.5] * 4, index=index)
+
+    touch_count = _confirmed_level_touch_count(
+        pivots,
+        atr,
+        tolerance_atr=0.3,
+        lookback_bars=3,
+    )
+
+    assert touch_count.tolist() == [1, 2, 1, 2]
+
+
+def test_trendline_expires_after_its_short_active_segment():
+    events = pd.Series(
+        [np.nan, np.nan, np.nan, np.nan, np.nan, 10.0, np.nan, np.nan, 11.0,
+         np.nan, np.nan, 12.0]
+        + [np.nan] * 18
+    )
+    atr = pd.Series([1.0] * len(events))
+
+    line, plot_line = _confirmed_trendline(
+        events,
+        right_bars=2,
+        plot_segment_bars=18,
+        rising=True,
+        atr=atr,
+        touch_tolerance_atr=0.1,
+        minimum_touches=3,
+        lookback_bars=40,
+    )
+
+    assert np.isfinite(line.iloc[11])
+    assert np.isfinite(line.iloc[28])
+    assert pd.isna(line.iloc[29])
+    pd.testing.assert_series_equal(line, plot_line)
+
+    two_point_line, _ = _confirmed_trendline(
+        events.iloc[:9],
+        right_bars=2,
+        plot_segment_bars=18,
+        rising=True,
+        atr=atr.iloc[:9],
+        touch_tolerance_atr=0.1,
+        minimum_touches=3,
+        lookback_bars=40,
+    )
+    assert two_point_line.isna().all()
+
+
+def test_same_side_entries_wait_for_cooldown_after_exit_signal():
+    index = pd.RangeIndex(7)
+    signals = pd.Series([True] * 7, index=index)
+    exits = pd.Series([False, False, True, False, False, False, False], index=index)
+
+    result = _cooldown_entries(signals, exits, cooldown_bars=3)
+
+    assert result.tolist() == [True, True, False, False, False, False, True]
+
+
+def test_entry_logic_applies_same_direction_cooldown_after_failed_breakout():
+    strategy = load_strategy("ForexSwingSRStrategy", "15m", "EUR/USD")
+    length = 11
+    dataframe = pd.DataFrame(
+        {
+            "close": [10.0] * length,
+            "long_entry_stop": [9.0] * length,
+            "short_entry_stop": [11.0] * length,
+            "breakout_long": [True] * length,
+            "breakout_short": [False] * length,
+            "failed_long_breakout": [False, True] + [False] * (length - 2),
+            "failed_short_breakout": [False] * length,
+            "role_retest_long": [False] * length,
+            "role_retest_short": [False] * length,
+            "bounce_long": [False] * length,
+            "bounce_short": [False] * length,
+            "swing_trend": [0] * length,
+        }
+    )
+
+    result = strategy.populate_entry_trend(dataframe, {"pair": "EUR/USD"})
+
+    assert result["enter_long"].tolist() == [True] + [False] * 9 + [True]
 
 
 def test_chart_levels_are_short_segments_not_full_width_lines():
@@ -137,9 +233,22 @@ def test_strategy_exposes_tunable_parameters_and_risk_defaults():
     assert strategy.enable_breakout_exits.value
     assert not strategy.enable_bounce_exits.value
     assert not strategy.enable_role_retest_exits.value
+    for name in (
+        "enable_breakout_entries",
+        "enable_bounce_entries",
+        "enable_role_retest_entries",
+        "enable_breakout_exits",
+        "enable_bounce_exits",
+        "enable_role_retest_exits",
+    ):
+        assert not getattr(strategy, name).optimize
     assert strategy.swing_left_bars.value == 8
     assert strategy.swing_right_bars.value == 5
     assert strategy.stop_buffer_atr.value == 1.0
+    assert strategy.minimum_level_touches.value == 2
+    assert strategy.minimum_trendline_touches.value == 3
+    assert strategy.level_lookback_bars.value == 200
+    assert strategy.reentry_cooldown_bars.value == 8
     assert strategy.use_custom_stoploss
     assert strategy.hyperopt_search_bounds["swing_right_bars"] == (2, 20)
     assert strategy.hyperopt_search_bounds["stop_buffer_atr"] == (0.25, 2.5)
@@ -153,6 +262,11 @@ def test_strategy_exposes_tunable_parameters_and_risk_defaults():
             "breakout_buffer_atr",
             "reclaim_buffer_atr",
             "stop_buffer_atr",
+            "level_touch_tolerance_atr",
+            "minimum_level_touches",
+            "minimum_trendline_touches",
+            "level_lookback_bars",
+            "reentry_cooldown_bars",
         )
     )
 
@@ -176,13 +290,14 @@ def test_default_entries_and_exits_use_only_support_resistance_breaks():
         }
     )
 
+    strategy.enable_breakout_exits.value = False
     entries = strategy.populate_entry_trend(dataframe.copy(), {"pair": "EUR/USD"})
     exits = strategy.populate_exit_trend(entries, {"pair": "EUR/USD"})
 
     assert entries["enter_long"].tolist() == [False, False, True, False]
     assert entries["enter_short"].tolist() == [False, False, False, True]
-    assert exits["exit_long"].tolist() == [False, False, False, True]
-    assert exits["exit_short"].tolist() == [False, False, True, False]
+    assert not exits["exit_long"].any()
+    assert not exits["exit_short"].any()
 
 
 def test_bounce_and_role_retest_signals_are_opt_in():
@@ -193,8 +308,7 @@ def test_bounce_and_role_retest_signals_are_opt_in():
         parameter_values={
             "enable_bounce_entries": True,
             "enable_role_retest_entries": True,
-            "enable_bounce_exits": True,
-            "enable_role_retest_exits": True,
+            "enable_breakout_exits": False,
         },
     )
     dataframe = pd.DataFrame(
@@ -219,12 +333,34 @@ def test_bounce_and_role_retest_signals_are_opt_in():
 
     assert entries["enter_long"].tolist() == [True, False, True, False]
     assert entries["enter_short"].tolist() == [False, True, False, True]
-    assert exits["exit_long"].tolist() == [False, True, False, True]
-    assert exits["exit_short"].tolist() == [True, False, True, False]
+    assert not exits["exit_long"].any()
+    assert not exits["exit_short"].any()
+
+
+def test_default_exit_signals_use_opposite_breakout_and_failed_breakout_only():
+    strategy = load_strategy("ForexSwingSRStrategy", "15m", "EUR/USD")
+    dataframe = pd.DataFrame(
+        {
+            "breakout_long": [False, True, False],
+            "breakout_short": [False, False, True],
+            "failed_long_breakout": [False, False, True],
+            "failed_short_breakout": [False, True, False],
+            "role_retest_long": [True, False, False],
+            "role_retest_short": [False, True, False],
+            "bounce_long": [True, False, False],
+            "bounce_short": [False, True, False],
+        }
+    )
+
+    exits = strategy.populate_exit_trend(dataframe, {"pair": "EUR/USD"})
+
+    assert exits["exit_long"].tolist() == [False, False, True]
+    assert exits["exit_short"].tolist() == [False, True, False]
 
 
 def test_countertrend_entries_are_limited_to_one_per_trend_regime():
     strategy = load_strategy("ForexSwingSRStrategy", "15m", "EUR/USD")
+    strategy.enable_breakout_exits.value = False
     dataframe = pd.DataFrame(
         {
             "close": [10.0] * 8,
@@ -236,6 +372,8 @@ def test_countertrend_entries_are_limited_to_one_per_trend_regime():
             "role_retest_short": [False] * 8,
             "bounce_long": [False] * 8,
             "bounce_short": [False] * 8,
+            "failed_long_breakout": [False] * 8,
+            "failed_short_breakout": [False] * 8,
             "swing_trend": [-1, -1, -1, 0, 1, 1, 1, 1],
         }
     )

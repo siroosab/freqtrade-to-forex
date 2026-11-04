@@ -23,30 +23,50 @@ def _confirmed_trendline(
     right_bars: int,
     plot_segment_bars: int,
     rising: bool,
+    atr: Series,
+    touch_tolerance_atr: float,
+    minimum_touches: int,
+    lookback_bars: int,
 ) -> tuple[Series, Series]:
-    """Build a trendline from the latest two confirmed swings, never backdating it."""
+    """Build a short trendline only when a third confirmed swing validates both anchors."""
     values = swing_events.to_numpy(dtype=float)
+    atr_values = atr.to_numpy(dtype=float)
     line_values = np.full(len(values), np.nan, dtype=float)
     plot_values = np.full(len(values), np.nan, dtype=float)
-    points: list[tuple[int, float]] = []
+    points: list[tuple[int, int, float]] = []
 
     for index, value in enumerate(values):
         if np.isfinite(value):
-            points.append((index - right_bars, float(value)))
+            points.append((index, index - right_bars, float(value)))
+        points = [
+            point for point in points if index - point[0] < lookback_bars
+        ]
 
         if len(points) < 2:
             continue
 
-        (first_index, first_price), (second_index, second_price) = points[-2:]
+        (_, first_index, first_price), (_, second_index, second_price) = points[-2:]
         slope = (second_price - first_price) / (second_index - first_index)
         if (rising and slope <= 0.0) or (not rising and slope >= 0.0):
+            continue
+
+        touches = 0
+        for confirmation_index, pivot_index, price in points:
+            point_atr = atr_values[confirmation_index]
+            if not np.isfinite(point_atr):
+                continue
+            projected_price = second_price + slope * (pivot_index - second_index)
+            if abs(price - projected_price) <= point_atr * touch_tolerance_atr:
+                touches += 1
+        if touches < minimum_touches:
             continue
 
         line_value = second_price + slope * (index - second_index)
         if line_value <= 0.0:
             continue
-        line_values[index] = line_value
-        if index - (second_index + right_bars) < plot_segment_bars:
+        line_age = index - (second_index + right_bars)
+        if line_age < plot_segment_bars:
+            line_values[index] = line_value
             plot_values[index] = line_value
 
     return (
@@ -103,6 +123,75 @@ def _limit_countertrend_repeats(signals: Series, trend: Series, direction: int) 
     return Series(allowed, index=signals.index)
 
 
+def _confirmed_level_touch_count(
+    swing_events: Series,
+    atr: Series,
+    tolerance_atr: float,
+    lookback_bars: int,
+) -> Series:
+    """Count recent confirmed pivots clustered around the latest pivot price."""
+    events = swing_events.to_numpy(dtype=float)
+    atr_values = atr.to_numpy(dtype=float)
+    counts = np.zeros(len(events), dtype=np.int16)
+    points: list[tuple[int, float]] = []
+
+    for index, value in enumerate(events):
+        if np.isfinite(value):
+            points.append((index, float(value)))
+        points = [
+            (point_index, price)
+            for point_index, price in points
+            if index - point_index < lookback_bars
+        ]
+        if not points or not np.isfinite(atr_values[index]):
+            continue
+
+        reference = points[-1][1]
+        tolerance = atr_values[index] * tolerance_atr
+        counts[index] = sum(abs(price - reference) <= tolerance for _, price in points)
+
+    return Series(counts, index=swing_events.index)
+
+
+def _cooldown_entries(signals: Series, exit_signals: Series, cooldown_bars: int) -> Series:
+    """Block same-direction entries on and shortly after a corresponding exit."""
+    signal_values = signals.fillna(False).to_numpy(dtype=bool)
+    exit_values = exit_signals.fillna(False).to_numpy(dtype=bool)
+    allowed = np.zeros(len(signal_values), dtype=bool)
+    cooldown_remaining = 0
+
+    for index, (signal, exit_signal) in enumerate(zip(signal_values, exit_values, strict=True)):
+        if exit_signal:
+            cooldown_remaining = cooldown_bars + 1
+        if signal and cooldown_remaining == 0:
+            allowed[index] = True
+        if cooldown_remaining > 0:
+            cooldown_remaining -= 1
+
+    return Series(allowed, index=signals.index)
+
+
+def _exit_signals(dataframe: DataFrame, strategy: "ForexSwingSRStrategy") -> tuple[Series, Series]:
+    long_exit = pd.Series(False, index=dataframe.index)
+    short_exit = pd.Series(False, index=dataframe.index)
+    if strategy.enable_breakout_exits.value:
+        long_exit |= (
+            dataframe["breakout_short"].fillna(False)
+            | dataframe["failed_long_breakout"].fillna(False)
+        )
+        short_exit |= (
+            dataframe["breakout_long"].fillna(False)
+            | dataframe["failed_short_breakout"].fillna(False)
+        )
+    if strategy.enable_role_retest_exits.value:
+        long_exit |= dataframe["role_retest_short"].fillna(False)
+        short_exit |= dataframe["role_retest_long"].fillna(False)
+    if strategy.enable_bounce_exits.value:
+        long_exit |= dataframe["bounce_short"].fillna(False)
+        short_exit |= dataframe["bounce_long"].fillna(False)
+    return long_exit, short_exit
+
+
 class ForexSwingSRStrategy(IStrategy):
     """Trade confirmed swing levels and short trendline segments in both directions."""
 
@@ -117,12 +206,12 @@ class ForexSwingSRStrategy(IStrategy):
     minimal_roi: dict[str, float] = {}
     stoploss = -0.08
 
-    enable_breakout_entries = BooleanParameter(default=True, space="buy", optimize=True)
-    enable_bounce_entries = BooleanParameter(default=False, space="buy", optimize=True)
-    enable_role_retest_entries = BooleanParameter(default=False, space="buy", optimize=True)
-    enable_breakout_exits = BooleanParameter(default=True, space="sell", optimize=True)
-    enable_bounce_exits = BooleanParameter(default=False, space="sell", optimize=True)
-    enable_role_retest_exits = BooleanParameter(default=False, space="sell", optimize=True)
+    enable_breakout_entries = BooleanParameter(default=True, space="buy", optimize=False)
+    enable_bounce_entries = BooleanParameter(default=False, space="buy", optimize=False)
+    enable_role_retest_entries = BooleanParameter(default=False, space="buy", optimize=False)
+    enable_breakout_exits = BooleanParameter(default=True, space="sell", optimize=False)
+    enable_bounce_exits = BooleanParameter(default=False, space="sell", optimize=False)
+    enable_role_retest_exits = BooleanParameter(default=False, space="sell", optimize=False)
     swing_left_bars = IntParameter(3, 30, default=8, space="buy")
     swing_right_bars = IntParameter(2, 20, default=5, space="buy")
     atr_period = IntParameter(7, 40, default=14, space="buy")
@@ -130,6 +219,13 @@ class ForexSwingSRStrategy(IStrategy):
     breakout_buffer_atr = DecimalParameter(0.05, 0.8, default=0.2, decimals=2, space="buy")
     reclaim_buffer_atr = DecimalParameter(0.0, 0.5, default=0.1, decimals=2, space="buy")
     stop_buffer_atr = DecimalParameter(0.25, 2.5, default=1.0, decimals=2, space="sell")
+    level_touch_tolerance_atr = DecimalParameter(
+        0.1, 0.75, default=0.3, decimals=2, space="buy"
+    )
+    minimum_level_touches = IntParameter(2, 4, default=2, space="buy")
+    minimum_trendline_touches = IntParameter(3, 5, default=3, space="buy")
+    level_lookback_bars = IntParameter(40, 400, default=200, space="buy")
+    reentry_cooldown_bars = IntParameter(2, 48, default=8, space="buy")
 
     hyperopt_search_bounds = {
         "swing_left_bars": (3, 30),
@@ -139,6 +235,11 @@ class ForexSwingSRStrategy(IStrategy):
         "breakout_buffer_atr": (0.05, 0.8),
         "reclaim_buffer_atr": (0.0, 0.5),
         "stop_buffer_atr": (0.25, 2.5),
+        "level_touch_tolerance_atr": (0.1, 0.75),
+        "minimum_level_touches": (2, 4),
+        "minimum_trendline_touches": (3, 5),
+        "level_lookback_bars": (40, 400),
+        "reentry_cooldown_bars": (2, 48),
     }
 
     plot_segment_bars = 18
@@ -199,34 +300,74 @@ class ForexSwingSRStrategy(IStrategy):
         dataframe["confirmed_swing_low"] = confirmed_low
         dataframe["swing_trend"] = _swing_trend_direction(confirmed_high, confirmed_low)
 
-        swing_resistance = confirmed_high.ffill()
-        swing_support = confirmed_low.ffill()
+        touch_tolerance = float(self.level_touch_tolerance_atr.value)
+        touch_lookback = int(self.level_lookback_bars.value)
+        minimum_touches = int(self.minimum_level_touches.value)
+        support_touches = _confirmed_level_touch_count(
+            confirmed_low,
+            atr,
+            touch_tolerance,
+            touch_lookback,
+        )
+        resistance_touches = _confirmed_level_touch_count(
+            confirmed_high,
+            atr,
+            touch_tolerance,
+            touch_lookback,
+        )
+        dataframe["support_touch_count"] = support_touches
+        dataframe["resistance_touch_count"] = resistance_touches
+
+        swing_resistance = confirmed_high.where(resistance_touches >= minimum_touches).ffill()
+        swing_support = confirmed_low.where(support_touches >= minimum_touches).ffill()
         support_trendline, plot_uptrend = _confirmed_trendline(
             confirmed_low,
             right_bars,
             self.plot_segment_bars,
             rising=True,
+            atr=atr,
+            touch_tolerance_atr=touch_tolerance,
+            minimum_touches=int(self.minimum_trendline_touches.value),
+            lookback_bars=touch_lookback,
         )
         resistance_trendline, plot_downtrend = _confirmed_trendline(
             confirmed_high,
             right_bars,
             self.plot_segment_bars,
             rising=False,
+            atr=atr,
+            touch_tolerance_atr=touch_tolerance,
+            minimum_touches=int(self.minimum_trendline_touches.value),
+            lookback_bars=touch_lookback,
         )
-        dataframe["swing_support"] = swing_support
-        dataframe["swing_resistance"] = swing_resistance
         dataframe["support_trendline"] = support_trendline
         dataframe["resistance_trendline"] = resistance_trendline
 
         bar_index = np.arange(len(dataframe), dtype=float)
         support_confirmed_at = Series(
-            np.where(confirmed_low.notna(), bar_index, np.nan),
+            np.where(
+                confirmed_low.notna() & (support_touches >= minimum_touches),
+                bar_index,
+                np.nan,
+            ),
             index=dataframe.index,
         ).ffill()
         resistance_confirmed_at = Series(
-            np.where(confirmed_high.notna(), bar_index, np.nan),
+            np.where(
+                (confirmed_high.notna()) & (resistance_touches >= minimum_touches),
+                bar_index,
+                np.nan,
+            ),
             index=dataframe.index,
         ).ffill()
+        swing_support = swing_support.where(
+            (bar_index - support_confirmed_at) < touch_lookback
+        )
+        swing_resistance = swing_resistance.where(
+            (bar_index - resistance_confirmed_at) < touch_lookback
+        )
+        dataframe["swing_support"] = swing_support
+        dataframe["swing_resistance"] = swing_resistance
         recent_support = (bar_index - support_confirmed_at) < self.plot_segment_bars
         recent_resistance = (bar_index - resistance_confirmed_at) < self.plot_segment_bars
         dataframe["plot_support"] = swing_support.where(recent_support)
@@ -425,6 +566,10 @@ class ForexSwingSRStrategy(IStrategy):
         trend = pd.to_numeric(dataframe["swing_trend"], errors="coerce").fillna(0).astype("int8")
         long_signal = _limit_countertrend_repeats(long_signal, trend, direction=-1)
         short_signal = _limit_countertrend_repeats(short_signal, trend, direction=1)
+        long_exit, short_exit = _exit_signals(dataframe, self)
+        cooldown_bars = int(self.reentry_cooldown_bars.value)
+        long_signal = _cooldown_entries(long_signal, long_exit, cooldown_bars)
+        short_signal = _cooldown_entries(short_signal, short_exit, cooldown_bars)
 
         dataframe["enter_long"] = long_signal.fillna(False).astype(bool)
         dataframe["enter_short"] = short_signal.fillna(False).astype(bool)
@@ -433,23 +578,7 @@ class ForexSwingSRStrategy(IStrategy):
         return dataframe
 
     def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        long_exit = pd.Series(False, index=dataframe.index)
-        short_exit = pd.Series(False, index=dataframe.index)
-        if self.enable_breakout_exits.value:
-            long_exit |= (
-                dataframe["breakout_short"].fillna(False)
-                | dataframe["failed_long_breakout"].fillna(False)
-            )
-            short_exit |= (
-                dataframe["breakout_long"].fillna(False)
-                | dataframe["failed_short_breakout"].fillna(False)
-            )
-        if self.enable_role_retest_exits.value:
-            long_exit |= dataframe["role_retest_short"].fillna(False)
-            short_exit |= dataframe["role_retest_long"].fillna(False)
-        if self.enable_bounce_exits.value:
-            long_exit |= dataframe["bounce_short"].fillna(False)
-            short_exit |= dataframe["bounce_long"].fillna(False)
+        long_exit, short_exit = _exit_signals(dataframe, self)
         dataframe["exit_long"] = long_exit.fillna(False).astype(bool)
         dataframe["exit_short"] = short_exit.fillna(False).astype(bool)
         dataframe.loc[dataframe["exit_long"], "exit_tag"] = "sr_reversal_or_failed_breakout"
