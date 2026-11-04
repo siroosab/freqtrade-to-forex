@@ -5,6 +5,7 @@ from freqtrade.forex.strategies.Forex_SwingSR import (
     _confirmed_level_touch_count,
     _confirmed_trendline,
     _cooldown_entries,
+    _limit_countertrend_repeats,
     _swing_trend_direction,
 )
 from freqtrade.forex.strategy_execution import load_strategy
@@ -162,6 +163,21 @@ def test_same_side_entries_wait_for_cooldown_after_exit_signal():
     assert result.tolist() == [True, True, False, False, False, False, True]
 
 
+def test_countertrend_entries_can_recur_after_configured_spacing():
+    index = pd.RangeIndex(8)
+    signals = pd.Series([True] * 8, index=index)
+    trend = pd.Series([1] * 7 + [0], index=index)
+
+    result = _limit_countertrend_repeats(
+        signals,
+        trend,
+        direction=1,
+        cooldown_bars=3,
+    )
+
+    assert result.tolist() == [True, False, False, True, False, False, True, True]
+
+
 def test_entry_logic_applies_same_direction_cooldown_after_failed_breakout():
     strategy = load_strategy("ForexSwingSRStrategy", "15m", "EUR/USD")
     length = 11
@@ -184,7 +200,7 @@ def test_entry_logic_applies_same_direction_cooldown_after_failed_breakout():
 
     result = strategy.populate_entry_trend(dataframe, {"pair": "EUR/USD"})
 
-    assert result["enter_long"].tolist() == [True] + [False] * 9 + [True]
+    assert result["enter_long"].tolist() == [True] + [False] * 4 + [True] * 6
 
 
 def test_chart_levels_are_short_segments_not_full_width_lines():
@@ -242,13 +258,17 @@ def test_strategy_exposes_tunable_parameters_and_risk_defaults():
         "enable_role_retest_exits",
     ):
         assert not getattr(strategy, name).optimize
-    assert strategy.swing_left_bars.value == 8
-    assert strategy.swing_right_bars.value == 5
+    assert strategy.swing_right_bars.value == 3
+    assert strategy.swing_left_bars.value == 5
+    assert strategy.entry_zone_atr.value == 0.75
+    assert strategy.breakout_buffer_atr.value == 0.12
     assert strategy.stop_buffer_atr.value == 1.0
+    assert strategy.level_touch_tolerance_atr.value == 0.5
     assert strategy.minimum_level_touches.value == 2
     assert strategy.minimum_trendline_touches.value == 3
-    assert strategy.level_lookback_bars.value == 200
-    assert strategy.reentry_cooldown_bars.value == 8
+    assert strategy.level_lookback_bars.value == 300
+    assert strategy.reentry_cooldown_bars.value == 3
+    assert strategy.countertrend_cooldown_bars.value == 12
     assert strategy.use_custom_stoploss
     assert strategy.hyperopt_search_bounds["swing_right_bars"] == (2, 20)
     assert strategy.hyperopt_search_bounds["stop_buffer_atr"] == (0.25, 2.5)
@@ -267,6 +287,7 @@ def test_strategy_exposes_tunable_parameters_and_risk_defaults():
             "minimum_trendline_touches",
             "level_lookback_bars",
             "reentry_cooldown_bars",
+            "countertrend_cooldown_bars",
         )
     )
 
@@ -358,7 +379,7 @@ def test_default_exit_signals_use_opposite_breakout_and_failed_breakout_only():
     assert exits["exit_short"].tolist() == [False, True, False]
 
 
-def test_countertrend_entries_are_limited_to_one_per_trend_regime():
+def test_countertrend_entries_are_spaced_within_trend_regimes():
     strategy = load_strategy("ForexSwingSRStrategy", "15m", "EUR/USD")
     strategy.enable_breakout_exits.value = False
     dataframe = pd.DataFrame(

@@ -101,23 +101,30 @@ def _swing_trend_direction(high_events: Series, low_events: Series) -> Series:
     return Series(directions, index=high_events.index)
 
 
-def _limit_countertrend_repeats(signals: Series, trend: Series, direction: int) -> Series:
-    """Allow one countertrend signal per uninterrupted confirmed swing-trend regime."""
+def _limit_countertrend_repeats(
+    signals: Series,
+    trend: Series,
+    direction: int,
+    cooldown_bars: int,
+) -> Series:
+    """Space countertrend signals while allowing later entries in the same regime."""
     signal_values = signals.fillna(False).to_numpy(dtype=bool)
     trend_values = trend.to_numpy(dtype=np.int8)
     allowed = np.zeros(len(signal_values), dtype=bool)
     previous_trend = 0
-    signaled_in_regime = False
+    last_countertrend_signal = -cooldown_bars
 
     for index, (signal, current_trend) in enumerate(zip(signal_values, trend_values, strict=True)):
         if current_trend != previous_trend:
-            signaled_in_regime = False
+            last_countertrend_signal = index - cooldown_bars
         if current_trend == direction and signal:
-            if not signaled_in_regime:
+            if index - last_countertrend_signal >= cooldown_bars:
                 allowed[index] = True
-                signaled_in_regime = True
+                last_countertrend_signal = index
         else:
             allowed[index] = signal and current_trend != direction
+            if current_trend != direction:
+                last_countertrend_signal = index - cooldown_bars
         previous_trend = int(current_trend)
 
     return Series(allowed, index=signals.index)
@@ -212,20 +219,21 @@ class ForexSwingSRStrategy(IStrategy):
     enable_breakout_exits = BooleanParameter(default=True, space="sell", optimize=False)
     enable_bounce_exits = BooleanParameter(default=False, space="sell", optimize=False)
     enable_role_retest_exits = BooleanParameter(default=False, space="sell", optimize=False)
-    swing_left_bars = IntParameter(3, 30, default=8, space="buy")
-    swing_right_bars = IntParameter(2, 20, default=5, space="buy")
+    swing_left_bars = IntParameter(3, 30, default=5, space="buy")
+    swing_right_bars = IntParameter(2, 20, default=3, space="buy")
     atr_period = IntParameter(7, 40, default=14, space="buy")
-    entry_zone_atr = DecimalParameter(0.1, 1.5, default=0.5, decimals=2, space="buy")
-    breakout_buffer_atr = DecimalParameter(0.05, 0.8, default=0.2, decimals=2, space="buy")
+    entry_zone_atr = DecimalParameter(0.1, 1.5, default=0.75, decimals=2, space="buy")
+    breakout_buffer_atr = DecimalParameter(0.05, 0.8, default=0.12, decimals=2, space="buy")
     reclaim_buffer_atr = DecimalParameter(0.0, 0.5, default=0.1, decimals=2, space="buy")
     stop_buffer_atr = DecimalParameter(0.25, 2.5, default=1.0, decimals=2, space="sell")
     level_touch_tolerance_atr = DecimalParameter(
-        0.1, 0.75, default=0.3, decimals=2, space="buy"
+        0.1, 0.75, default=0.5, decimals=2, space="buy"
     )
     minimum_level_touches = IntParameter(2, 4, default=2, space="buy")
     minimum_trendline_touches = IntParameter(3, 5, default=3, space="buy")
-    level_lookback_bars = IntParameter(40, 400, default=200, space="buy")
-    reentry_cooldown_bars = IntParameter(2, 48, default=8, space="buy")
+    level_lookback_bars = IntParameter(40, 400, default=300, space="buy")
+    reentry_cooldown_bars = IntParameter(2, 48, default=3, space="buy")
+    countertrend_cooldown_bars = IntParameter(2, 48, default=12, space="buy")
 
     hyperopt_search_bounds = {
         "swing_left_bars": (3, 30),
@@ -240,6 +248,7 @@ class ForexSwingSRStrategy(IStrategy):
         "minimum_trendline_touches": (3, 5),
         "level_lookback_bars": (40, 400),
         "reentry_cooldown_bars": (2, 48),
+        "countertrend_cooldown_bars": (2, 48),
     }
 
     plot_segment_bars = 18
@@ -564,8 +573,13 @@ class ForexSwingSRStrategy(IStrategy):
             & pd.to_numeric(dataframe["short_entry_stop"], errors="coerce").gt(dataframe["close"])
         )
         trend = pd.to_numeric(dataframe["swing_trend"], errors="coerce").fillna(0).astype("int8")
-        long_signal = _limit_countertrend_repeats(long_signal, trend, direction=-1)
-        short_signal = _limit_countertrend_repeats(short_signal, trend, direction=1)
+        countertrend_cooldown = int(self.countertrend_cooldown_bars.value)
+        long_signal = _limit_countertrend_repeats(
+            long_signal, trend, direction=-1, cooldown_bars=countertrend_cooldown
+        )
+        short_signal = _limit_countertrend_repeats(
+            short_signal, trend, direction=1, cooldown_bars=countertrend_cooldown
+        )
         long_exit, short_exit = _exit_signals(dataframe, self)
         cooldown_bars = int(self.reentry_cooldown_bars.value)
         long_signal = _cooldown_entries(long_signal, long_exit, cooldown_bars)
