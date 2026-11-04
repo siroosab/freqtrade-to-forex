@@ -10,7 +10,7 @@ from pandas import DataFrame, Series
 from freqtrade.forex.features import copy_strategy_parameters, rising_edge
 from freqtrade.persistence import Trade
 from freqtrade.strategy import (
-    CategoricalParameter,
+    BooleanParameter,
     DecimalParameter,
     IntParameter,
     IStrategy,
@@ -55,6 +55,54 @@ def _confirmed_trendline(
     )
 
 
+def _swing_trend_direction(high_events: Series, low_events: Series) -> Series:
+    """Classify confirmed higher-high/higher-low and lower-high/lower-low structure."""
+    high_values = high_events.to_numpy(dtype=float)
+    low_values = low_events.to_numpy(dtype=float)
+    directions = np.zeros(len(high_values), dtype=np.int8)
+    highs: list[float] = []
+    lows: list[float] = []
+
+    for index, (high_value, low_value) in enumerate(zip(high_values, low_values, strict=True)):
+        if np.isfinite(high_value):
+            highs.append(float(high_value))
+        if np.isfinite(low_value):
+            lows.append(float(low_value))
+        if len(highs) < 2 or len(lows) < 2:
+            continue
+
+        high_change = highs[-1] - highs[-2]
+        low_change = lows[-1] - lows[-2]
+        if high_change > 0.0 and low_change > 0.0:
+            directions[index] = 1
+        elif high_change < 0.0 and low_change < 0.0:
+            directions[index] = -1
+
+    return Series(directions, index=high_events.index)
+
+
+def _limit_countertrend_repeats(signals: Series, trend: Series, direction: int) -> Series:
+    """Allow one countertrend signal per uninterrupted confirmed swing-trend regime."""
+    signal_values = signals.fillna(False).to_numpy(dtype=bool)
+    trend_values = trend.to_numpy(dtype=np.int8)
+    allowed = np.zeros(len(signal_values), dtype=bool)
+    previous_trend = 0
+    signaled_in_regime = False
+
+    for index, (signal, current_trend) in enumerate(zip(signal_values, trend_values, strict=True)):
+        if current_trend != previous_trend:
+            signaled_in_regime = False
+        if current_trend == direction and signal:
+            if not signaled_in_regime:
+                allowed[index] = True
+                signaled_in_regime = True
+        else:
+            allowed[index] = signal and current_trend != direction
+        previous_trend = int(current_trend)
+
+    return Series(allowed, index=signals.index)
+
+
 class ForexSwingSRStrategy(IStrategy):
     """Trade confirmed swing levels and short trendline segments in both directions."""
 
@@ -69,9 +117,12 @@ class ForexSwingSRStrategy(IStrategy):
     minimal_roi: dict[str, float] = {}
     stoploss = -0.08
 
-    signal_mode = CategoricalParameter(
-        ["both", "bounce", "breakout"], default="both", space="buy"
-    )
+    enable_breakout_entries = BooleanParameter(default=True, space="buy", optimize=False)
+    enable_bounce_entries = BooleanParameter(default=False, space="buy", optimize=False)
+    enable_role_retest_entries = BooleanParameter(default=False, space="buy", optimize=False)
+    enable_breakout_exits = BooleanParameter(default=True, space="sell", optimize=False)
+    enable_bounce_exits = BooleanParameter(default=False, space="sell", optimize=False)
+    enable_role_retest_exits = BooleanParameter(default=False, space="sell", optimize=False)
     swing_left_bars = IntParameter(3, 30, default=8, space="buy")
     swing_right_bars = IntParameter(2, 20, default=5, space="buy")
     atr_period = IntParameter(7, 40, default=14, space="buy")
@@ -146,6 +197,7 @@ class ForexSwingSRStrategy(IStrategy):
         )
         dataframe["confirmed_swing_high"] = confirmed_high
         dataframe["confirmed_swing_low"] = confirmed_low
+        dataframe["swing_trend"] = _swing_trend_direction(confirmed_high, confirmed_low)
 
         swing_resistance = confirmed_high.ffill()
         swing_support = confirmed_low.ffill()
@@ -338,19 +390,30 @@ class ForexSwingSRStrategy(IStrategy):
         return dataframe
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        mode = self.signal_mode.value
-        allow_bounce = mode in {"both", "bounce"}
-        allow_breakout = mode in {"both", "breakout"}
         breakout_long = (
             dataframe["breakout_long"].fillna(False)
-            | dataframe["role_retest_long"].fillna(False)
-        ) if allow_breakout else False
+            if self.enable_breakout_entries.value
+            else pd.Series(False, index=dataframe.index)
+        )
         breakout_short = (
             dataframe["breakout_short"].fillna(False)
-            | dataframe["role_retest_short"].fillna(False)
-        ) if allow_breakout else False
-        bounce_long = dataframe["bounce_long"].fillna(False) if allow_bounce else False
-        bounce_short = dataframe["bounce_short"].fillna(False) if allow_bounce else False
+            if self.enable_breakout_entries.value
+            else pd.Series(False, index=dataframe.index)
+        )
+        if self.enable_role_retest_entries.value:
+            breakout_long |= dataframe["role_retest_long"].fillna(False)
+            breakout_short |= dataframe["role_retest_short"].fillna(False)
+
+        bounce_long = (
+            dataframe["bounce_long"].fillna(False)
+            if self.enable_bounce_entries.value
+            else pd.Series(False, index=dataframe.index)
+        )
+        bounce_short = (
+            dataframe["bounce_short"].fillna(False)
+            if self.enable_bounce_entries.value
+            else pd.Series(False, index=dataframe.index)
+        )
         long_signal = (
             (breakout_long | bounce_long)
             & pd.to_numeric(dataframe["long_entry_stop"], errors="coerce").lt(dataframe["close"])
@@ -359,6 +422,9 @@ class ForexSwingSRStrategy(IStrategy):
             (breakout_short | bounce_short)
             & pd.to_numeric(dataframe["short_entry_stop"], errors="coerce").gt(dataframe["close"])
         )
+        trend = pd.to_numeric(dataframe["swing_trend"], errors="coerce").fillna(0).astype("int8")
+        long_signal = _limit_countertrend_repeats(long_signal, trend, direction=-1)
+        short_signal = _limit_countertrend_repeats(short_signal, trend, direction=1)
 
         dataframe["enter_long"] = long_signal.fillna(False).astype(bool)
         dataframe["enter_short"] = short_signal.fillna(False).astype(bool)
@@ -367,18 +433,23 @@ class ForexSwingSRStrategy(IStrategy):
         return dataframe
 
     def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        long_exit = (
-            dataframe["breakout_short"].fillna(False)
-            | dataframe["role_retest_short"].fillna(False)
-            | dataframe["failed_long_breakout"].fillna(False)
-            | dataframe["bounce_short"].fillna(False)
-        )
-        short_exit = (
-            dataframe["breakout_long"].fillna(False)
-            | dataframe["role_retest_long"].fillna(False)
-            | dataframe["failed_short_breakout"].fillna(False)
-            | dataframe["bounce_long"].fillna(False)
-        )
+        long_exit = pd.Series(False, index=dataframe.index)
+        short_exit = pd.Series(False, index=dataframe.index)
+        if self.enable_breakout_exits.value:
+            long_exit |= (
+                dataframe["breakout_short"].fillna(False)
+                | dataframe["failed_long_breakout"].fillna(False)
+            )
+            short_exit |= (
+                dataframe["breakout_long"].fillna(False)
+                | dataframe["failed_short_breakout"].fillna(False)
+            )
+        if self.enable_role_retest_exits.value:
+            long_exit |= dataframe["role_retest_short"].fillna(False)
+            short_exit |= dataframe["role_retest_long"].fillna(False)
+        if self.enable_bounce_exits.value:
+            long_exit |= dataframe["bounce_short"].fillna(False)
+            short_exit |= dataframe["bounce_long"].fillna(False)
         dataframe["exit_long"] = long_exit.fillna(False).astype(bool)
         dataframe["exit_short"] = short_exit.fillna(False).astype(bool)
         dataframe.loc[dataframe["exit_long"], "exit_tag"] = "sr_reversal_or_failed_breakout"

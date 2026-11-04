@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 
+from freqtrade.forex.strategies.Forex_SwingSR import _swing_trend_direction
 from freqtrade.forex.strategy_execution import load_strategy
 from freqtrade.plot.plotting import generate_candlestick_graph
 
@@ -66,6 +67,7 @@ def test_indicator_prefix_does_not_depend_on_future_candles():
     columns = [
         "confirmed_swing_high",
         "confirmed_swing_low",
+        "swing_trend",
         "support_trendline",
         "resistance_trendline",
         "breakout_long",
@@ -77,6 +79,16 @@ def test_indicator_prefix_does_not_depend_on_future_candles():
         full.loc[:79, columns].reset_index(drop=True),
         prefix[columns].reset_index(drop=True),
     )
+
+
+def test_swing_trend_direction_uses_only_confirmed_pivot_structure():
+    index = pd.RangeIndex(5)
+    high_events = pd.Series([np.nan, 10.0, np.nan, 9.0, np.nan], index=index)
+    low_events = pd.Series([np.nan, 5.0, np.nan, 4.0, np.nan], index=index)
+
+    trend = _swing_trend_direction(high_events, low_events)
+
+    assert trend.tolist() == [0, 0, 0, -1, -1]
 
 
 def test_chart_levels_are_short_segments_not_full_width_lines():
@@ -119,7 +131,12 @@ def test_chart_levels_are_short_segments_not_full_width_lines():
 def test_strategy_exposes_tunable_parameters_and_risk_defaults():
     strategy = load_strategy("ForexSwingSRStrategy", "15m", "EUR/USD")
 
-    assert strategy.signal_mode.value == "both"
+    assert strategy.enable_breakout_entries.value
+    assert not strategy.enable_bounce_entries.value
+    assert not strategy.enable_role_retest_entries.value
+    assert strategy.enable_breakout_exits.value
+    assert not strategy.enable_bounce_exits.value
+    assert not strategy.enable_role_retest_exits.value
     assert strategy.swing_left_bars.value == 8
     assert strategy.swing_right_bars.value == 5
     assert strategy.stop_buffer_atr.value == 1.0
@@ -129,7 +146,6 @@ def test_strategy_exposes_tunable_parameters_and_risk_defaults():
     assert all(
         getattr(strategy, name).optimize
         for name in (
-            "signal_mode",
             "swing_left_bars",
             "swing_right_bars",
             "atr_period",
@@ -141,7 +157,7 @@ def test_strategy_exposes_tunable_parameters_and_risk_defaults():
     )
 
 
-def test_entries_and_exits_use_bounce_breakout_and_failure_signals():
+def test_default_entries_and_exits_use_only_support_resistance_breaks():
     strategy = load_strategy("ForexSwingSRStrategy", "15m", "EUR/USD")
     dataframe = pd.DataFrame(
         {
@@ -156,6 +172,45 @@ def test_entries_and_exits_use_bounce_breakout_and_failure_signals():
             "role_retest_short": [False] * 4,
             "failed_long_breakout": [False, False, False, True],
             "failed_short_breakout": [False] * 4,
+            "swing_trend": [0] * 4,
+        }
+    )
+
+    entries = strategy.populate_entry_trend(dataframe.copy(), {"pair": "EUR/USD"})
+    exits = strategy.populate_exit_trend(entries, {"pair": "EUR/USD"})
+
+    assert entries["enter_long"].tolist() == [False, False, True, False]
+    assert entries["enter_short"].tolist() == [False, False, False, True]
+    assert exits["exit_long"].tolist() == [False, False, False, True]
+    assert exits["exit_short"].tolist() == [False, False, True, False]
+
+
+def test_bounce_and_role_retest_signals_are_opt_in():
+    strategy = load_strategy(
+        "ForexSwingSRStrategy",
+        "15m",
+        "EUR/USD",
+        parameter_values={
+            "enable_bounce_entries": True,
+            "enable_role_retest_entries": True,
+            "enable_bounce_exits": True,
+            "enable_role_retest_exits": True,
+        },
+    )
+    dataframe = pd.DataFrame(
+        {
+            "close": [10.0, 10.0, 10.0, 10.0],
+            "long_entry_stop": [9.0, 9.0, 9.0, 9.0],
+            "short_entry_stop": [11.0, 11.0, 11.0, 11.0],
+            "bounce_long": [True, False, False, False],
+            "bounce_short": [False, True, False, False],
+            "breakout_long": [False, False, True, False],
+            "breakout_short": [False, False, False, True],
+            "role_retest_long": [False] * 4,
+            "role_retest_short": [False] * 4,
+            "failed_long_breakout": [False, False, False, True],
+            "failed_short_breakout": [False] * 4,
+            "swing_trend": [0] * 4,
         }
     )
 
@@ -166,3 +221,26 @@ def test_entries_and_exits_use_bounce_breakout_and_failure_signals():
     assert entries["enter_short"].tolist() == [False, True, False, True]
     assert exits["exit_long"].tolist() == [False, True, False, True]
     assert exits["exit_short"].tolist() == [True, False, True, False]
+
+
+def test_countertrend_entries_are_limited_to_one_per_trend_regime():
+    strategy = load_strategy("ForexSwingSRStrategy", "15m", "EUR/USD")
+    dataframe = pd.DataFrame(
+        {
+            "close": [10.0] * 8,
+            "long_entry_stop": [9.0] * 8,
+            "short_entry_stop": [11.0] * 8,
+            "breakout_long": [True] * 8,
+            "breakout_short": [True] * 8,
+            "role_retest_long": [False] * 8,
+            "role_retest_short": [False] * 8,
+            "bounce_long": [False] * 8,
+            "bounce_short": [False] * 8,
+            "swing_trend": [-1, -1, -1, 0, 1, 1, 1, 1],
+        }
+    )
+
+    result = strategy.populate_entry_trend(dataframe, {"pair": "EUR/USD"})
+
+    assert result["enter_long"].tolist() == [True, False, False, True, True, True, True, True]
+    assert result["enter_short"].tolist() == [True, True, True, True, True, False, False, False]
