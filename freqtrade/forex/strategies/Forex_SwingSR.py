@@ -362,11 +362,12 @@ class ForexSwingSRStrategy(IStrategy):
 
         primary_long = long_signal.fillna(False).astype(bool)
         primary_short = short_signal.fillna(False).astype(bool)
-        close = pd.to_numeric(dataframe["close"], errors="coerce")
-        previous_long_signal_close = close.where(primary_long).ffill().shift(1)
-        previous_short_signal_close = close.where(primary_short).ffill().shift(1)
-        trade_long = primary_long & close.gt(previous_long_signal_close)
-        trade_short = primary_short & close.lt(previous_short_signal_close)
+        high = pd.to_numeric(dataframe["high"], errors="coerce")
+        low = pd.to_numeric(dataframe["low"], errors="coerce")
+        previous_long_signal_high = high.where(primary_long).ffill().shift(1)
+        previous_short_signal_low = low.where(primary_short).ffill().shift(1)
+        trade_long = primary_long & low.gt(previous_long_signal_high)
+        trade_short = primary_short & high.lt(previous_short_signal_low)
 
         dataframe["primary_long_signal"] = primary_long
         dataframe["primary_short_signal"] = primary_short

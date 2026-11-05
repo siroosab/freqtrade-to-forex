@@ -157,7 +157,10 @@ def test_entries_and_exits_use_bounce_breakout_and_failure_signals():
     strategy = load_strategy("ForexSwingSRStrategy", "15m", "EUR/USD")
     dataframe = pd.DataFrame(
         {
-            "close": [10.0, 10.0, 11.0, 9.0, 10.5, 9.5],
+            "open": [10.0, 9.8, 10.6, 9.1, 10.4, 9.0],
+            "high": [10.4, 10.0, 11.0, 9.4, 10.8, 9.3],
+            "low": [9.8, 9.5, 10.5, 9.2, 10.2, 8.9],
+            "close": [10.0, 9.8, 10.6, 9.1, 10.4, 9.0],
             "long_entry_stop": [9.0] * 6,
             "short_entry_stop": [12.0] * 6,
             "bounce_long": [True, False, False, False, True, False],
