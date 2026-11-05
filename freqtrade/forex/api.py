@@ -3765,6 +3765,98 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 detail=f"Broker positions unavailable: {exc}",
             ) from exc
 
+    @app.get("/api/v1/markets/trade-history")
+    async def trade_price_history(
+        pair: str,
+        opened_at: str,
+        closed_at: str | None = None,
+    ) -> dict:
+        try:
+            normalized_pair = normalize_pair(pair)
+            pair_parts = normalized_pair.split("/")
+            if (
+                len(pair_parts) != 2
+                or any(not part.isalnum() or not 3 <= len(part) <= 8 for part in pair_parts)
+            ):
+                raise HTTPException(status_code=400, detail="Invalid instrument pair")
+            try:
+                opened = datetime.fromisoformat(opened_at.replace("Z", "+00:00"))
+                ended = (
+                    datetime.fromisoformat(closed_at.replace("Z", "+00:00"))
+                    if closed_at
+                    else datetime.now(UTC)
+                )
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Trade history timestamps must be valid ISO-8601 values",
+                ) from exc
+            if opened.tzinfo is None or ended.tzinfo is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Trade history timestamps must include a timezone",
+                )
+            opened = opened.astimezone(UTC)
+            ended = ended.astimezone(UTC)
+            duration = (ended - opened).total_seconds()
+            if duration <= 0:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Trade history end must be later than its open time",
+                )
+            if ended > datetime.now(UTC) + timedelta(minutes=1):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Trade history end cannot be in the future",
+                )
+
+            if duration <= timedelta(days=7).total_seconds():
+                granularity = "M15"
+            elif duration <= timedelta(days=30).total_seconds():
+                granularity = "H1"
+            elif duration <= timedelta(days=120).total_seconds():
+                granularity = "H4"
+            elif duration <= timedelta(days=365 * 3).total_seconds():
+                granularity = "D"
+            else:
+                granularity = "W"
+
+            settings = OandaSettings.from_environment()
+            instrument = normalized_pair.replace("/", "_")
+            async with OandaClient(
+                settings.token,
+                settings.account_id,
+                environment=settings.environment,
+            ) as client:
+                candles = await client.get_candles(
+                    instrument,
+                    granularity,
+                    from_time=opened.isoformat(),
+                    to_time=ended.isoformat(),
+                )
+            return {
+                "pair": normalized_pair,
+                "granularity": granularity,
+                "from": opened.isoformat(),
+                "to": ended.isoformat(),
+                "candles": [
+                    {
+                        "time": candle.time,
+                        "high": str(candle.high),
+                        "low": str(candle.low),
+                        "close": str(candle.close),
+                    }
+                    for candle in candles
+                ],
+            }
+        except HTTPException:
+            raise
+        except (OandaAPIError, OSError, ValueError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Trade price history unavailable: {exc}",
+            ) from exc
+
     @app.get("/api/v1/orders/chart")
     async def orders_chart(pair: str = "EUR/USD", timeframe: str = "M15", count: int = 120) -> dict:
         """Return selected-view candles with signals from the pair's approved strategy timeframe."""

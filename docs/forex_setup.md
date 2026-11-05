@@ -196,6 +196,15 @@ unchanged. This comparison is informational and cannot guarantee a better
 execution price. Manual dashboard positions are Practice-only; a Live
 automatic position requires an administrator to start recovery.
 
+In **Dashboard → Broker positions → Trade monitor**, expand **Details** on a
+position to see its trailing time multiplier beside the OANDA mid-price range
+from open to now (or close). The price view marks entry, current/exit, stop, and
+target when those levels are within the displayed range, and summarizes the
+observed high, low, favorable/adverse move, and distance to protection levels.
+The history uses a coarser candle interval for older trades; its high and low
+are candle-based rather than tick-by-tick extremes. Open-trade history refreshes
+once per minute while its details are expanded.
+
 ## Pair strategies and research runs
 
 In Setup, assign each configured pair its own candle timeframe and strategy

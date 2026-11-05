@@ -117,6 +117,106 @@ def test_trailing_recovery_keeps_current_gap_until_pnl_is_positive():
     assert next_distance == Decimal("0.0006")
 
 
+def test_trade_history_selects_granularity_and_returns_real_candle_extremes(
+    tmp_path,
+    monkeypatch,
+):
+    requests = []
+
+    class FakeClient:
+        def __init__(self, token, account_id, environment):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def get_candles(self, instrument, granularity, **kwargs):
+            requests.append((instrument, granularity, kwargs))
+            return [
+                SimpleNamespace(
+                    time="2026-10-03T17:00:00Z",
+                    high=Decimal("1.1020"),
+                    low=Decimal("1.0980"),
+                    close=Decimal("1.1005"),
+                )
+            ]
+
+    monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaSettings.from_environment",
+        lambda: SimpleNamespace(
+            token="token",
+            account_id="account",
+            environment="practice",
+        ),
+    )
+    with TestClient(create_app(tmp_path / "trade-history.sqlite")) as scoped_client:
+        response = scoped_client.get(
+            "/api/v1/markets/trade-history",
+            params={
+                "pair": "EUR/USD",
+                "opened_at": "2026-10-03T00:00:00Z",
+                "closed_at": "2026-10-03T18:00:00Z",
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    assert requests == [
+        (
+            "EUR_USD",
+            "M15",
+            {
+                "from_time": "2026-10-03T00:00:00+00:00",
+                "to_time": "2026-10-03T18:00:00+00:00",
+            },
+        )
+    ]
+    assert response.json()["candles"] == [
+        {
+            "time": "2026-10-03T17:00:00Z",
+            "high": "1.1020",
+            "low": "1.0980",
+            "close": "1.1005",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("pair", "opened_at", "closed_at"),
+    [
+        ("bad/pair/value", "2026-10-03T00:00:00Z", None),
+        ("EUR/USD", "not-a-time", None),
+        ("EUR/USD", "2026-10-03T00:00:00", None),
+        ("EUR/USD", "2026-10-03T18:00:00Z", "2026-10-03T17:00:00Z"),
+    ],
+)
+def test_trade_history_rejects_invalid_pair_or_time_range(
+    tmp_path,
+    monkeypatch,
+    pair,
+    opened_at,
+    closed_at,
+):
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaSettings.from_environment",
+        lambda: SimpleNamespace(
+            token="token",
+            account_id="account",
+            environment="practice",
+        ),
+    )
+    with TestClient(create_app(tmp_path / "trade-history-invalid.sqlite")) as scoped_client:
+        params = {"pair": pair, "opened_at": opened_at}
+        if closed_at is not None:
+            params["closed_at"] = closed_at
+        response = scoped_client.get("/api/v1/markets/trade-history", params=params)
+
+    assert response.status_code == 400
+
+
 @pytest.mark.parametrize(
     ("side", "selected", "current", "expected_change", "expected_improved"),
     [

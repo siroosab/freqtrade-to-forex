@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
-import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, modifyManualPosition, modifyPendingOrder, setAutoExecution, setFastTrade, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade } from '../api/mockApi'
+import { Fragment, useEffect, useMemo, useState } from 'react'
+import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, getTradePriceHistory, modifyManualPosition, modifyPendingOrder, setAutoExecution, setFastTrade, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade, type TradePriceHistory } from '../api/mockApi'
 import type { AccountPerformancePoint } from '../types'
 import { convertTrailingStopPipsToDistance, validateTrailingStopInput } from '../utils/trailingStopLoss'
 import { useForexSocket } from '../hooks/useForexSocket'
@@ -181,6 +181,266 @@ function formatFastTradeCountdown(milliseconds: number): string {
   return `${minutes}:${String(totalSeconds % 60).padStart(2, '0')}`
 }
 
+function formatTradePrice(value: number, reference: string): string {
+  const precision = Math.min(8, Math.max(2, reference.split('.')[1]?.length ?? 2))
+  return value.toLocaleString(undefined, {
+    minimumFractionDigits: precision,
+    maximumFractionDigits: precision,
+  })
+}
+
+function getTradeAgeHours(openedAt: string | null, now: number): number | null {
+  if (!openedAt) return null
+  const opened = Date.parse(openedAt)
+  return Number.isFinite(opened) && Number.isFinite(now)
+    ? Math.max(0, (now - opened) / 3_600_000)
+    : null
+}
+
+function formatTradeAge(hours: number | null): string {
+  if (hours === null) return 'Trade time unavailable'
+  if (hours < 1) return `${Math.max(1, Math.floor(hours * 60))}m elapsed`
+  const days = Math.floor(hours / 24)
+  const remainingHours = Math.floor(hours % 24)
+  return days > 0 ? `${days}d ${remainingHours}h elapsed` : `${Math.floor(hours)}h elapsed`
+}
+
+function TradeCycleChart({ ageHours, closed }: { ageHours: number | null; closed: boolean }) {
+  const width = 360
+  const left = 30
+  const right = 340
+  const top = 18
+  const bottom = 105
+  const x = (hour: number) => left + (hour / 24) * (right - left)
+  const y = (factor: number) => bottom - ((factor - 0.5) / 0.5) * (bottom - top)
+  const wave = Array.from({ length: 49 }, (_, index) => {
+    const hour = index / 2
+    const factor = 0.5 + 0.5 * Math.sin(Math.PI * hour / 24)
+    return `${index === 0 ? 'M' : 'L'} ${x(hour)} ${y(factor)}`
+  }).join(' ')
+  const elapsed = Math.min(ageHours ?? 0, 24)
+  const factor = ageHours === null ? null : 0.5 + 0.5 * Math.sin(Math.PI * elapsed / 24)
+  const markerX = x(elapsed)
+  const markerY = factor === null ? null : y(factor)
+  const label = factor === null
+    ? 'Trade time unavailable'
+    : `${closed ? 'At close' : 'Now'}: ${Math.round(factor * 100)}% time multiplier after ${formatTradeAge(ageHours)}`
+
+  return (
+    <svg className="trade-cycle-chart" viewBox={`0 0 ${width} 132`} role="img" aria-label={`Adaptive trailing time multiplier. ${label}. It starts at 50 percent, peaks at 100 percent after 12 hours, then contracts to 50 percent after 24 hours.`}>
+      <title>Trailing distance time cycle</title>
+      <line className="trade-chart-grid" x1={left} x2={right} y1={top} y2={top} />
+      <line className="trade-chart-grid" x1={left} x2={right} y1={bottom} y2={bottom} />
+      <path className="trade-cycle-line" d={wave} />
+      {factor !== null && markerY !== null && (
+        <>
+          <line className="trade-cycle-cursor" x1={markerX} x2={markerX} y1={top - 2} y2={bottom} />
+          <circle className="trade-cycle-marker" cx={markerX} cy={markerY} r="5" />
+        </>
+      )}
+      <text className="trade-chart-axis" x={left - 7} y={top + 4} textAnchor="end">100%</text>
+      <text className="trade-chart-axis" x={left - 7} y={bottom + 4} textAnchor="end">50%</text>
+      <text className="trade-chart-axis" x={left} y="126" textAnchor="middle">Open</text>
+      <text className="trade-chart-axis" x={x(12)} y="126" textAnchor="middle">12h</text>
+      <text className="trade-chart-axis" x={right} y="126" textAnchor="middle">24h</text>
+    </svg>
+  )
+}
+
+function TradePriceChart({
+  trade,
+  history,
+}: {
+  trade: BrokerTrade
+  history: TradePriceHistory
+}) {
+  const candles = history.candles
+    .map((candle) => ({
+      ...candle,
+      highValue: Number(candle.high),
+      lowValue: Number(candle.low),
+      closeValue: Number(candle.close),
+    }))
+    .filter((candle) => [candle.highValue, candle.lowValue, candle.closeValue].every(Number.isFinite))
+  if (!candles.length) {
+    return <p className="trade-chart-empty">No price candles were returned for this trade.</p>
+  }
+
+  const entry = Number(trade.entryPrice)
+  const currentPrice = trade.status === 'open' ? trade.currentPrice : trade.exitPrice
+  const current = currentPrice ? Number(currentPrice) : Number.NaN
+  const stop = trade.stopLoss ? Number(trade.stopLoss) : null
+  const target = trade.takeProfit ? Number(trade.takeProfit) : null
+  const plottedEntry = Number.isFinite(entry) ? entry : candles[0].closeValue
+  const levels = [
+    ...candles.flatMap((candle) => [candle.highValue, candle.lowValue]),
+    plottedEntry,
+    ...(Number.isFinite(current) ? [current] : []),
+  ]
+  const minimum = Math.min(...levels)
+  const maximum = Math.max(...levels)
+  const padding = Math.max((maximum - minimum) * 0.12, Math.abs(minimum) * 0.00001)
+  const lowBound = minimum - padding
+  const highBound = maximum + padding
+  const left = 14
+  const right = 408
+  const top = 14
+  const bottom = 126
+  const x = (index: number) => left + (candles.length < 2 ? (right - left) / 2 : (index / (candles.length - 1)) * (right - left))
+  const y = (price: number) => top + ((highBound - price) / (highBound - lowBound)) * (bottom - top)
+  const stride = Math.max(1, Math.ceil(candles.length / 180))
+  const sampled = candles.filter((_, index) => index % stride === 0 || index === candles.length - 1)
+  const highs = sampled.map((candle) => candle.highValue)
+  const lows = sampled.map((candle) => candle.lowValue)
+  const closes = sampled.map((candle) => candle.closeValue)
+  const pathFor = (values: number[]) => values
+    .map((value, index) => `${index === 0 ? 'M' : 'L'} ${x(candles.indexOf(sampled[index]))} ${y(value)}`)
+    .join(' ')
+  const highPath = pathFor(highs)
+  const lowPath = pathFor(lows)
+  const closePath = pathFor(closes)
+  const areaPath = `${pathFor(highs)} ${lows.map((value, index) => ({
+    value,
+    candleIndex: candles.indexOf(sampled[index]),
+  })).reverse().map(({ value, candleIndex }) => `L ${x(candleIndex)} ${y(value)}`).join(' ')} Z`
+  const high = Math.max(...candles.map((candle) => candle.highValue))
+  const low = Math.min(...candles.map((candle) => candle.lowValue))
+  const entryPrice = Number.isFinite(entry) ? entry : candles[0].closeValue
+  const favorable = Math.max(0, trade.side === 'BUY' ? high - entryPrice : entryPrice - low)
+  const adverse = Math.max(0, trade.side === 'BUY' ? entryPrice - low : high - entryPrice)
+  const reference = trade.currentPrice ?? trade.exitPrice ?? trade.entryPrice
+  const priceLevels = [
+    { name: 'Entry', value: entry, className: 'entry' },
+    { name: trade.status === 'open' ? 'Current' : 'Exit', value: current, className: 'current' },
+    { name: 'Stop', value: stop, className: 'stop' },
+    { name: 'Target', value: target, className: 'target' },
+  ]
+  const distanceTo = (level: number | null) => (
+    Number.isFinite(current) && level !== null && Number.isFinite(level)
+      ? Math.abs(current - level)
+      : null
+  )
+  const stopDistanceTo = distanceTo(stop)
+  const targetDistanceTo = distanceTo(target)
+
+  return (
+    <div className="trade-price-chart-wrap">
+      <svg className="trade-price-chart" viewBox="0 0 422 150" role="img" aria-label={`${trade.symbol} mid-price range from trade open to ${trade.status === 'open' ? 'now' : 'close'}. Highest ${formatTradePrice(high, reference)}, lowest ${formatTradePrice(low, reference)}.`}>
+        <title>{trade.symbol} price movement during this trade</title>
+        <line className="trade-chart-grid" x1={left} x2={right} y1={top} y2={top} />
+        <line className="trade-chart-grid" x1={left} x2={right} y1={(top + bottom) / 2} y2={(top + bottom) / 2} />
+        <line className="trade-chart-grid" x1={left} x2={right} y1={bottom} y2={bottom} />
+        <path className="trade-price-range" d={areaPath} />
+        {priceLevels.map((level) => (
+          level.value !== null && Number.isFinite(level.value) && level.value >= lowBound && level.value <= highBound
+            ? <line key={level.name} className={`trade-price-guide ${level.className}`} x1={left} x2={right} y1={y(level.value)} y2={y(level.value)}>
+                <title>{`${level.name}: ${formatTradePrice(level.value, reference)}`}</title>
+              </line>
+            : null
+        ))}
+        <path className="trade-price-close" d={closePath} />
+        <path className="trade-price-high" d={highPath} />
+        <path className="trade-price-low" d={lowPath} />
+        {Number.isFinite(current) && (
+          <circle className="trade-price-current-marker" cx={right} cy={y(current)} r="4">
+            <title>{`${trade.status === 'open' ? 'Current' : 'Exit'}: ${formatTradePrice(current, reference)}`}</title>
+          </circle>
+        )}
+        <text className="trade-chart-axis" x={left} y="146" textAnchor="start">Entry</text>
+        <text className="trade-chart-axis" x={right} y="146" textAnchor="end">{trade.status === 'open' ? 'Now' : 'Close'}</text>
+      </svg>
+      <div className="trade-chart-legend" aria-hidden="true">
+        <span><i className="entry" />Entry</span>
+        <span><i className="current" />{trade.status === 'open' ? 'Current' : 'Exit'}</span>
+        {trade.stopLoss && <span><i className="stop" />Stop</span>}
+        {trade.takeProfit && <span><i className="target" />Target</span>}
+      </div>
+      <dl className="trade-chart-stats">
+        <div><dt>High</dt><dd>{formatTradePrice(high, reference)}</dd></div>
+        <div><dt>Low</dt><dd>{formatTradePrice(low, reference)}</dd></div>
+        <div><dt>Favorable move</dt><dd className={favorable >= 0 ? 'positive' : 'negative'}>{formatTradePrice(Math.abs(favorable), reference)}</dd></div>
+        <div><dt>Adverse move</dt><dd className={adverse >= 0 ? 'negative' : 'positive'}>{formatTradePrice(Math.abs(adverse), reference)}</dd></div>
+        <div><dt>To stop</dt><dd>{stopDistanceTo === null ? '—' : formatTradePrice(stopDistanceTo, reference)}</dd></div>
+        <div><dt>To target</dt><dd>{targetDistanceTo === null ? '—' : formatTradePrice(targetDistanceTo, reference)}</dd></div>
+      </dl>
+    </div>
+  )
+}
+
+function TradeDetailsPanel({
+  trade,
+  accountCurrency,
+  now,
+}: {
+  trade: BrokerTrade
+  accountCurrency: string
+  now: number
+}) {
+  const historyQuery = useQuery({
+    queryKey: ['trade-price-history', trade.id, trade.openedAt, trade.closedAt],
+    queryFn: () => {
+      if (!trade.openedAt) throw new Error('Trade open time is unavailable')
+      return getTradePriceHistory(trade.symbol, trade.openedAt, trade.closedAt ?? undefined)
+    },
+    enabled: Boolean(trade.openedAt),
+    refetchInterval: trade.status === 'open' ? 60_000 : false,
+    retry: false,
+  })
+  const ageHours = getTradeAgeHours(
+    trade.openedAt,
+    trade.status === 'closed' && trade.closedAt ? Date.parse(trade.closedAt) : now,
+  )
+  const pnl = Number(trade.pnl)
+  const stopDistance = trade.currentPrice && trade.stopLoss
+    ? Math.abs(Number(trade.currentPrice) - Number(trade.stopLoss))
+    : null
+  const targetDistance = trade.currentPrice && trade.takeProfit
+    ? Math.abs(Number(trade.currentPrice) - Number(trade.takeProfit))
+    : null
+
+  return (
+    <section className="trade-details-panel" id={`trade-details-${trade.id}`} aria-label={`${trade.symbol} trade details`}>
+      <div className="trade-details-heading">
+        <div>
+          <h4>{trade.symbol} price path</h4>
+          <p>OANDA mid-price candles · {historyQuery.data?.granularity ?? 'loading resolution'}</p>
+        </div>
+        <span>{formatTradeAge(ageHours)}</span>
+      </div>
+      <div className="trade-details-grid">
+        <section className="trade-detail-chart-block">
+          <div className="trade-detail-chart-heading">
+            <div><h5>Trailing distance cycle</h5><p>Time multiplier; profit and volatility also shape the live gap.</p></div>
+            <strong>{ageHours === null ? '—' : `${Math.round((0.5 + 0.5 * Math.sin(Math.PI * Math.min(ageHours, 24) / 24)) * 100)}%`}</strong>
+          </div>
+          <TradeCycleChart ageHours={ageHours} closed={trade.status === 'closed'} />
+          <p className="trade-chart-caption">Half strength at open · peak at 12h · contracts to half at 24h</p>
+        </section>
+        <section className="trade-detail-chart-block">
+          <div className="trade-detail-chart-heading">
+            <div><h5>Movement since entry</h5><p>{historyQuery.data ? `${historyQuery.data.candles.length} candles · ${trade.status === 'open' ? 'through now' : 'through close'}` : 'Observed range from broker candles'}</p></div>
+            <strong className={pnl < 0 ? 'negative' : 'positive'}>{Number.isFinite(pnl) ? `${pnl > 0 ? '+' : ''}${trade.pnl}${accountCurrency ? ` ${accountCurrency}` : ''}` : '—'}</strong>
+          </div>
+          {historyQuery.isLoading
+            ? <p className="trade-chart-empty" role="status">Loading price history…</p>
+            : historyQuery.isError
+              ? <p className="trade-chart-empty trade-chart-error" role="status">{historyQuery.error instanceof Error ? historyQuery.error.message : 'Price history unavailable.'}</p>
+              : historyQuery.data
+                ? <TradePriceChart trade={trade} history={historyQuery.data} />
+                : <p className="trade-chart-empty">Trade open time is unavailable, so its price range cannot be shown.</p>}
+        </section>
+      </div>
+      {trade.status === 'open' && (
+        <div className="trade-detail-levels">
+          <span>Stop <strong>{trade.stopLoss ?? 'Not set'}</strong>{stopDistance !== null && <small>Δ {formatTradePrice(stopDistance, trade.currentPrice ?? trade.entryPrice)}</small>}</span>
+          <span>Target <strong>{trade.takeProfit ?? 'Not set'}</strong>{targetDistance !== null && <small>Δ {formatTradePrice(targetDistance, trade.currentPrice ?? trade.entryPrice)}</small>}</span>
+          {trade.stopLossType === 'trailing' && trade.trailingStopDistance && <span>Trailing gap <strong>{trade.trailingStopDistance}</strong></span>}
+        </div>
+      )}
+    </section>
+  )
+}
+
 function getOrderBookDistance(price: string, marketPrice: number, pipSize: number) {
   const levelPrice = Number(price)
   if (!Number.isFinite(levelPrice) || !Number.isFinite(marketPrice) || marketPrice <= 0 || !Number.isFinite(pipSize) || pipSize <= 0) {
@@ -296,6 +556,7 @@ export function DashboardPage() {
   const [isModifying, setIsModifying] = useState(false)
   const [modifyError, setModifyError] = useState<string | null>(null)
   const [positionView, setPositionView] = useState<'open' | 'closed'>('open')
+  const [expandedTradeId, setExpandedTradeId] = useState<string | null>(null)
   const [performanceRange, setPerformanceRange] = useState<PerformanceRange>('week')
   const selectedInstruments = useUiStore((state) => state.selectedInstruments)
   const [instrument, setInstrument] = useState(selectedInstruments[0] ?? 'EUR/USD')
@@ -1220,7 +1481,8 @@ export function DashboardPage() {
                 </thead>
                 <tbody>
                   {visiblePositions.map((position) => (
-                    <tr key={position.id} className={position.manual ? 'manual-position-row' : undefined}>
+                    <Fragment key={position.id}>
+                    <tr className={position.manual ? 'manual-position-row' : undefined}>
                       <td>
                         <span className={position.manual ? 'manual-trade-tag' : 'strategy-trade-tag'}>{position.manual ? 'Manual' : position.source === 'auto' ? 'Auto strategy' : 'Strategy'}</span>
                         {positionView === 'open' && position.fastTradeActive && (
@@ -1280,12 +1542,24 @@ export function DashboardPage() {
                         {position.financing && Number(position.financing) !== 0 ? position.financing : '—'}
                       </td>
                       <td>
+                        <div className="trade-actions">
+                          <button
+                            className="trade-detail-toggle"
+                            type="button"
+                            aria-expanded={expandedTradeId === position.id}
+                            aria-controls={expandedTradeId === position.id ? `trade-details-${position.id}` : undefined}
+                            aria-label={`${expandedTradeId === position.id ? 'Hide' : 'Show'} ${position.symbol} trade details`}
+                            onClick={() => setExpandedTradeId((current) => current === position.id ? null : position.id)}
+                          >
+                            {expandedTradeId === position.id ? 'Hide details' : 'Details'}
+                          </button>
                         {positionView === 'open' && (position.manual || position.source === 'auto') && userRole !== 'viewer' ? (
-                          <div className="trade-actions">
+                          <>
                             {position.manual && <button className="modify-position-button" type="button" onClick={() => { setModifyError(null); setModifyStopLoss(position.stopLoss ?? ''); setModifyTakeProfit(position.takeProfit ?? ''); setModifyTrailingStopPips(''); setModifyPositionTarget(position) }}>Modify</button>}
                             <button className="close-position-button" type="button" onClick={() => { setCloseError(null); setCloseFollowEnabled(true); setCloseTarget(position) }}>Close</button>
-                          </div>
+                          </>
                         ) : positionView === 'closed' ? <span className="muted-cell">Closed</span> : '—'}
+                        </div>
                         {position.trailingRecovery && (
                           <div className="trade-close-recovery">
                             <small className={position.trailingRecovery.status === 'failed' || position.trailingRecovery.status === 'interrupted' ? 'negative' : 'trailing-recovery-status'}>
@@ -1298,6 +1572,18 @@ export function DashboardPage() {
                         )}
                       </td>
                     </tr>
+                    {expandedTradeId === position.id && (
+                      <tr className="trade-details-row">
+                        <td colSpan={11}>
+                          <TradeDetailsPanel
+                            trade={position}
+                            accountCurrency={positionsQuery.data?.accountCurrency ?? account?.accountCurrency ?? ''}
+                            now={clockNow}
+                          />
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   ))}
                   {!positionsQuery.isLoading && visiblePositions.length === 0 && <tr><td className="empty-cell" colSpan={11}>{positionsQuery.isError ? 'Broker positions could not be loaded.' : `No ${positionView} broker trades.`}</td></tr>}
                 </tbody>

@@ -40,6 +40,13 @@ export type TrailingRecoveryStatus = {
   fillPrice?: string
 }
 export type BrokerTrade = { id: string; symbol: string; side: 'BUY' | 'SELL'; units: string; entryPrice: string; currentPrice: string | null; exitPrice: string | null; stopLoss: string | null; stopLossType?: 'fixed' | 'trailing' | 'none'; trailingStopDistance?: string | null; takeProfit: string | null; pnl: string; financing?: string | null; trailingRecovery?: TrailingRecoveryStatus; openedAt: string | null; closedAt: string | null; status: 'open' | 'closed'; manual: boolean; source: string; clientOrderId: string | null; fastTradeActive?: boolean; fastTradeDueAt?: string | null }
+export type TradePriceHistory = {
+  pair: string
+  granularity: string
+  from: string
+  to: string
+  candles: Array<{ time: string; high: string; low: string; close: string }>
+}
 export type BrokerPositions = { open: BrokerTrade[]; closed: BrokerTrade[]; accountCurrency?: string; fastTradeEnabled?: boolean }
 export type BrokerPendingOrder = { id: string; symbol: string; side: 'BUY' | 'SELL'; volume: string; price: string; status: string; createdAt: string | null; risk: string; manual: boolean }
 export type ServerMetrics = {
@@ -1043,6 +1050,22 @@ export async function getBrokerPositions(): Promise<BrokerPositions> {
   const response = await fetch(buildApiUrl('/api/v1/positions'))
   if (!response.ok) throw new Error('Broker positions unavailable')
   return response.json() as Promise<BrokerPositions>
+}
+
+export async function getTradePriceHistory(
+  pair: string,
+  openedAt: string,
+  closedAt?: string,
+): Promise<TradePriceHistory> {
+  const params = new URLSearchParams({ pair, opened_at: openedAt })
+  if (closedAt) params.set('closed_at', closedAt)
+  const response = await fetch(buildApiUrl(`/api/v1/markets/trade-history?${params.toString()}`))
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`
+    try { detail = ((await response.json()) as { detail?: string }).detail ?? detail } catch { /* status is enough */ }
+    throw new Error(`Trade price history unavailable: ${detail}`)
+  }
+  return response.json() as Promise<TradePriceHistory>
 }
 
 export async function getBrokerPendingOrders(): Promise<BrokerPendingOrder[]> {
