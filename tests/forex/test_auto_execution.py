@@ -64,23 +64,48 @@ def _auth_headers(client, role: str = "operator") -> dict[str, str]:
     }
 
 
-def test_configured_entry_price_uses_market_quote_or_account_wide_book_row() -> None:
+def test_configured_entry_price_uses_market_quote_or_account_wide_book_row(caplog) -> None:
     price = OandaPrice(
         instrument="EUR_USD",
         time="2026-01-01T00:00:00Z",
         bid=Decimal("1.1000"),
         ask=Decimal("1.1002"),
-        bids=((Decimal("1.1000"), Decimal("100")), (Decimal("1.0998"), Decimal("200"))),
-        asks=((Decimal("1.1002"), Decimal("100")), (Decimal("1.1004"), Decimal("200"))),
+        bids=((Decimal("1.1000"), Decimal(100)), (Decimal("1.0998"), Decimal(200))),
+        asks=((Decimal("1.1002"), Decimal(100)), (Decimal("1.1004"), Decimal(200))),
     )
 
-    assert _configured_entry_price(price, "long", "market", 2) == Decimal("1.1002")
-    assert _configured_entry_price(price, "short", "market", 2) == Decimal("1.1000")
-    assert _configured_entry_price(price, "long", "order_book_level", 2) == Decimal("1.1004")
-    assert _configured_entry_price(price, "short", "order_book_level", 2) == Decimal("1.0998")
+    pip_size = Decimal("0.0001")
+    assert _configured_entry_price(
+        price, "long", "market", 2, pip_size=pip_size
+    ) == Decimal("1.1002")
+    assert _configured_entry_price(
+        price, "short", "market", 2, pip_size=pip_size
+    ) == Decimal("1.1000")
+    assert _configured_entry_price(
+        price, "long", "order_book_level", 2, pip_size=pip_size
+    ) == Decimal("1.1004")
+    assert _configured_entry_price(
+        price, "short", "order_book_level", 2, pip_size=pip_size
+    ) == Decimal("1.0998")
+    assert _configured_entry_price(
+        price, "long", "order_book_level", 3, pip_size=pip_size
+    ) == Decimal("1.1006")
 
-    with pytest.raises(AutoExecutionError, match="row 3 is unavailable"):
-        _configured_entry_price(price, "long", "order_book_level", 3)
+    partial_depth = replace(price, bids=price.bids[:1], asks=price.asks[:1])
+    with caplog.at_level(logging.WARNING, logger="freqtrade.forex.auto_execution"):
+        assert _configured_entry_price(
+            partial_depth, "long", "order_book_level", 2, pip_size=pip_size
+        ) == Decimal("1.1004")
+        assert _configured_entry_price(
+            partial_depth, "short", "order_book_level", 2, pip_size=pip_size
+        ) == Decimal("1.0998")
+    assert "simulating order-book row 2" in caplog.text
+
+    invalid_quote = replace(partial_depth, ask=Decimal("NaN"))
+    with pytest.raises(AutoExecutionError, match="invalid quote or pip data"):
+        _configured_entry_price(
+            invalid_quote, "long", "order_book_level", 2, pip_size=pip_size
+        )
 
 
 def test_portfolio_pricing_settings_are_global_persisted_and_validated(

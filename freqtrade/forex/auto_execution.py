@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -29,6 +30,7 @@ from freqtrade.forex.strategy_loop import Signal
 
 
 _AUTO_TRADE_TAG = "auto"
+_LOGGER = logging.getLogger(__name__)
 
 
 class AutoExecutionError(ValueError):
@@ -898,6 +900,7 @@ class OandaAutoStrategyExecutor:
             side,
             self.entry_price_source,
             self.order_book_level,
+            pip_size=metadata.pip_size,
         )
         depth_units = _depth_available_units(price, side, metadata.trade_units_precision)
         stop_price = _protection_price(
@@ -1372,6 +1375,8 @@ def _configured_entry_price(
     side: str,
     source: str,
     order_book_level: int,
+    *,
+    pip_size: Decimal,
 ) -> Decimal:
     if source == "market":
         return price.price_for_side(side)
@@ -1388,11 +1393,40 @@ def _configured_entry_price(
     levels = price.asks if side == "long" else price.bids
     try:
         selected_price = levels[order_book_level - 1][0]
-    except IndexError as exc:
-        raise AutoExecutionError(
-            f"OANDA returned only {len(levels)} {side} price levels; "
-            f"configured order-book row {order_book_level} is unavailable"
-        ) from exc
+    except IndexError:
+        if (
+            not pip_size.is_finite()
+            or pip_size <= 0
+            or not price.bid.is_finite()
+            or not price.ask.is_finite()
+            or price.bid <= 0
+            or price.ask < price.bid
+        ):
+            raise AutoExecutionError(
+                "Cannot simulate missing order-book levels from invalid quote or pip data"
+            )
+        known_prices = [level_price for level_price, _ in levels]
+        if any(not level.is_finite() or level <= 0 for level in known_prices):
+            raise AutoExecutionError("OANDA returned an invalid order-book price")
+        if known_prices:
+            edge_price = max(known_prices) if side == "long" else min(known_prices)
+        else:
+            edge_price = price.price_for_side(side)
+        price_step = max(price.spread, pip_size)
+        missing_rows = order_book_level - len(levels)
+        direction = Decimal(1) if side == "long" else Decimal(-1)
+        selected_price = edge_price + direction * price_step * missing_rows
+        if not selected_price.is_finite() or selected_price <= 0:
+            raise AutoExecutionError("Simulated order-book price is invalid")
+        _LOGGER.warning(
+            "OANDA returned only %s %s price levels; simulating order-book row %s "
+            "at %s using %s price spacing for risk sizing",
+            len(levels),
+            side,
+            order_book_level,
+            selected_price,
+            price_step,
+        )
     if not selected_price.is_finite() or selected_price <= 0:
         raise AutoExecutionError("OANDA returned an invalid configured order-book price")
     return selected_price
