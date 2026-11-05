@@ -152,17 +152,24 @@ worker cycles (about every 15 seconds), it may reduce that distance using the
 latest completed candles' 14-period Wilder ATR, current profit, and trade age:
 
 - The volatility component caps the approved distance at two ATRs.
-- The profit component gradually reduces the distance as profit grows, down to
-  half of the volatility-adjusted distance; a separate profit-progress cap
-  keeps narrowing the gap from its first step as profit grows.
-- The age component reduces it by up to 25% during the first 24 hours.
+- The profit component gradually expands the distance from half to all of the
+  volatility-adjusted distance as profit grows, saturating at four times the
+  approved stop-loss distance in pips.
+- The age component follows a half-sine wave over the first 24 hours: it starts
+  at half strength, reaches full strength after 12 hours, and contracts back to
+  half strength after 24 hours.
 
 The worker rounds the result up to the instrument's precision and broker
-minimum. It only submits a change when the resulting distance is strictly
-smaller than the current one, so volatility or a pullback cannot widen a stop
-that is already protecting more profit. The broker continues to host the
-trailing stop; if the broker update fails, the existing order remains in
-place and the failure is reported. Dashboard **Trade monitor** labels fixed
+minimum. Profit progressively expands the gap, while a time-wave multiplier
+starts at half strength, reaches full strength after 12 hours, and contracts
+back to half strength after 24 hours; it then remains in the contracted phase.
+This lets a profitable trade tolerate more movement before the gap gradually
+narrows again. The worker checks for updates on every cycle (about every 15
+seconds) and only submits a change if the resulting stop price advances further
+into profit. Thus a wider gap is allowed only after the market has moved far
+enough to keep the actual stop from moving backwards. The broker continues to
+host the trailing stop; if the broker update fails, the existing order remains
+in place and the failure is reported. Dashboard **Trade monitor** labels fixed
 and trailing protection separately, shows the active stop and trailing gap,
 and displays the latest broker-data sync time.
 

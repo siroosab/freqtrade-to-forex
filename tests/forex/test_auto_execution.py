@@ -1460,13 +1460,13 @@ async def test_short_trailing_stop_activates_using_ask_after_profitable_move(
     assert client.order_modifications == [
         (
             "auto-short-trailing",
-            {"trailing_stop_loss_distance": "0.00034", "instrument": "EUR_USD"},
+            {"trailing_stop_loss_distance": "0.00019", "instrument": "EUR_USD"},
         )
     ]
 
 
 @pytest.mark.asyncio
-async def test_existing_trailing_stop_tightens_after_early_activation(
+async def test_existing_trailing_stop_updates_to_adaptive_distance(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1498,16 +1498,15 @@ async def test_existing_trailing_stop_tightens_after_early_activation(
         results[0].get("reason"),
         client.order_modifications,
     )
-    assert client.order_modifications == [
-        (
-            "auto-trailing",
-            {"trailing_stop_loss_distance": "0.001", "instrument": "EUR_USD"},
-        )
-    ]
+    assert len(client.order_modifications) == 1
+    assert client.order_modifications[0][0] == "auto-trailing"
+    assert Decimal(
+        client.order_modifications[0][1]["trailing_stop_loss_distance"]
+    ) < Decimal("0.002")
 
 
 @pytest.mark.asyncio
-async def test_tightened_distance_never_moves_existing_stop_backwards(
+async def test_adaptive_distance_never_moves_existing_stop_backwards(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1522,7 +1521,7 @@ async def test_tightened_distance_never_moves_existing_stop_backwards(
             "trailingStopLossOrder": {
                 "id": "existing-trailing",
                 "distance": "0.0005",
-                "trailingStopValue": "1.0998",
+                "trailingStopValue": "1.0999",
             },
             "tradeClientExtensions": {"tag": "auto"},
         }
@@ -1538,7 +1537,7 @@ async def test_tightened_distance_never_moves_existing_stop_backwards(
     assert client.order_modifications == []
 
 
-def test_adaptive_trailing_distance_tightens_with_profit_and_elapsed_time() -> None:
+def test_adaptive_trailing_distance_expands_then_contracts_with_profit_and_time() -> None:
     instrument = OandaInstrument(
         name="EUR_USD",
         display_name="EUR/USD",
@@ -1557,31 +1556,76 @@ def test_adaptive_trailing_distance_tightens_with_profit_and_elapsed_time() -> N
         profit_pips=Decimal(10),
         age_hours=Decimal(0),
     )
-    profit_tightened_distance = _adaptive_trailing_distance(
+    profit_expanded_distance = _adaptive_trailing_distance(
         base_distance,
         candles,
         instrument,
         profit_pips=Decimal(40),
         age_hours=Decimal(0),
     )
-    age_tightened_distance = _adaptive_trailing_distance(
+    peak_distance = _adaptive_trailing_distance(
         base_distance,
         candles,
         instrument,
         profit_pips=Decimal(10),
-        age_hours=Decimal(24),
+        age_hours=Decimal(12),
     )
-    mature_distance = _adaptive_trailing_distance(
+    contracted_distance = _adaptive_trailing_distance(
         base_distance,
         candles,
         instrument,
         profit_pips=Decimal(40),
         age_hours=Decimal(24),
     )
+    long_lived_distance = _adaptive_trailing_distance(
+        base_distance,
+        candles,
+        instrument,
+        profit_pips=Decimal(10),
+        age_hours=Decimal(48),
+    )
 
-    assert profit_tightened_distance < initial_distance < base_distance
-    assert age_tightened_distance < initial_distance
-    assert mature_distance < min(profit_tightened_distance, age_tightened_distance)
+    assert initial_distance < profit_expanded_distance < base_distance
+    assert initial_distance < peak_distance
+    assert contracted_distance < peak_distance
+    assert long_lived_distance == initial_distance
+
+
+@pytest.mark.asyncio
+async def test_trailing_stop_can_widen_gap_only_while_stop_moves_forward(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    _strategy_directory(tmp_path, monkeypatch)
+    client = FakeOandaClient(_candles("long"))
+    client.open_trades = [
+        {
+            "id": "auto-trailing",
+            "instrument": "EUR_USD",
+            "currentUnits": "1000",
+            "price": "1.0970",
+            "trailingStopLossOrder": {
+                "id": "existing-trailing",
+                "distance": "0.0002",
+                "trailingStopValue": "1.0988",
+            },
+            "tradeClientExtensions": {"tag": "auto"},
+        }
+    ]
+    executor = _executor(client)
+    executor.setup["pair_approved_revisions"]["EUR_USD"]["hyperopt"] = {
+        "stopLoss": {"mode": "pips", "value": "40"},
+        "trailingStopLoss": True,
+    }
+
+    await executor.run_cycle()
+
+    assert len(client.order_modifications) == 1
+    distance = Decimal(
+        client.order_modifications[0][1]["trailing_stop_loss_distance"]
+    )
+    assert distance > Decimal("0.0002")
+    assert Decimal("1.1000") - distance > Decimal("1.0988")
 
 
 def test_adaptive_trailing_distance_responds_to_pair_volatility() -> None:

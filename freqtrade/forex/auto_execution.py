@@ -1535,8 +1535,6 @@ def _adaptive_trailing_stop_update(
         min(adaptive_distance, profit_tightening_cap),
     )
     formatted_distance = instrument.format_trailing_stop_distance(adaptive_distance)
-    if old_distance is not None and Decimal(formatted_distance) >= old_distance:
-        return None
     if previous_stop_price is not None:
         next_stop_price = (
             executable_price - Decimal(formatted_distance)
@@ -1599,14 +1597,18 @@ def _adaptive_trailing_distance(
     volatility_distance = Decimal(str(atr)) * 2
     volatility_adjusted_distance = min(base_distance, volatility_distance)
     base_pips = base_distance / instrument.pip_size
-    profit_factor = max(
-        Decimal("0.5"),
-        Decimal(1) / (Decimal(1) + max(Decimal(0), profit_pips) / (base_pips * 4)),
+    profit_progress = min(
+        max(Decimal(0), profit_pips) / (base_pips * 4),
+        Decimal(1),
     )
-    age_factor = max(
-        Decimal("0.75"),
-        Decimal(1) - min(max(Decimal(0), age_hours), Decimal(24)) / Decimal(96),
+    profit_factor = Decimal("0.5") + Decimal("0.5") * profit_progress
+    wave_progress = min(max(Decimal(0), age_hours), Decimal(24)) / Decimal(24)
+    wave_value = (
+        0.0
+        if wave_progress in {Decimal(0), Decimal(1)}
+        else math.sin(math.pi * float(wave_progress))
     )
+    age_factor = Decimal("0.5") + Decimal("0.5") * Decimal(str(wave_value))
     return min(
         base_distance,
         volatility_adjusted_distance * profit_factor * age_factor,
