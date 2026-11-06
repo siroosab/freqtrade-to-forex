@@ -462,16 +462,14 @@ summary:focus-visible,
 }
 
 .summary-grid,
-.market-summary-grid,
-.portfolio-risk-gauges {
+.market-summary-grid {
   gap: 8px;
 }
 
 .summary-card,
 .market-summary-card,
 .risk-snapshot > div,
-.account-visual-card,
-.portfolio-risk-gauge {
+.account-visual-card {
   border: 1px solid var(--terminal-line);
   border-radius: 6px;
   background: var(--terminal-canvas);
@@ -680,8 +678,7 @@ summary:focus-visible,
 .market-summary-card > strong,
 .summary-card > strong,
 .risk-snapshot > div > strong,
-.account-value-label strong,
-.portfolio-risk-gauge > small {
+.account-value-label strong {
   color: var(--terminal-text);
   font-family: "IBM Plex Mono", "Cascadia Mono", Consolas, monospace;
   font-variant-numeric: tabular-nums;
@@ -1283,7 +1280,6 @@ button:disabled {
 :root[data-color-mode="light"] .app-shell .summary-card,
 :root[data-color-mode="light"] .app-shell .risk-snapshot > div,
 :root[data-color-mode="light"] .app-shell .account-visual-card,
-:root[data-color-mode="light"] .app-shell .portfolio-risk-gauge,
 :root[data-color-mode="light"] .app-shell .market-watch-row,
 :root[data-color-mode="light"] .app-shell .strategy-result-card {
   background: var(--terminal-canvas) !important;

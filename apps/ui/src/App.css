@@ -9181,20 +9181,26 @@
   border-color: rgba(96, 165, 250, 0.22);
   background: radial-gradient(circle at 12% 0, rgba(96, 165, 250, 0.12), transparent 30%), linear-gradient(145deg, rgba(15,23,42,.98), rgba(8,15,30,.96));
 }
-.portfolio-risk-layout { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(260px,.8fr); gap:18px; align-items:start; }
-.portfolio-risk-gauges { display:grid; grid-template-columns:repeat(4,minmax(110px,1fr)); gap:12px; }
-.portfolio-risk-gauge { text-align:center; padding:14px 8px; border:1px solid rgba(148,163,184,.09); border-radius:16px; background:rgba(2,6,23,.32); }
-.portfolio-risk-gauge > span { display:block; margin-top:9px; font-size:.78rem; color:#cbd5e1; font-weight:700; }
-.portfolio-risk-gauge > small { display:block; margin-top:3px; color:#94a3b8; }
-.portfolio-risk-ring { width:112px; height:112px; margin:auto; border-radius:50%; padding:9px; box-shadow:0 10px 30px rgba(0,0,0,.18); }
-.portfolio-risk-ring > div { width:100%; height:100%; border-radius:50%; display:flex; align-items:center; justify-content:center; flex-direction:column; background:#0b1220; border:1px solid rgba(148,163,184,.1); }
-.portfolio-risk-ring strong { font-size:1.25rem; }
-.portfolio-risk-ring small { color:#94a3b8; }
-.portfolio-risk-controls { display:grid; gap:10px; }
+.portfolio-risk-layout { display:grid; gap:12px; align-items:start; }
+.portfolio-risk-metrics { display:grid; overflow:hidden; border:1px solid rgba(148,163,184,.12); border-radius:10px; background:rgba(2,6,23,.2); }
+.portfolio-risk-metric-row { display:grid; grid-template-columns:minmax(150px,.8fr) minmax(0,1.2fr); align-items:center; gap:18px; padding:10px 14px; }
+.portfolio-risk-metric-row + .portfolio-risk-metric-row { border-top:1px solid rgba(148,163,184,.1); }
+.portfolio-risk-current { min-width:0; }
+.portfolio-risk-current-heading { display:flex; justify-content:space-between; align-items:baseline; gap:10px; color:#cbd5e1; font-size:.8rem; }
+.portfolio-risk-current-heading strong { color:#e2e8f0; font-size:.95rem; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.portfolio-risk-meter { height:4px; margin-top:7px; overflow:hidden; border-radius:999px; background:rgba(148,163,184,.14); }
+.portfolio-risk-meter span { display:block; height:100%; border-radius:inherit; }
+.portfolio-risk-current > small { display:block; margin-top:4px; color:#94a3b8; font-size:.68rem; font-variant-numeric:tabular-nums; }
+.portfolio-risk-controls { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; align-items:start; }
 .portfolio-risk-control { padding:10px 12px; border-radius:12px; border:1px solid rgba(148,163,184,.09); background:rgba(2,6,23,.28); }
 .portfolio-risk-control label { display:flex; justify-content:space-between; gap:12px; color:#94a3b8; font-size:.78rem; }
 .portfolio-risk-control label strong { color:#e2e8f0; }
 .portfolio-risk-control input { width:100%; accent-color:#60a5fa; margin-top:8px; }
+.portfolio-risk-limit-control { padding:0; border:0; background:transparent; }
+.portfolio-risk-limit-control input { margin-top:6px; }
+.portfolio-risk-buffer-control,
+.portfolio-risk-actions,
+.portfolio-risk-feedback { grid-column:1 / -1; }
 .portfolio-risk-price-control { display:grid; grid-template-columns:1fr; gap:8px; }
 .portfolio-risk-price-control label { display:flex; justify-content:space-between; gap:12px; color:#94a3b8; font-size:.78rem; }
 .portfolio-risk-price-control label strong { color:#e2e8f0; text-align:right; }
@@ -9220,8 +9226,7 @@
 .dashboard-risk-stop-banner { margin:-4px 0 14px; border-radius:12px; padding:10px 14px; display:flex; justify-content:space-between; gap:12px; border:1px solid rgba(148,163,184,.12); }
 .dashboard-risk-stop-banner.armed { color:#4ade80; background:rgba(16,185,129,.08); }.dashboard-risk-stop-banner.stopped { color:#fb7185; background:rgba(190,24,93,.12); border-color:rgba(251,113,133,.25); }
 .dashboard-risk-stop-banner strong { color:#cbd5e1; font-size:.78rem; }
-@media(max-width:1100px){ .portfolio-risk-layout{grid-template-columns:1fr}.portfolio-risk-gauges{grid-template-columns:repeat(2,minmax(110px,1fr));} }
-@media(max-width:560px){ .portfolio-risk-gauges{grid-template-columns:repeat(2,minmax(0,1fr))}.portfolio-risk-ring{width:96px;height:96px}.portfolio-risk-stop-banner,.dashboard-risk-stop-banner{flex-direction:column;} }
+@media(max-width:560px){ .portfolio-risk-metric-row{grid-template-columns:minmax(0,1fr);gap:8px;padding:10px}.portfolio-risk-controls{grid-template-columns:1fr}.portfolio-risk-stop-banner,.dashboard-risk-stop-banner{flex-direction:column;} }
 
 /* Hyperopt strategy analytics dashboard */
 .hyperopt-dashboard-page {

@@ -461,6 +461,56 @@ export function RiskPage() {
   const renderValues = (values: ReturnType<typeof displayedValues>) => (
     <small className="calculated-price">Price: {values.price} · %: {values.percent} · Pips: {values.pips}</small>
   )
+  const portfolioRiskMetrics = [
+    {
+      label: 'Open trades',
+      controlLabel: 'Maximum open trades',
+      currentValue: portfolioQuery.data?.openTrades ?? 0,
+      limitValue: portfolioConfig?.maxOpenTrades ?? 5,
+      percent: false,
+      color: '#60a5fa',
+      min: 1,
+      max: 100,
+      step: 1,
+      onLimitChange: (value: number) => portfolioConfig && setPortfolioDraft({ ...portfolioConfig, maxOpenTrades: value }),
+    },
+    {
+      label: 'Drawdown',
+      controlLabel: 'Maximum drawdown',
+      currentValue: portfolioQuery.data?.drawdownPercent ?? 0,
+      limitValue: portfolioConfig?.maxDrawdownPercent ?? 10,
+      percent: true,
+      color: '#fb7185',
+      min: 0.1,
+      max: 100,
+      step: 0.1,
+      onLimitChange: (value: number) => portfolioConfig && setPortfolioDraft({ ...portfolioConfig, maxDrawdownPercent: value }),
+    },
+    {
+      label: 'Daily loss',
+      controlLabel: 'Daily loss limit',
+      currentValue: portfolioQuery.data?.dailyLossPercent ?? 0,
+      limitValue: portfolioConfig?.dailyLossLimitPercent ?? 2,
+      percent: true,
+      color: '#fbbf24',
+      min: 0.1,
+      max: 100,
+      step: 0.1,
+      onLimitChange: (value: number) => portfolioConfig && setPortfolioDraft({ ...portfolioConfig, dailyLossLimitPercent: value }),
+    },
+    {
+      label: 'Margin usage',
+      controlLabel: 'Maximum margin usage',
+      currentValue: portfolioQuery.data?.marginUsedPercent ?? 0,
+      limitValue: portfolioConfig?.maxMarginUsagePercent ?? 70,
+      percent: true,
+      color: '#a78bfa',
+      min: 1,
+      max: 100,
+      step: 1,
+      onLimitChange: (value: number) => portfolioConfig && setPortfolioDraft({ ...portfolioConfig, maxMarginUsagePercent: value }),
+    },
+  ]
 
   return (
     <>
@@ -479,30 +529,50 @@ export function RiskPage() {
           </span>
         </div>
         <div className="portfolio-risk-layout">
-          {portfolioQuery.data && !portfolioQuery.isError && <div className="portfolio-risk-gauges">
-            {[
-              ['Open trades', portfolioQuery.data?.openTrades ?? 0, portfolioConfig?.maxOpenTrades ?? 5, '#60a5fa', false],
-              ['Drawdown', portfolioQuery.data?.drawdownPercent ?? 0, portfolioConfig?.maxDrawdownPercent ?? 10, '#fb7185', true],
-              ['Daily loss', portfolioQuery.data?.dailyLossPercent ?? 0, portfolioConfig?.dailyLossLimitPercent ?? 2, '#fbbf24', true],
-              ['Margin usage', portfolioQuery.data?.marginUsedPercent ?? 0, portfolioConfig?.maxMarginUsagePercent ?? 70, '#a78bfa', true],
-            ].map(([label, value, limit, color, percent]) => {
-              const numericValue = Number(value)
-              const numericLimit = Number(limit)
-              const usage = numericLimit > 0 ? Math.min(100, numericValue / numericLimit * 100) : 0
-              const tone = usage >= 100 ? '#fb7185' : usage >= 75 ? '#fbbf24' : String(color)
-              return <div className="portfolio-risk-gauge" key={String(label)}>
-                <div className="portfolio-risk-ring" style={{ background: `conic-gradient(${tone} 0 ${usage}%, rgba(148,163,184,.12) ${usage}% 100%)` }} role="meter" aria-valuemin={0} aria-valuemax={numericLimit} aria-valuenow={numericValue} aria-label={String(label)}>
-                  <div><strong>{percent ? numericValue.toFixed(2) : numericValue}</strong><small>{percent ? '%' : ''}</small></div>
+          {portfolioQuery.data && !portfolioQuery.isError && <div className="portfolio-risk-metrics">
+            {portfolioRiskMetrics.map((metric) => {
+              const usage = metric.limitValue > 0 ? Math.min(100, metric.currentValue / metric.limitValue * 100) : 0
+              const tone = usage >= 100 ? '#fb7185' : usage >= 75 ? '#fbbf24' : metric.color
+              const formattedValue = metric.percent ? metric.currentValue.toFixed(2) : String(metric.currentValue)
+              const formattedLimit = `${metric.limitValue}${metric.percent ? '%' : ''}`
+              return <div className="portfolio-risk-metric-row" key={metric.label}>
+                <div className="portfolio-risk-current">
+                  <div className="portfolio-risk-current-heading">
+                    <span>{metric.label}</span>
+                    <strong>{metric.percent ? `${formattedValue}%` : formattedValue}</strong>
+                  </div>
+                  <div
+                    className="portfolio-risk-meter"
+                    role="meter"
+                    aria-valuemin={0}
+                    aria-valuemax={metric.limitValue}
+                    aria-valuenow={Math.min(metric.currentValue, metric.limitValue)}
+                    aria-valuetext={`${formattedValue} of ${formattedLimit}`}
+                    aria-label={`${metric.label} against its limit`}
+                  >
+                    <span style={{ width: `${usage}%`, background: tone }} />
+                  </div>
+                  <small>{formattedValue} / {formattedLimit}</small>
                 </div>
-                <span>{String(label)}</span><small>{numericValue.toFixed(percent ? 2 : 0)} / {numericLimit}{percent ? '%' : ''}</small>
+                {portfolioConfig && <div className="portfolio-risk-control portfolio-risk-limit-control">
+                  <label>
+                    <span>{metric.controlLabel}</span>
+                    <strong>{formattedLimit}</strong>
+                  </label>
+                  <input
+                    aria-label={metric.controlLabel}
+                    type="range"
+                    min={metric.min}
+                    max={metric.max}
+                    step={metric.step}
+                    value={metric.limitValue}
+                    onChange={(event) => metric.onLimitChange(Number(event.target.value))}
+                  />
+                </div>}
               </div>
             })}
           </div>}
           {portfolioConfig && <div className="portfolio-risk-controls">
-            <div className="portfolio-risk-control"><label><span>Maximum open trades</span><strong>{portfolioConfig.maxOpenTrades}</strong></label><input aria-label="Maximum open trades" type="range" min="1" max="100" step="1" value={portfolioConfig.maxOpenTrades} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, maxOpenTrades: Number(event.target.value) })} /></div>
-            <div className="portfolio-risk-control"><label><span>Maximum drawdown</span><strong>{portfolioConfig.maxDrawdownPercent}%</strong></label><input aria-label="Maximum drawdown" type="range" min="0.1" max="100" step="0.1" value={portfolioConfig.maxDrawdownPercent} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, maxDrawdownPercent: Number(event.target.value) })} /></div>
-            <div className="portfolio-risk-control"><label><span>Daily loss limit</span><strong>{portfolioConfig.dailyLossLimitPercent}%</strong></label><input aria-label="Daily loss limit" type="range" min="0.1" max="100" step="0.1" value={portfolioConfig.dailyLossLimitPercent} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, dailyLossLimitPercent: Number(event.target.value) })} /></div>
-            <div className="portfolio-risk-control"><label><span>Maximum margin usage</span><strong>{portfolioConfig.maxMarginUsagePercent}%</strong></label><input aria-label="Maximum margin usage" type="range" min="1" max="100" step="1" value={portfolioConfig.maxMarginUsagePercent} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, maxMarginUsagePercent: Number(event.target.value) })} /></div>
             <div className="portfolio-risk-control"><label><span>Maximum account exposure</span><strong>{portfolioConfig.maxAccountExposurePercent}%</strong></label><input aria-label="Maximum account exposure" type="range" min="1" max="1000" step="1" value={portfolioConfig.maxAccountExposurePercent} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, maxAccountExposurePercent: Number(event.target.value) })} /></div>
             <div className="portfolio-risk-control portfolio-risk-price-control">
               <label htmlFor="account-entry-price-source">
