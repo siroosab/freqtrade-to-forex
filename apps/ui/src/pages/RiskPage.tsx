@@ -27,6 +27,14 @@ import { convertTrailingStopPipsToDistance } from '../utils/trailingStopLoss'
 
 type ProtectionMode = 'price' | 'percent' | 'pips'
 type ProtectedValue = 'stopLoss' | 'takeProfit' | 'averageEntry'
+const ENTRY_PRICE_SOURCES: Array<{
+  value: PortfolioRiskConfig['entryPriceSource']
+  label: string
+}> = [
+  { value: 'market', label: 'Market quote' },
+  { value: 'order_book', label: 'Weighted order-book depth' },
+  { value: 'order_book_level', label: 'Specific order-book row' },
+]
 type ApprovedHyperopt = NonNullable<
   NonNullable<StrategyReview['approvedRevision']>['hyperopt']
 >
@@ -496,50 +504,67 @@ export function RiskPage() {
             <div className="portfolio-risk-control"><label><span>Daily loss limit</span><strong>{portfolioConfig.dailyLossLimitPercent}%</strong></label><input aria-label="Daily loss limit" type="range" min="0.1" max="100" step="0.1" value={portfolioConfig.dailyLossLimitPercent} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, dailyLossLimitPercent: Number(event.target.value) })} /></div>
             <div className="portfolio-risk-control"><label><span>Maximum margin usage</span><strong>{portfolioConfig.maxMarginUsagePercent}%</strong></label><input aria-label="Maximum margin usage" type="range" min="1" max="100" step="1" value={portfolioConfig.maxMarginUsagePercent} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, maxMarginUsagePercent: Number(event.target.value) })} /></div>
             <div className="portfolio-risk-control"><label><span>Maximum account exposure</span><strong>{portfolioConfig.maxAccountExposurePercent}%</strong></label><input aria-label="Maximum account exposure" type="range" min="1" max="1000" step="1" value={portfolioConfig.maxAccountExposurePercent} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, maxAccountExposurePercent: Number(event.target.value) })} /></div>
-            <div className="portfolio-risk-price-control">
-              <label>
+            <div className="portfolio-risk-control portfolio-risk-price-control">
+              <label htmlFor="account-entry-price-source">
                 <span>Entry price reference · all pairs</span>
-                <select
-                  aria-label="Account-wide entry price reference"
-                  value={portfolioConfig.entryPriceSource}
-                  onChange={(event) => setPortfolioDraft({
-                    ...portfolioConfig,
-                    entryPriceSource: event.target.value as PortfolioRiskConfig['entryPriceSource'],
-                  })}
-                >
-                  <option value="market">Market quote</option>
-                  <option value="order_book">Order-book depth · weighted price</option>
-                  <option value="order_book_level">Specific order-book row</option>
-                </select>
+                <strong>{ENTRY_PRICE_SOURCES.find((source) => source.value === portfolioConfig.entryPriceSource)?.label}</strong>
               </label>
-              {portfolioConfig.entryPriceSource === 'order_book_level' && <label>
-                <span>Order-book row <strong>{portfolioConfig.orderBookLevel}</strong></span>
+              <input
+                id="account-entry-price-source"
+                aria-label="Account-wide entry price reference"
+                aria-valuetext={ENTRY_PRICE_SOURCES.find((source) => source.value === portfolioConfig.entryPriceSource)?.label}
+                type="range"
+                min="0"
+                max={ENTRY_PRICE_SOURCES.length - 1}
+                step="1"
+                value={Math.max(0, ENTRY_PRICE_SOURCES.findIndex((source) => source.value === portfolioConfig.entryPriceSource))}
+                onChange={(event) => {
+                  const source = ENTRY_PRICE_SOURCES[Number(event.target.value)]
+                  if (source) setPortfolioDraft({ ...portfolioConfig, entryPriceSource: source.value })
+                }}
+              />
+              <div className="portfolio-risk-choice-labels" aria-hidden="true">
+                {ENTRY_PRICE_SOURCES.map((source) => (
+                  <span className={source.value === portfolioConfig.entryPriceSource ? 'selected' : undefined} key={source.value}>
+                    {source.value === 'order_book' ? 'Weighted depth' : source.value === 'order_book_level' ? 'Book row' : 'Market quote'}
+                  </span>
+                ))}
+              </div>
+              {portfolioConfig.entryPriceSource === 'order_book_level' && <div className="portfolio-risk-subcontrol">
+                <label htmlFor="account-order-book-level">
+                  <span>Order-book row</span>
+                  <strong>{portfolioConfig.orderBookLevel}</strong>
+                </label>
                 <input
+                  id="account-order-book-level"
                   aria-label="Account-wide order-book row"
-                  type="number"
+                  type="range"
                   min="1"
                   max="10"
                   step="1"
-                  inputMode="numeric"
                   value={portfolioConfig.orderBookLevel}
                   onChange={(event) => setPortfolioDraft({
                     ...portfolioConfig,
                     orderBookLevel: Number(event.target.value),
                   })}
                 />
-              </label>}
+              </div>}
               <small>
                 Applies to every pair's entry risk and position-size estimate. Orders are still sent to OANDA as market orders; if the selected row is unavailable, that entry is blocked. Weighted depth preserves the existing behavior.
               </small>
             </div>
-            <label className="portfolio-risk-buffer-control">
-              <span>Open-trade trailing profit buffer <strong>{portfolioConfig.trailingProfitBufferPips} pips</strong></span>
+            <div className="portfolio-risk-control portfolio-risk-buffer-control">
+              <label htmlFor="account-trailing-profit-buffer">
+                <span>Open-trade trailing profit buffer</span>
+                <strong>{portfolioConfig.trailingProfitBufferPips} pips</strong>
+              </label>
               <input
+                id="account-trailing-profit-buffer"
                 aria-label="Account-wide open-trade trailing profit buffer in pips"
-                type="number"
+                type="range"
                 min="0.1"
+                max={Math.max(100, Math.ceil((Number(portfolioConfig.trailingProfitBufferPips) || 0) / 100) * 100 + 100)}
                 step="0.1"
-                inputMode="decimal"
                 value={portfolioConfig.trailingProfitBufferPips}
                 onChange={(event) => setPortfolioDraft({
                   ...portfolioConfig,
@@ -549,7 +574,7 @@ export function RiskPage() {
               <small>
                 Adds this many pips beyond OANDA's minimum trailing distance before activation and keeps the nominal stop this far into profit. Applies to every pair when approved Hyperopt has trailing enabled; it does not enable trailing.
               </small>
-            </label>
+            </div>
             <div className="portfolio-risk-actions">
               <button className="secondary-action" type="button" disabled={portfolioMutation.isPending} onClick={() => portfolioMutation.mutate(portfolioConfig)}>{portfolioMutation.isPending ? 'Saving…' : '💾 Save portfolio settings'}</button>
               <button className={portfolioConfig.stopped ? 'primary-action' : 'risk-emergency-button'} type="button" disabled={portfolioMutation.isPending} onClick={() => portfolioMutation.mutate({ ...portfolioConfig, stopped: !portfolioConfig.stopped, stopReason: !portfolioConfig.stopped ? 'Manually stopped from the portfolio risk panel' : null })}>{portfolioConfig.stopped ? '▶ Resume trading' : '⛔ Stop new trades'}</button>

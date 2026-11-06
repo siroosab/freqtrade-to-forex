@@ -1471,7 +1471,7 @@ export function DashboardPage() {
             </div>
 
             {positionsQuery.isError && <p className="inline-error">Broker trade data unavailable. Check the Practice account connection.</p>}
-            <div className="position-table-scroll">
+            <div className="position-table-scroll broker-position-scroll">
               <table className="positions-table broker-positions-table">
                 <thead>
                   <tr>
@@ -1482,8 +1482,11 @@ export function DashboardPage() {
                 <tbody>
                   {visiblePositions.map((position) => (
                     <Fragment key={position.id}>
-                    <tr className={position.manual ? 'manual-position-row' : undefined}>
-                      <td>
+                    <tr className={[
+                      position.manual ? 'manual-position-row' : '',
+                      Number(position.pnl) > 0 ? 'row-profit' : Number(position.pnl) < 0 ? 'row-loss' : '',
+                    ].filter(Boolean).join(' ') || undefined}>
+                      <td data-label="Source">
                         <span className={position.manual ? 'manual-trade-tag' : 'strategy-trade-tag'}>{position.manual ? 'Manual' : position.source === 'auto' ? 'Auto strategy' : 'Strategy'}</span>
                         {positionView === 'open' && position.fastTradeActive && (
                           <span className="fast-trade-badge" title="Fast Trade is closing this trade at a profit or near breakeven">
@@ -1501,16 +1504,16 @@ export function DashboardPage() {
                           </span>
                         )}
                       </td>
-                      <td>{position.symbol}</td>
-                      <td>
+                      <td data-label="Symbol">{position.symbol}</td>
+                      <td data-label="Side">
                         <span className={`position-side-badge ${position.side === 'BUY' ? 'long' : 'short'}`}>
                           {position.side === 'BUY' ? '▲ LONG' : '▼ SHORT'}
                         </span>
                       </td>
-                      <td>{Number(position.units).toLocaleString()}</td>
-                      <td>{position.entryPrice || '—'}</td>
-                      <td>{positionView === 'open' ? position.currentPrice ?? '—' : position.exitPrice ?? '—'}</td>
-                      <td>
+                      <td data-label="Units">{Number(position.units).toLocaleString()}</td>
+                      <td data-label="Entry">{position.entryPrice || '—'}</td>
+                      <td data-label={positionView === 'open' ? 'Current' : 'Exit'}>{positionView === 'open' ? position.currentPrice ?? '—' : position.exitPrice ?? '—'}</td>
+                      <td data-label="Protection">
                         <div className="position-protection">
                           <span className={`position-stop-badge ${position.stopLossType === 'trailing' ? 'trailing' : position.stopLossType === 'none' || (!position.stopLossType && !position.stopLoss) ? 'unprotected' : 'fixed'}`}>
                             {position.stopLossType === 'trailing'
@@ -1535,13 +1538,13 @@ export function DashboardPage() {
                           )}
                         </div>
                       </td>
-                      <td>{position.takeProfit ?? '—'}</td>
-                      <td className={Number(position.pnl) < 0 ? 'negative' : 'positive'}>{Number(position.pnl) > 0 ? '+' : ''}{position.pnl}</td>
-                      <td className={Number(position.financing) < 0 ? 'negative' : Number(position.financing) > 0 ? 'positive' : 'muted-cell'}>
+                      <td data-label="TP">{position.takeProfit ?? '—'}</td>
+                      <td data-label="P/L" className={Number(position.pnl) < 0 ? 'negative' : Number(position.pnl) > 0 ? 'positive' : 'muted-cell'}>{Number(position.pnl) > 0 ? '+' : ''}{position.pnl}</td>
+                      <td data-label="Financing" className={Number(position.financing) < 0 ? 'negative' : Number(position.financing) > 0 ? 'positive' : 'muted-cell'}>
                         {Number(position.financing) < 0 ? '▼ ' : Number(position.financing) > 0 ? '▲ +' : ''}
                         {position.financing && Number(position.financing) !== 0 ? position.financing : '—'}
                       </td>
-                      <td>
+                      <td data-label="Action">
                         <div className="trade-actions">
                           <button
                             className="trade-detail-toggle"

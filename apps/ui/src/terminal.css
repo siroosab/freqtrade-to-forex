@@ -2165,3 +2165,166 @@ button:disabled {
     transition-duration: 0.01ms !important;
   }
 }
+
+.broker-positions-table tr.row-profit:not(.trade-details-row) {
+  background: color-mix(in srgb, var(--terminal-positive) 4%, transparent);
+}
+
+.broker-positions-table tr.row-loss:not(.trade-details-row) {
+  background: color-mix(in srgb, var(--terminal-negative) 4%, transparent);
+}
+
+.broker-positions-table td.positive {
+  color: var(--terminal-positive);
+  font-weight: 700;
+}
+
+.broker-positions-table td.negative {
+  color: var(--terminal-negative);
+  font-weight: 700;
+}
+
+@media (max-width: 760px) {
+  .broker-position-scroll {
+    overflow: visible;
+    border: 0;
+    background: transparent;
+  }
+
+  .broker-positions-table {
+    width: 100%;
+    min-width: 0;
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+
+  .broker-positions-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    clip-path: inset(50%);
+  }
+
+  .broker-positions-table tbody {
+    display: grid;
+    gap: 10px;
+  }
+
+  .broker-positions-table tbody tr:not(.trade-details-row) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 12px;
+    padding: 8px 12px;
+    border: 1px solid var(--terminal-line);
+    border-radius: 8px;
+    background: var(--terminal-canvas);
+  }
+
+  .broker-positions-table tbody tr.row-profit:not(.trade-details-row) {
+    border-color: color-mix(in srgb, var(--terminal-positive) 42%, var(--terminal-line));
+    background: color-mix(in srgb, var(--terminal-positive) 5%, var(--terminal-canvas));
+  }
+
+  .broker-positions-table tbody tr.row-loss:not(.trade-details-row) {
+    border-color: color-mix(in srgb, var(--terminal-negative) 42%, var(--terminal-line));
+    background: color-mix(in srgb, var(--terminal-negative) 5%, var(--terminal-canvas));
+  }
+
+  .broker-positions-table tbody tr:not(.trade-details-row) > td {
+    display: flex;
+    min-width: 0;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 0 !important;
+    border: 0 !important;
+    border-bottom: 1px solid var(--terminal-line) !important;
+    overflow-wrap: anywhere;
+    text-align: right;
+    white-space: normal;
+  }
+
+  .broker-positions-table tbody tr:not(.trade-details-row) > td::before {
+    flex: 0 0 auto;
+    color: var(--terminal-muted);
+    content: attr(data-label);
+    font-family: inherit;
+    font-size: 0.68rem;
+    font-weight: 500;
+    text-align: left;
+  }
+
+  .broker-positions-table td[data-label="Source"],
+  .broker-positions-table td[data-label="Symbol"],
+  .broker-positions-table td[data-label="Action"],
+  .broker-positions-table .empty-cell {
+    grid-column: 1 / -1;
+  }
+
+  .broker-positions-table td[data-label="Source"],
+  .broker-positions-table td[data-label="Action"],
+  .broker-positions-table .empty-cell {
+    justify-content: flex-start !important;
+    text-align: left !important;
+  }
+
+  .broker-positions-table td[data-label="Source"] {
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .broker-positions-table td[data-label="Symbol"] {
+    color: var(--terminal-text);
+    font-size: 0.86rem;
+    font-weight: 700;
+  }
+
+  .broker-positions-table td[data-label="Action"] {
+    flex-direction: column;
+    align-items: stretch !important;
+    padding-bottom: 4px !important;
+    border-bottom: 0 !important;
+  }
+
+  .broker-positions-table td[data-label="Action"]::before,
+  .broker-positions-table td[data-label="Source"]::before,
+  .broker-positions-table td[data-label="Symbol"]::before {
+    min-width: 50px;
+  }
+
+  .broker-positions-table td[data-label="P/L"] {
+    font-weight: 700;
+  }
+
+  .broker-positions-table .position-protection,
+  .broker-positions-table .trade-close-recovery {
+    min-width: 0;
+    text-align: right;
+  }
+
+  .broker-positions-table .trade-actions {
+    justify-content: flex-start;
+  }
+
+  .broker-positions-table .trade-actions button {
+    min-height: 42px;
+  }
+
+  .broker-positions-table tbody tr.trade-details-row {
+    display: block;
+    padding: 0;
+    border: 0;
+    background: transparent !important;
+  }
+
+  .broker-positions-table .trade-details-row > td {
+    display: block;
+    width: 100%;
+    padding: 0 !important;
+    border: 0 !important;
+  }
+}
