@@ -268,9 +268,11 @@ function TradeCycleChart({
 function TradePriceChart({
   trade,
   history,
+  cycleHours,
 }: {
   trade: BrokerTrade
   history: TradePriceHistory
+  cycleHours: number
 }) {
   const candles = history.candles
     .map((candle) => ({
@@ -294,6 +296,7 @@ function TradePriceChart({
     ...candles.flatMap((candle) => [candle.highValue, candle.lowValue]),
     plottedEntry,
     ...(Number.isFinite(current) ? [current] : []),
+    ...(trade.status === 'open' && stop !== null && Number.isFinite(stop) ? [stop] : []),
   ]
   const minimum = Math.min(...levels)
   const maximum = Math.max(...levels)
@@ -327,10 +330,23 @@ function TradePriceChart({
   const favorable = Math.max(0, trade.side === 'BUY' ? high - entryPrice : entryPrice - low)
   const adverse = Math.max(0, trade.side === 'BUY' ? entryPrice - low : high - entryPrice)
   const reference = trade.currentPrice ?? trade.exitPrice ?? trade.entryPrice
+  const isTrailingExit = trade.status === 'open' && trade.stopLossType === 'trailing'
+  const hasTrailingExit = isTrailingExit && stop !== null && Number.isFinite(stop)
+  const closeLevelName = trade.status === 'closed'
+    ? 'Closed at'
+    : isTrailingExit ? 'Trailing exit if hit' : 'Stop / exit if hit'
   const priceLevels = [
     { name: 'Entry', value: entry, className: 'entry' },
-    { name: trade.status === 'open' ? 'Current' : 'Exit', value: current, className: 'current' },
-    { name: 'Stop', value: stop, className: 'stop' },
+    {
+      name: trade.status === 'open' ? 'Current' : 'Closed at',
+      value: current,
+      className: trade.status === 'open' ? 'current' : 'exit',
+    },
+    {
+      name: closeLevelName,
+      value: trade.status === 'open' ? stop : null,
+      className: isTrailingExit ? 'trailing-exit' : 'stop',
+    },
     { name: 'Target', value: target, className: 'target' },
   ]
   const distanceTo = (level: number | null) => (
@@ -343,7 +359,7 @@ function TradePriceChart({
 
   return (
     <div className="trade-price-chart-wrap">
-      <svg className="trade-price-chart" viewBox="0 0 422 150" role="img" aria-label={`${trade.symbol} mid-price range from trade open to ${trade.status === 'open' ? 'now' : 'close'}. Highest ${formatTradePrice(high, reference)}, lowest ${formatTradePrice(low, reference)}.`}>
+      <svg className="trade-price-chart" viewBox="0 0 422 150" role="img" aria-label={`${trade.symbol} mid-price range from trade open to ${trade.status === 'open' ? 'now' : 'close'}. Highest ${formatTradePrice(high, reference)}, lowest ${formatTradePrice(low, reference)}.${trade.status === 'open' && stop !== null && Number.isFinite(stop) ? ` ${closeLevelName} ${formatTradePrice(stop, reference)}.` : ''}${hasTrailingExit ? ` The live trailing-stop level follows the configured ${formatCycleDuration(cycleHours)} cycle, with profit and volatility also shaping its gap.` : ''}${trade.status === 'closed' && Number.isFinite(current) ? ` Closed at ${formatTradePrice(current, reference)}.` : ''}`}>
         <title>{trade.symbol} price movement during this trade</title>
         <line className="trade-chart-grid" x1={left} x2={right} y1={top} y2={top} />
         <line className="trade-chart-grid" x1={left} x2={right} y1={(top + bottom) / 2} y2={(top + bottom) / 2} />
@@ -360,8 +376,13 @@ function TradePriceChart({
         <path className="trade-price-high" d={highPath} />
         <path className="trade-price-low" d={lowPath} />
         {Number.isFinite(current) && (
-          <circle className="trade-price-current-marker" cx={right} cy={y(current)} r="4">
-            <title>{`${trade.status === 'open' ? 'Current' : 'Exit'}: ${formatTradePrice(current, reference)}`}</title>
+          <circle className={`trade-price-current-marker ${trade.status === 'open' ? 'current' : 'exit'}`} cx={right} cy={y(current)} r="4">
+            <title>{`${trade.status === 'open' ? 'Current' : 'Closed at'}: ${formatTradePrice(current, reference)}`}</title>
+          </circle>
+        )}
+        {hasTrailingExit && stop !== null && stop >= lowBound && stop <= highBound && (
+          <circle className="trade-price-exit-marker" cx={right} cy={y(stop)} r="3">
+            <title>{`${closeLevelName}: ${formatTradePrice(stop, reference)}`}</title>
           </circle>
         )}
         <text className="trade-chart-axis" x={left} y="146" textAnchor="start">Entry</text>
@@ -369,10 +390,16 @@ function TradePriceChart({
       </svg>
       <div className="trade-chart-legend" aria-hidden="true">
         <span><i className="entry" />Entry</span>
-        <span><i className="current" />{trade.status === 'open' ? 'Current' : 'Exit'}</span>
-        {trade.stopLoss && <span><i className="stop" />Stop</span>}
+        <span><i className={trade.status === 'open' ? 'current' : 'exit'} />{trade.status === 'open' ? 'Current' : 'Closed at'}</span>
+        {trade.status === 'open' && trade.stopLoss && <span><i className={isTrailingExit ? 'trailing-exit' : 'stop'} />{closeLevelName}</span>}
         {trade.takeProfit && <span><i className="target" />Target</span>}
       </div>
+      {hasTrailingExit && stop !== null && (
+        <p className="trade-chart-exit-note">
+          Trailing exit if hit: <strong>{formatTradePrice(stop, reference)}</strong>
+          {' '}· Current broker stop level; its gap follows the {formatCycleDuration(cycleHours)} cycle alongside profit and volatility.
+        </p>
+      )}
       <dl className="trade-chart-stats">
         <div><dt>High</dt><dd>{formatTradePrice(high, reference)}</dd></div>
         <div><dt>Low</dt><dd>{formatTradePrice(low, reference)}</dd></div>
@@ -446,7 +473,7 @@ function TradeDetailsPanel({
             : historyQuery.isError
               ? <p className="trade-chart-empty trade-chart-error" role="status">{historyQuery.error instanceof Error ? historyQuery.error.message : 'Price history unavailable.'}</p>
               : historyQuery.data
-                ? <TradePriceChart trade={trade} history={historyQuery.data} />
+                ? <TradePriceChart trade={trade} history={historyQuery.data} cycleHours={cycleHours} />
                 : <p className="trade-chart-empty">Trade open time is unavailable, so its price range cannot be shown.</p>}
         </section>
       </div>
