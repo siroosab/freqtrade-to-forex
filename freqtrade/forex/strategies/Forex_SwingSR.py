@@ -64,7 +64,7 @@ class ForexSwingSRStrategy(IStrategy):
     startup_candle_count = 200
     precompute_backtest_indicators = True
     process_only_new_candles = True
-    use_exit_signal = True
+    use_exit_signal = False
     use_custom_stoploss = True
     minimal_roi: dict[str, float] = {}
     stoploss = -0.08
@@ -392,8 +392,10 @@ class ForexSwingSRStrategy(IStrategy):
             | dataframe["failed_short_breakout"].fillna(False)
             | dataframe["bounce_long"].fillna(False)
         )
-        dataframe["exit_long"] = long_exit.fillna(False).astype(bool)
-        dataframe["exit_short"] = short_exit.fillna(False).astype(bool)
+        #dataframe["exit_long"] = long_exit.fillna(False).astype(bool)
+        #dataframe["exit_short"] = short_exit.fillna(False).astype(bool)
+        dataframe["exit_long"] = False
+        dataframe["exit_short"] = False
         dataframe.loc[dataframe["exit_long"], "exit_tag"] = "sr_reversal_or_failed_breakout"
         dataframe.loc[dataframe["exit_short"], "exit_tag"] = "sr_reversal_or_failed_breakout"
         return dataframe
