@@ -1973,23 +1973,6 @@ button:disabled {
   background: var(--terminal-accent);
 }
 
-.trade-price-guide.trailing-exit,
-.trade-chart-legend i.trailing-exit {
-  stroke: var(--terminal-warning);
-  background: var(--terminal-warning);
-  stroke-width: 2;
-  stroke-dasharray: none;
-  opacity: 1;
-}
-
-.trade-price-guide.exit,
-.trade-chart-legend i.exit {
-  stroke: var(--terminal-positive);
-  background: var(--terminal-positive);
-  stroke-width: 2;
-  stroke-dasharray: none;
-}
-
 .trade-price-guide.stop,
 .trade-chart-legend i.stop {
   stroke: var(--terminal-negative);
@@ -2006,28 +1989,6 @@ button:disabled {
   fill: var(--terminal-accent);
   stroke: var(--terminal-canvas);
   stroke-width: 2;
-}
-
-.trade-price-current-marker.exit {
-  fill: var(--terminal-positive);
-}
-
-.trade-price-exit-marker {
-  fill: var(--terminal-warning);
-  stroke: var(--terminal-canvas);
-  stroke-width: 1.5;
-}
-
-.trade-chart-exit-note {
-  margin: -4px 0 10px;
-  color: var(--terminal-muted);
-  font-size: 0.73rem;
-  line-height: 1.5;
-}
-
-.trade-chart-exit-note strong {
-  color: var(--terminal-warning);
-  font-variant-numeric: tabular-nums;
 }
 
 .trade-chart-legend {
@@ -2082,6 +2043,16 @@ button:disabled {
 
 .trade-chart-stats dd.negative {
   color: var(--terminal-negative);
+}
+
+.trade-chart-stats .trailing-close-price dd {
+  color: var(--terminal-warning);
+  font-weight: 700;
+}
+
+.trade-chart-stats .closed-trade-price dd {
+  color: var(--terminal-positive);
+  font-weight: 700;
 }
 
 .trade-chart-empty {
