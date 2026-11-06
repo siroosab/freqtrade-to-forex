@@ -1461,9 +1461,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
     def effective_risk_config_for_pair(pair: str) -> dict[str, object]:
         risk = dict(risk_config_for_pair(pair))
-        risk["trailingProfitBufferPips"] = load_portfolio_risk_state()[
-            "trailingProfitBufferPips"
-        ]
+        portfolio_risk = load_portfolio_risk_state()
+        risk["trailingProfitBufferPips"] = portfolio_risk["trailingProfitBufferPips"]
+        risk["trailingTimeCycleHours"] = portfolio_risk["trailingTimeCycleHours"]
         stop_loss_override = risk.get("stopLossOverride")
         if not isinstance(stop_loss_override, bool):
             stop_loss_override = (
@@ -3109,6 +3109,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "stopReason": None,
             "emailSummaryEnabled": True,
             "trailingProfitBufferPips": "3",
+            "trailingTimeCycleHours": 24,
         }
 
     def load_portfolio_risk_state() -> dict[str, object]:
@@ -3164,6 +3165,25 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 detail="Saved account-wide trailing profit buffer must be positive",
             )
         merged["trailingProfitBufferPips"] = format(trailing_profit_buffer, "f")
+        try:
+            trailing_time_cycle_hours = Decimal(str(merged["trailingTimeCycleHours"]))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide trailing time cycle is invalid",
+            ) from exc
+        if (
+            not trailing_time_cycle_hours.is_finite()
+            or trailing_time_cycle_hours
+            != trailing_time_cycle_hours.to_integral_value()
+            or trailing_time_cycle_hours < 1
+            or trailing_time_cycle_hours > 72
+        ):
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide trailing time cycle must be between 1 and 72 hours",
+            )
+        merged["trailingTimeCycleHours"] = int(trailing_time_cycle_hours)
         return merged
 
     def save_portfolio_risk_state(state: dict[str, object]) -> None:
@@ -3291,6 +3311,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "dailyLossLimitPercent": (0.1, 100, False),
             "maxMarginUsagePercent": (1, 100, False),
             "maxAccountExposurePercent": (1, 1000, False),
+            "trailingTimeCycleHours": (1, 72, True),
         }
         for key, (minimum, maximum, integer_only) in numeric_fields.items():
             if key in payload:
@@ -3298,7 +3319,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     value = Decimal(str(payload[key]))
                 except (InvalidOperation, TypeError, ValueError) as exc:
                     raise HTTPException(status_code=400, detail=f"{key} must be a number") from exc
-                if not value.is_finite() or value < Decimal(str(minimum)) or value > Decimal(str(maximum)):
+                if (
+                    not value.is_finite()
+                    or value < Decimal(str(minimum))
+                    or value > Decimal(str(maximum))
+                    or (integer_only and value != value.to_integral_value())
+                ):
                     raise HTTPException(status_code=400, detail=f"{key} is outside the allowed range")
                 candidate[key] = int(value) if integer_only else float(value)
         if "entryPriceSource" in payload:

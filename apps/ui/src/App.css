@@ -9199,6 +9199,7 @@
 .portfolio-risk-limit-control { padding:0; border:0; background:transparent; }
 .portfolio-risk-limit-control input { margin-top:6px; }
 .portfolio-risk-buffer-control,
+.portfolio-risk-cycle-control,
 .portfolio-risk-actions,
 .portfolio-risk-feedback { grid-column:1 / -1; }
 .portfolio-risk-price-control { display:grid; grid-template-columns:1fr; gap:8px; }
@@ -9216,6 +9217,10 @@
 .portfolio-risk-buffer-control strong { color:#86efac; text-align:right; }
 .portfolio-risk-buffer-control input[type="range"] { width:100%; min-height:24px; padding:0; accent-color:#34d399; }
 .portfolio-risk-buffer-control small { max-width:72ch; color:#94a3b8; line-height:1.5; }
+.portfolio-risk-cycle-control { display:grid; gap:8px; }
+.portfolio-risk-cycle-control input[type="range"] { width:100%; min-height:24px; padding:0; accent-color:#60a5fa; }
+.portfolio-risk-cycle-control label strong { color:#bfdbfe; white-space:nowrap; }
+.portfolio-risk-cycle-control small { max-width:72ch; color:#94a3b8; line-height:1.5; }
 .trailing-profit-badge { border-color:rgba(96,165,250,.55); background:rgba(37,99,235,.16); color:#bfdbfe; }
 .portfolio-risk-actions { display:flex; gap:8px; flex-wrap:wrap; }
 .risk-emergency-button { border:1px solid rgba(251,113,133,.35); border-radius:10px; padding:9px 12px; color:#fecdd3; background:rgba(190,24,93,.16); cursor:pointer; font-weight:800; }

@@ -1584,11 +1584,29 @@ def test_adaptive_trailing_distance_expands_then_contracts_with_profit_and_time(
         profit_pips=Decimal(10),
         age_hours=Decimal(48),
     )
+    extended_cycle_peak_distance = _adaptive_trailing_distance(
+        base_distance,
+        candles,
+        instrument,
+        profit_pips=Decimal(10),
+        age_hours=Decimal(24),
+        time_cycle_hours=Decimal(48),
+    )
+    extended_cycle_end_distance = _adaptive_trailing_distance(
+        base_distance,
+        candles,
+        instrument,
+        profit_pips=Decimal(10),
+        age_hours=Decimal(48),
+        time_cycle_hours=Decimal(48),
+    )
 
     assert initial_distance < profit_expanded_distance < base_distance
     assert initial_distance < peak_distance
+    assert extended_cycle_peak_distance == peak_distance
     assert contracted_distance < peak_distance
     assert long_lived_distance == initial_distance
+    assert extended_cycle_end_distance == initial_distance
 
 
 @pytest.mark.asyncio

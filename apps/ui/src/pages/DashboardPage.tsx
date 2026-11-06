@@ -205,21 +205,39 @@ function formatTradeAge(hours: number | null): string {
   return days > 0 ? `${days}d ${remainingHours}h elapsed` : `${Math.floor(hours)}h elapsed`
 }
 
-function TradeCycleChart({ ageHours, closed }: { ageHours: number | null; closed: boolean }) {
+function formatCycleDuration(hours: number): string {
+  if (hours < 1) return `${Math.round(hours * 60)}m`
+  if (hours % 1 !== 0) return `${Math.round(hours * 60)}m`
+  const days = Math.floor(hours / 24)
+  const remainingHours = Math.floor(hours % 24)
+  return days > 0
+    ? remainingHours > 0 ? `${days}d ${remainingHours}h` : `${days}d`
+    : `${hours}h`
+}
+
+function TradeCycleChart({
+  ageHours,
+  closed,
+  cycleHours,
+}: {
+  ageHours: number | null
+  closed: boolean
+  cycleHours: number
+}) {
   const width = 360
   const left = 30
   const right = 340
   const top = 18
   const bottom = 105
-  const x = (hour: number) => left + (hour / 24) * (right - left)
+  const x = (hour: number) => left + (hour / cycleHours) * (right - left)
   const y = (factor: number) => bottom - ((factor - 0.5) / 0.5) * (bottom - top)
   const wave = Array.from({ length: 49 }, (_, index) => {
-    const hour = index / 2
-    const factor = 0.5 + 0.5 * Math.sin(Math.PI * hour / 24)
+    const hour = cycleHours * index / 48
+    const factor = 0.5 + 0.5 * Math.sin(Math.PI * hour / cycleHours)
     return `${index === 0 ? 'M' : 'L'} ${x(hour)} ${y(factor)}`
   }).join(' ')
-  const elapsed = Math.min(ageHours ?? 0, 24)
-  const factor = ageHours === null ? null : 0.5 + 0.5 * Math.sin(Math.PI * elapsed / 24)
+  const elapsed = Math.min(ageHours ?? 0, cycleHours)
+  const factor = ageHours === null ? null : 0.5 + 0.5 * Math.sin(Math.PI * elapsed / cycleHours)
   const markerX = x(elapsed)
   const markerY = factor === null ? null : y(factor)
   const label = factor === null
@@ -227,7 +245,7 @@ function TradeCycleChart({ ageHours, closed }: { ageHours: number | null; closed
     : `${closed ? 'At close' : 'Now'}: ${Math.round(factor * 100)}% time multiplier after ${formatTradeAge(ageHours)}`
 
   return (
-    <svg className="trade-cycle-chart" viewBox={`0 0 ${width} 132`} role="img" aria-label={`Adaptive trailing time multiplier. ${label}. It starts at 50 percent, peaks at 100 percent after 12 hours, then contracts to 50 percent after 24 hours.`}>
+    <svg className="trade-cycle-chart" viewBox={`0 0 ${width} 132`} role="img" aria-label={`Adaptive trailing time multiplier. ${label}. It starts at 50 percent, peaks at 100 percent after ${formatCycleDuration(cycleHours / 2)}, then returns to 50 percent after ${formatCycleDuration(cycleHours)}.`}>
       <title>Trailing distance time cycle</title>
       <line className="trade-chart-grid" x1={left} x2={right} y1={top} y2={top} />
       <line className="trade-chart-grid" x1={left} x2={right} y1={bottom} y2={bottom} />
@@ -241,8 +259,8 @@ function TradeCycleChart({ ageHours, closed }: { ageHours: number | null; closed
       <text className="trade-chart-axis" x={left - 7} y={top + 4} textAnchor="end">100%</text>
       <text className="trade-chart-axis" x={left - 7} y={bottom + 4} textAnchor="end">50%</text>
       <text className="trade-chart-axis" x={left} y="126" textAnchor="middle">Open</text>
-      <text className="trade-chart-axis" x={x(12)} y="126" textAnchor="middle">12h</text>
-      <text className="trade-chart-axis" x={right} y="126" textAnchor="middle">24h</text>
+      <text className="trade-chart-axis" x={x(cycleHours / 2)} y="126" textAnchor="middle">{formatCycleDuration(cycleHours / 2)}</text>
+      <text className="trade-chart-axis" x={right} y="126" textAnchor="middle">{formatCycleDuration(cycleHours)}</text>
     </svg>
   )
 }
@@ -371,10 +389,12 @@ function TradeDetailsPanel({
   trade,
   accountCurrency,
   now,
+  cycleHours,
 }: {
   trade: BrokerTrade
   accountCurrency: string
   now: number
+  cycleHours: number
 }) {
   const historyQuery = useQuery({
     queryKey: ['trade-price-history', trade.id, trade.openedAt, trade.closedAt],
@@ -411,10 +431,10 @@ function TradeDetailsPanel({
         <section className="trade-detail-chart-block">
           <div className="trade-detail-chart-heading">
             <div><h5>Trailing distance cycle</h5><p>Time multiplier; profit and volatility also shape the live gap.</p></div>
-            <strong>{ageHours === null ? '—' : `${Math.round((0.5 + 0.5 * Math.sin(Math.PI * Math.min(ageHours, 24) / 24)) * 100)}%`}</strong>
+            <strong>{ageHours === null ? '—' : `${Math.round((0.5 + 0.5 * Math.sin(Math.PI * Math.min(ageHours, cycleHours) / cycleHours)) * 100)}%`}</strong>
           </div>
-          <TradeCycleChart ageHours={ageHours} closed={trade.status === 'closed'} />
-          <p className="trade-chart-caption">Half strength at open · peak at 12h · contracts to half at 24h</p>
+          <TradeCycleChart ageHours={ageHours} closed={trade.status === 'closed'} cycleHours={cycleHours} />
+          <p className="trade-chart-caption">Half strength at open · peak at {formatCycleDuration(cycleHours / 2)} · returns to half at {formatCycleDuration(cycleHours)}</p>
         </section>
         <section className="trade-detail-chart-block">
           <div className="trade-detail-chart-heading">
@@ -1582,6 +1602,7 @@ export function DashboardPage() {
                             trade={position}
                             accountCurrency={positionsQuery.data?.accountCurrency ?? account?.accountCurrency ?? ''}
                             now={clockNow}
+                            cycleHours={portfolioRiskQuery.data?.config.trailingTimeCycleHours ?? 24}
                           />
                         </td>
                       </tr>

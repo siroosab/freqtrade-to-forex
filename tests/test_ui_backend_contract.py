@@ -1432,6 +1432,42 @@ def test_portfolio_risk_config_rejects_non_positive_trailing_profit_buffer(tmp_p
     assert response.status_code == 400
 
 
+@pytest.mark.parametrize("hours", [0, 73, 24.5, "NaN"])
+def test_portfolio_risk_config_rejects_invalid_trailing_time_cycle(tmp_path, hours):
+    with TestClient(create_app(tmp_path / "risk-trailing-cycle.sqlite")) as scoped_client:
+        response = scoped_client.post(
+            "/api/v1/account/risk/portfolio/config",
+            headers=_auth_headers(scoped_client),
+            json={"trailingTimeCycleHours": hours},
+        )
+
+    assert response.status_code == 400
+
+
+def test_portfolio_trailing_time_cycle_defaults_saves_and_persists(tmp_path, monkeypatch):
+    portfolio_risk_path = tmp_path / "portfolio-risk-cycle.json"
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(portfolio_risk_path))
+
+    with TestClient(create_app(tmp_path / "risk-trailing-cycle.sqlite")) as client:
+        headers = _auth_headers(client)
+        default = client.get("/api/v1/account/risk/portfolio/config")
+        saved = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            headers=headers,
+            json={"trailingTimeCycleHours": 36},
+        )
+
+    with TestClient(create_app(tmp_path / "risk-trailing-cycle-restarted.sqlite")) as restarted:
+        restored = restarted.get("/api/v1/account/risk/portfolio/config")
+
+    assert default.status_code == 200
+    assert default.json()["trailingTimeCycleHours"] == 24
+    assert saved.status_code == 200
+    assert saved.json()["trailingTimeCycleHours"] == 36
+    assert restored.status_code == 200
+    assert restored.json()["trailingTimeCycleHours"] == 36
+
+
 def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypatch):
     risk_path = tmp_path / "risk-config.json"
     portfolio_risk_path = tmp_path / "portfolio-risk.json"

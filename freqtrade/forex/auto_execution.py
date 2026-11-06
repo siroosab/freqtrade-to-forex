@@ -603,6 +603,7 @@ class OandaAutoStrategyExecutor:
             price,
             parameters,
             risk.get("trailingProfitBufferPips", "3"),
+            risk.get("trailingTimeCycleHours", 24),
             candles,
         )
         if trailing_result is not None:
@@ -780,6 +781,7 @@ class OandaAutoStrategyExecutor:
         price: OandaPrice,
         parameters: dict[str, Any],
         profit_buffer_pips: object,
+        trailing_time_cycle_hours: object,
         candles: pd.DataFrame,
     ) -> dict[str, object] | None:
         if not automated_trades or parameters.get("trailingStopLoss") is not True:
@@ -801,6 +803,14 @@ class OandaAutoStrategyExecutor:
             profit_buffer_pips,
             f"Trailing profit buffer for {pair}",
         )
+        time_cycle_hours = _positive_decimal(
+            trailing_time_cycle_hours,
+            f"Trailing time cycle for {pair}",
+        )
+        if time_cycle_hours != time_cycle_hours.to_integral_value() or time_cycle_hours > 72:
+            raise AutoExecutionError(
+                f"Trailing time cycle for {pair} must be a whole number from 1 to 72 hours"
+            )
 
         metadata_values = await self.client.get_instruments((instrument,))
         if not metadata_values:
@@ -815,6 +825,7 @@ class OandaAutoStrategyExecutor:
                 distance,
                 candles,
                 profit_buffer,
+                time_cycle_hours,
             )
             if update is None:
                 continue
@@ -1471,6 +1482,7 @@ def _adaptive_trailing_stop_update(
     base_distance: Decimal,
     candles: pd.DataFrame,
     profit_buffer_pips: Decimal,
+    trailing_time_cycle_hours: Decimal,
 ) -> tuple[Decimal | None, str] | None:
     try:
         entry = Decimal(str(trade.get("price", "")))
@@ -1524,6 +1536,7 @@ def _adaptive_trailing_stop_update(
         instrument,
         profit_pips=profit_pips,
         age_hours=_trade_age_hours(trade, price.time),
+        time_cycle_hours=trailing_time_cycle_hours,
     )
     profit_tightening_cap = (
         (profit_pips - profit_buffer_pips)
@@ -1574,6 +1587,7 @@ def _adaptive_trailing_distance(
     *,
     profit_pips: Decimal,
     age_hours: Decimal,
+    time_cycle_hours: Decimal = Decimal(24),
 ) -> Decimal:
     if len(candles) < 2:
         raise AutoExecutionError(
@@ -1602,7 +1616,9 @@ def _adaptive_trailing_distance(
         Decimal(1),
     )
     profit_factor = Decimal("0.5") + Decimal("0.5") * profit_progress
-    wave_progress = min(max(Decimal(0), age_hours), Decimal(24)) / Decimal(24)
+    if not time_cycle_hours.is_finite() or time_cycle_hours <= 0:
+        raise AutoExecutionError("Trailing time cycle must be positive")
+    wave_progress = min(max(Decimal(0), age_hours), time_cycle_hours) / time_cycle_hours
     wave_value = (
         0.0
         if wave_progress in {Decimal(0), Decimal(1)}

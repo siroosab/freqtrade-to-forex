@@ -623,6 +623,28 @@ export function RiskPage() {
                 Applies to every pair's entry risk and position-size estimate. Orders are still sent to OANDA as market orders; if the selected row is unavailable, that entry is blocked. Weighted depth preserves the existing behavior.
               </small>
             </div>
+            <div className="portfolio-risk-control portfolio-risk-cycle-control">
+              <label htmlFor="account-trailing-time-cycle">
+                <span>Trailing distance time cycle</span>
+                <strong>{portfolioConfig.trailingTimeCycleHours} hours</strong>
+              </label>
+              <input
+                id="account-trailing-time-cycle"
+                type="range"
+                min="1"
+                max="72"
+                step="1"
+                value={portfolioConfig.trailingTimeCycleHours}
+                onChange={(event) => setPortfolioDraft({
+                  ...portfolioConfig,
+                  trailingTimeCycleHours: Number(event.target.value),
+                })}
+                aria-describedby="account-trailing-time-cycle-help"
+              />
+              <small id="account-trailing-time-cycle-help">
+                Sets the full cycle for every automated trailing stop: the time multiplier starts at 50%, peaks halfway through, and returns to 50% at the selected duration. Choose 1–72 hours, then save portfolio settings.
+              </small>
+            </div>
             <div className="portfolio-risk-control portfolio-risk-buffer-control">
               <label htmlFor="account-trailing-profit-buffer">
                 <span>Open-trade trailing profit buffer</span>
