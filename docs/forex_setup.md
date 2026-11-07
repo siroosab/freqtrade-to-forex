@@ -113,7 +113,10 @@ H4 candles. Each timeframe has its own confirmation length (default 21 bars);
 a pivot is considered only after the configured number of candles to its right
 has closed. Automatic entries are sent only when the latest confirmed pivot on
 both timeframes agrees with the strategy signal. A missing pivot or disagreement
-blocks the entry. Refresh the Auto side panel to inspect the latest pivots; the
+blocks the entry. Set each timeframe's confirmation length from 3 to 27 in the
+Risk policy or with the matching sliders below the chart; the chart preview
+recalculates for the selected lengths, while saving the policy applies them to
+automatic entries. Refresh the Auto side panel to inspect the latest pivots; the
 chart shades approved intervals from the candle where both timeframes confirm,
 without backdating the approval or changing its price scale.
 Enable **Auto side rejected a signal** in Settings → Email delivery settings

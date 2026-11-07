@@ -3437,13 +3437,29 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         return effective_risk_config_for_pair(pair)
 
     @app.get("/api/v1/account/risk/auto-side")
-    async def risk_auto_side(pair: str = "EUR/USD") -> dict:
+    async def risk_auto_side(
+        pair: str = "EUR/USD",
+        h1_length: int | None = None,
+        h4_length: int | None = None,
+    ) -> dict:
         normalized_pair = normalize_pair(pair)
         instrument = normalized_pair.replace("/", "_")
         risk = risk_config_for_pair(normalized_pair)
+        if any(
+            length is not None and not 3 <= length <= 27
+            for length in (h1_length, h4_length)
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Auto side preview lengths must be between 3 and 27.",
+            )
         try:
-            h1_length = validate_pivot_length(risk.get("autoSideH1Length", 21))
-            h4_length = validate_pivot_length(risk.get("autoSideH4Length", 21))
+            h1_length = validate_pivot_length(
+                h1_length if h1_length is not None else risk.get("autoSideH1Length", 21)
+            )
+            h4_length = validate_pivot_length(
+                h4_length if h4_length is not None else risk.get("autoSideH4Length", 21)
+            )
         except ValueError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 

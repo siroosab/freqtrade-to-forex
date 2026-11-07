@@ -1281,10 +1281,15 @@ export async function getRiskConfig(pair = 'EUR/USD'): Promise<RiskConfig> {
   return response.json() as Promise<RiskConfig>
 }
 
-export async function getAutoSideAnalysis(pair: string): Promise<AutoSideAnalysis> {
-  const response = await fetch(buildApiUrl(
-    `/api/v1/account/risk/auto-side?pair=${encodeURIComponent(pair)}`,
-  ))
+export async function getAutoSideAnalysis(
+  pair: string,
+  h1Length?: number,
+  h4Length?: number,
+): Promise<AutoSideAnalysis> {
+  const params = new URLSearchParams({ pair })
+  if (h1Length !== undefined) params.set('h1_length', String(h1Length))
+  if (h4Length !== undefined) params.set('h4_length', String(h4Length))
+  const response = await fetch(buildApiUrl(`/api/v1/account/risk/auto-side?${params.toString()}`))
   if (!response.ok) {
     const detail = (await response.json().catch(() => ({}))) as { detail?: string }
     throw new Error(detail.detail ?? 'Auto side analysis is unavailable')

@@ -72,6 +72,8 @@ export function ForexChart({
   large = false,
   priceGuides = [],
   approvalZones = [],
+  autoSideLengths,
+  onAutoSideLengthChange,
   activePriceGuide,
   onPriceGuideChange,
   height: chartHeight,
@@ -82,6 +84,8 @@ export function ForexChart({
   large?: boolean
   priceGuides?: PriceGuide[]
   approvalZones?: ChartApprovalZone[]
+  autoSideLengths?: { h1: number; h4: number }
+  onAutoSideLengthChange?: (timeframe: 'H1' | 'H4', length: number) => void
   activePriceGuide?: string
   onPriceGuideChange?: (id: string, price: number) => void
   height?: number
@@ -584,6 +588,26 @@ export function ForexChart({
         <button type="button" aria-pressed={visible.sell} className={`legend-toggle${visible.sell ? ' active' : ''}`} onClick={() => toggle('sell')}><i className="legend-dot sell" />Sell</button>
         <button type="button" aria-pressed={visible.exitLong} className={`legend-toggle${visible.exitLong ? ' active' : ''}`} onClick={() => toggle('exitLong')}><i className="legend-exit-long" />Exit long</button>
         <button type="button" aria-pressed={visible.exitShort} className={`legend-toggle${visible.exitShort ? ' active' : ''}`} onClick={() => toggle('exitShort')}><i className="legend-exit-short" />Exit short</button>
+        {autoSideLengths && onAutoSideLengthChange && <div className="auto-side-chart-controls" aria-label="Live Auto side pivot preview">
+          <span className="auto-side-chart-title">EMA 5 confirmation</span>
+          {(['H1', 'H4'] as const).map((timeframe) => {
+            const key = timeframe === 'H1' ? 'h1' : 'h4'
+            const length = autoSideLengths[key]
+            return <label className="auto-side-chart-slider" key={timeframe}>
+              <span>{timeframe} pivot <output>{length}</output></span>
+              <input
+                type="range"
+                min="3"
+                max="27"
+                step="1"
+                value={length}
+                aria-label={`${timeframe} EMA 5 pivot confirmation length`}
+                aria-valuetext={`${length} candles`}
+                onChange={(event) => onAutoSideLengthChange(timeframe, Number(event.target.value))}
+              />
+            </label>
+          })}
+        </div>}
       </div>
     </div>
   )

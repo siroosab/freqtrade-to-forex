@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ForexChart } from '../components/ForexChart'
 import { ChartDataControls } from '../components/ChartDataControls'
 import { chartCandleCount, chartTimeframeFromStrategy } from '../components/chartOptions'
@@ -246,20 +246,43 @@ export function RiskPage() {
   const pairConfig = configQuery.data?.pair.replace('_', '/').toUpperCase() === selectedPair.toUpperCase()
     ? configQuery.data
     : null
-  const form = formDrafts[selectedPair] ?? pairConfig
+  const rawForm = formDrafts[selectedPair] ?? pairConfig
+  const form = rawForm?.side === 'AUTO'
+    ? {
+      ...rawForm,
+      autoSideH1Length: Math.max(3, Math.min(27, rawForm.autoSideH1Length)),
+      autoSideH4Length: Math.max(3, Math.min(27, rawForm.autoSideH4Length)),
+    }
+    : rawForm
+  const autoSideH1Length = form?.autoSideH1Length ?? 21
+  const autoSideH4Length = form?.autoSideH4Length ?? 21
+  const [analysisLengths, setAnalysisLengths] = useState({ pair: '', h1: 21, h4: 21 })
+  useEffect(() => {
+    if (form?.side !== 'AUTO') return
+    const timeout = window.setTimeout(() => {
+      setAnalysisLengths({ pair: selectedPair, h1: autoSideH1Length, h4: autoSideH4Length })
+    }, 250)
+    return () => window.clearTimeout(timeout)
+  }, [selectedPair, form?.side, autoSideH1Length, autoSideH4Length])
   const autoSideQuery = useQuery({
-    queryKey: ['risk-auto-side', selectedPair],
-    queryFn: () => getAutoSideAnalysis(selectedPair),
-    enabled: form?.side === 'AUTO' && Boolean(selectedPair),
-    staleTime: Infinity,
+    queryKey: ['risk-auto-side', selectedPair, analysisLengths.h1, analysisLengths.h4],
+    queryFn: () => getAutoSideAnalysis(selectedPair, analysisLengths.h1, analysisLengths.h4),
+    enabled: form?.side === 'AUTO' && analysisLengths.pair === selectedPair && Boolean(selectedPair),
+    staleTime: 0,
     refetchOnWindowFocus: false,
     retry: false,
   })
+  const autoSideRequestMatchesDraft = analysisLengths.pair === selectedPair
+    && analysisLengths.h1 === autoSideH1Length
+    && analysisLengths.h4 === autoSideH4Length
+  const autoSideAnalysisMatchesDraft = autoSideRequestMatchesDraft
+    && autoSideQuery.data?.timeframes.H1.length === autoSideH1Length
+    && autoSideQuery.data?.timeframes.H4.length === autoSideH4Length
   const autoSideLengthsUnsaved = Boolean(pairConfig && form
     && (pairConfig.autoSideH1Length !== form.autoSideH1Length
       || pairConfig.autoSideH4Length !== form.autoSideH4Length))
   const update = <Key extends keyof RiskConfig,>(key: Key, value: RiskConfig[Key]) => setFormDrafts((current) => {
-    const config = current[selectedPair] ?? configQuery.data
+    const config = current[selectedPair] ?? form ?? configQuery.data
     return config ? { ...current, [selectedPair]: { ...config, [key]: value } } : current
   })
   const trades = useMemo(
@@ -721,12 +744,12 @@ export function RiskPage() {
         <div className="chart-controls risk-click-controls"><button type="button" className={`risk-guide-stop${selection === 'stopLoss' ? ' selected' : ''}`} onClick={() => setSelection('stopLoss')}>🛑 Set stop loss</button><button type="button" className={`risk-guide-target${selection === 'takeProfit' ? ' selected' : ''}`} onClick={() => setSelection('takeProfit')}>🎯 Set take profit</button><button type="button" className={`risk-guide-average${selection === 'averageEntry' ? ' selected' : ''}`} onClick={() => setSelection('averageEntry')}>⚖️ Set average entry</button></div>
         {chartQuery.isLoading && <p>Loading OANDA chart…</p>}
         {chartQuery.isError && <p role="alert">{chartQuery.error instanceof Error ? chartQuery.error.message : 'Risk chart data unavailable from OANDA.'}</p>}
-        {form?.side === 'AUTO' && autoSideQuery.data && <div className="auto-side-chart-legend" aria-label="Auto side chart legend">
+        {form?.side === 'AUTO' && autoSideAnalysisMatchesDraft && autoSideQuery.data && <div className="auto-side-chart-legend" aria-label="Auto side chart legend">
           <span><i className="auto-side-chart-swatch short" /> Short permission</span>
           <span><i className="auto-side-chart-swatch long" /> Long permission</span>
           <small>Tint begins only when H1 and H4 agree; candle size and price scale are unchanged.</small>
         </div>}
-        {chartQuery.data && <ForexChart data={chartQuery.data} activePriceGuide={selection} priceGuides={priceGuides} approvalZones={form?.side === 'AUTO' ? autoSideQuery.data?.permissionZones : []} height={546} onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)} />}
+        {chartQuery.data && <ForexChart data={chartQuery.data} activePriceGuide={selection} priceGuides={priceGuides} approvalZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.permissionZones : []} autoSideLengths={form?.side === 'AUTO' ? { h1: autoSideH1Length, h4: autoSideH4Length } : undefined} onAutoSideLengthChange={(timeframe, length) => update(timeframe === 'H1' ? 'autoSideH1Length' : 'autoSideH4Length', length)} height={546} onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)} />}
         </>}
       </section>
 
@@ -866,39 +889,44 @@ export function RiskPage() {
                     type="button"
                     className="auto-side-refresh"
                     onClick={() => autoSideQuery.refetch()}
-                    disabled={autoSideQuery.isFetching || autoSideLengthsUnsaved}
+                    disabled={autoSideQuery.isFetching || !autoSideAnalysisMatchesDraft}
                   >
                     {autoSideQuery.isFetching ? 'Checking…' : 'Refresh'}
                   </button>
                 </div>
                 <div className="auto-side-lengths">
-                  <label className="field-block">
-                    <span>H1 confirmation candles</span>
+                  <label className="field-block auto-side-range-field">
+                    <span>H1 confirmation candles <output>{autoSideH1Length}</output></span>
                     <input
-                      type="number"
-                      min="1"
-                      max="250"
+                      type="range"
+                      min="3"
+                      max="27"
                       step="1"
-                      value={form.autoSideH1Length}
+                      value={autoSideH1Length}
+                      aria-label="H1 EMA 5 pivot confirmation length"
+                      aria-valuetext={`${autoSideH1Length} candles`}
                       onChange={(event) => update('autoSideH1Length', Number(event.target.value))}
                     />
                   </label>
-                  <label className="field-block">
-                    <span>H4 confirmation candles</span>
+                  <label className="field-block auto-side-range-field">
+                    <span>H4 confirmation candles <output>{autoSideH4Length}</output></span>
                     <input
-                      type="number"
-                      min="1"
-                      max="250"
+                      type="range"
+                      min="3"
+                      max="27"
                       step="1"
-                      value={form.autoSideH4Length}
+                      value={autoSideH4Length}
+                      aria-label="H4 EMA 5 pivot confirmation length"
+                      aria-valuetext={`${autoSideH4Length} candles`}
                       onChange={(event) => update('autoSideH4Length', Number(event.target.value))}
                     />
                   </label>
                 </div>
-                {autoSideLengthsUnsaved && <p className="auto-side-status" role="status">Save the policy before refreshing; the displayed analysis uses saved lengths.</p>}
+                {autoSideLengthsUnsaved && <p className="auto-side-status" role="status">Previewing these lengths; save the policy to use them for new trades.</p>}
+                {!autoSideAnalysisMatchesDraft && !autoSideQuery.isError && <p className="auto-side-status" role="status">Updating the chart preview for H1 {autoSideH1Length} and H4 {autoSideH4Length}…</p>}
                 {autoSideQuery.isLoading && <p className="auto-side-status" role="status">Reading completed H1 and H4 candles…</p>}
-                {autoSideQuery.isError && <p className="auto-side-status error" role="alert">{autoSideQuery.error instanceof Error ? autoSideQuery.error.message : 'Auto side analysis is unavailable.'}</p>}
-                {autoSideQuery.data && <div className="auto-side-timeframes" aria-live="polite">
+                {autoSideQuery.isError && autoSideRequestMatchesDraft && <p className="auto-side-status error" role="alert">{autoSideQuery.error instanceof Error ? autoSideQuery.error.message : 'Auto side analysis is unavailable.'}</p>}
+                {autoSideQuery.data && autoSideAnalysisMatchesDraft && <div className="auto-side-timeframes" aria-live="polite">
                   {(['H1', 'H4'] as const).map((timeframe) => {
                     const analysis = autoSideQuery.data.timeframes[timeframe]
                     return <div key={timeframe}>
