@@ -12,7 +12,7 @@ from typing import Any
 import pandas as pd
 
 from freqtrade.forex.config import OandaSettings
-from freqtrade.forex.market_calendar import get_active_calendar, instrument_schedule
+from freqtrade.forex.market_calendar import instrument_schedule
 from freqtrade.forex.market_hours import market_schedule
 from freqtrade.forex.models import OandaHomeConversion, OandaInstrument, OandaPrice
 from freqtrade.forex.oanda import OandaAPIError, OandaClient, OandaMarketNotTradeableError
@@ -88,8 +88,6 @@ def _market_closed_result(
 
 def _calendar_closure(instrument: str, now: datetime) -> tuple[str, str] | None:
     """Return (reason, reopening time) when the calendar says this instrument is closed."""
-    if not get_active_calendar().custom:
-        return None
     schedule = instrument_schedule(instrument, now)
     if schedule is None or schedule["open"]:
         return None
@@ -356,32 +354,60 @@ class OandaAutoStrategyExecutor:
         if not instruments:
             raise AutoExecutionError("Setup must contain at least one instrument")
 
+        configured_timeframes = self.setup.get("pair_timeframes", {})
+        closed_results: dict[str, dict[str, object]] = {}
+        now = datetime.now(UTC)
+        for instrument in instruments:
+            closure = _calendar_closure(instrument, now)
+            if closure is None:
+                continue
+            pair = instrument.replace("_", "/").upper()
+            timeframe = (
+                str(configured_timeframes.get(instrument, ""))
+                if isinstance(configured_timeframes, dict)
+                else ""
+            )
+            closed_results[instrument] = _market_closed_result(
+                pair, timeframe, closure[0], reopens_at=closure[1]
+            )
+        if len(closed_results) == len(instruments):
+            return [closed_results[instrument] for instrument in instruments]
+
         account = await self.client.get_account_summary()
         open_trades = await self.client.get_open_trades()
         results: list[dict[str, object]] = []
         for instrument in instruments:
             pair = instrument.replace("_", "/").upper()
             timeframe = str(self.setup.get("pair_timeframes", {}).get(instrument, ""))
-            try:
-                revision = self._approved_revision(instrument, pair)
-                timeframe = str(revision["timeframe"])
-                result = await self._run_pair(
-                    instrument,
-                    pair,
-                    timeframe,
-                    revision,
-                    account,
-                    open_trades,
-                )
-            except OandaMarketNotTradeableError as exc:
-                result = _market_closed_result(pair, timeframe, str(exc))
-            except (AutoExecutionError, OandaAPIError, OSError, InvalidOperation, ValueError) as exc:
-                result = {
-                    "pair": pair,
-                    "timeframe": timeframe,
-                    "status": "blocked",
-                    "reason": str(exc),
-                }
+            if instrument in closed_results:
+                result = closed_results[instrument]
+            else:
+                try:
+                    revision = self._approved_revision(instrument, pair)
+                    timeframe = str(revision["timeframe"])
+                    result = await self._run_pair(
+                        instrument,
+                        pair,
+                        timeframe,
+                        revision,
+                        account,
+                        open_trades,
+                    )
+                except OandaMarketNotTradeableError as exc:
+                    result = _market_closed_result(pair, timeframe, str(exc))
+                except (
+                    AutoExecutionError,
+                    OandaAPIError,
+                    OSError,
+                    InvalidOperation,
+                    ValueError,
+                ) as exc:
+                    result = {
+                        "pair": pair,
+                        "timeframe": timeframe,
+                        "status": "blocked",
+                        "reason": str(exc),
+                    }
             if result.get("signal") in {"long", "short"}:
                 result["generatedAt"] = datetime.now(UTC).isoformat()
             results.append(result)

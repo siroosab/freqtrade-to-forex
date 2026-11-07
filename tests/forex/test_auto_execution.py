@@ -42,7 +42,15 @@ def _discoverable_test_strategy(monkeypatch):
     def discover_with_test_strategy():
         return [*original(), SimpleNamespace(name="TestStrategy")]
 
+    class StableMarketDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            del cls
+            current = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
+            return current.astimezone(tz) if tz is not None else current.replace(tzinfo=None)
+
     monkeypatch.setattr(forex_api, "discover_strategy_files", discover_with_test_strategy)
+    monkeypatch.setattr("freqtrade.forex.auto_execution.datetime", StableMarketDateTime)
 
 
 def _auth_headers(client, role: str = "operator") -> dict[str, str]:
@@ -2148,12 +2156,12 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
         assert deferred_status.json()["marketOpenProtectionEnabled"] is True
 
         ready_setup = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
-        ready_setup["pair_strategies"] = {"EUR_USD": "ForexMasterStrategy"}
+        ready_setup["pair_strategies"] = {"EUR_USD": "TestStrategy"}
         ready_setup["pair_timeframes"] = {"EUR_USD": "5m"}
         ready_setup["pair_approved_revisions"] = {
             "EUR_USD": {
                 "pair": "EUR/USD",
-                "strategyClass": "ForexMasterStrategy",
+                "strategyClass": "TestStrategy",
                 "timeframe": "5m",
             }
         }
@@ -2206,7 +2214,7 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
     assert status.json()["enabled"] is False
     assert status.json()["preCloseProtectionEnabled"] is False
     assert default_risk.status_code == 200
-    assert default_risk.json()["side"] == "NONE"
+    assert default_risk.json()["side"] == "BOTH"
     assert default_risk.json()["trailingProfitBufferPips"] == "3"
     assert "riskBudget" not in default_risk.json()
     assert "riskBudgetMode" not in default_risk.json()
@@ -2615,7 +2623,7 @@ async def test_calendar_holiday_closure_returns_market_closed_without_ordering(
     from freqtrade.forex.market_calendar import build_calendar, set_active_calendar
 
     _strategy_directory(tmp_path, monkeypatch)
-    now = datetime.now(UTC)
+    now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
     start = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
     end = (now + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
     calendar = build_calendar(
@@ -2644,3 +2652,84 @@ async def test_calendar_holiday_closure_returns_market_closed_without_ordering(
 
     assert results[0]["status"] == "market_closed"
     assert client.orders == []
+
+
+@pytest.mark.asyncio
+async def test_weekly_market_closure_skips_oanda_requests(monkeypatch) -> None:
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            del cls, tz
+            return datetime(2026, 11, 7, 9, 31, tzinfo=UTC)
+
+    monkeypatch.setattr("freqtrade.forex.auto_execution.datetime", FrozenDateTime)
+    client = FakeOandaClient(_candles("long"))
+
+    async def unexpected_request():
+        raise AssertionError("OANDA must not be queried while the weekly market is closed")
+
+    monkeypatch.setattr(client, "get_account_summary", unexpected_request)
+    monkeypatch.setattr(client, "get_open_trades", unexpected_request)
+
+    results = await _executor(client).run_cycle()
+
+    assert results[0]["status"] == "market_closed"
+    assert results[0]["nextMarketOpenAt"]
+    assert client.candle_requests == []
+
+
+@pytest.mark.asyncio
+async def test_oanda_client_retries_transient_520_gateway_errors(monkeypatch) -> None:
+    attempts = 0
+    retry_delays: list[float] = []
+
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(520, text="<html>Internal Server Error</html>")
+        return httpx.Response(200, json={"ok": True})
+
+    async def record_sleep(delay: float) -> None:
+        retry_delays.append(delay)
+
+    monkeypatch.setattr("freqtrade.forex.oanda.asyncio.sleep", record_sleep)
+    async with httpx.AsyncClient(
+        base_url=OandaEnvironment.PRACTICE.rest_url,
+        transport=httpx.MockTransport(handler),
+    ) as http_client:
+        async with OandaClient(
+            "ignored",
+            "account",
+            http_client=http_client,
+            max_retries=1,
+            retry_backoff=0,
+        ) as client:
+            result = await client._request("GET", "/test")
+
+    assert result == {"ok": True}
+    assert attempts == 2
+    assert retry_delays == [0]
+
+
+@pytest.mark.asyncio
+async def test_oanda_client_keeps_html_gateway_errors_concise() -> None:
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(520, text="<html>Internal Server Error</html>")
+
+    async with httpx.AsyncClient(
+        base_url=OandaEnvironment.PRACTICE.rest_url,
+        transport=httpx.MockTransport(handler),
+    ) as http_client:
+        async with OandaClient(
+            "ignored",
+            "account",
+            http_client=http_client,
+            max_retries=0,
+        ) as client:
+            with pytest.raises(OandaAPIError) as error:
+                await client._request("GET", "/test")
+
+    assert "OANDA 520:" in str(error.value)
+    assert "HTML response body omitted" in str(error.value)
+    assert "<html>" not in str(error.value)

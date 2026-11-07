@@ -803,7 +803,7 @@ class OandaClient:
 
     @staticmethod
     def _is_retryable(status_code: int, detail: Any) -> bool:
-        if status_code in {408, 429, 500, 502, 503, 504}:
+        if status_code in {408, 429, 500, 502, 503, 504, 520}:
             return True
         if status_code == 401 and isinstance(detail, dict):
             return (
@@ -848,7 +848,18 @@ class OandaClient:
             try:
                 detail = response.json()
             except ValueError:
-                detail = response.text
+                response_text = response.text.strip()
+                content_type = response.headers.get("content-type", "").lower()
+                if "html" in content_type or response_text.lower().startswith(
+                    ("<!doctype html", "<html")
+                ):
+                    detail = f"{response.reason_phrase} (HTML response body omitted)"
+                else:
+                    detail = (
+                        f"{response_text[:1000]}..."
+                        if len(response_text) > 1000
+                        else response_text
+                    )
             if not self._is_retryable(response.status_code, detail) or attempt >= self.max_retries:
                 raise OandaAPIError(f"OANDA {response.status_code}: {detail}")
             await asyncio.sleep(self._retry_delay(response.status_code, attempt))
