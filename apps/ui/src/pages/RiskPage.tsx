@@ -728,7 +728,7 @@ export function RiskPage() {
         <div className="panel-header compact market-panel-heading">
           <div><p className="eyebrow">Risk map</p><h3>Price-based protection</h3></div>
           <div className="risk-map-header-actions">
-            <div className="chart-controls"><select aria-label="Risk pair" value={selectedPair} onChange={(event) => setPair(event.target.value)}>{availablePairs.length ? availablePairs.map((item) => <option key={item} value={item}>{item}</option>) : <option value="" disabled>No configured pairs</option>}</select><ChartDataControls timeframe={timeframe} countMultiplier={countMultiplier} onTimeframeChange={setTimeframeOverride} onCountMultiplierChange={setCountMultiplier} /></div>
+            <div className="chart-controls"><select aria-label="Risk pair" value={selectedPair} onChange={(event) => setPair(event.target.value)}>{availablePairs.length ? availablePairs.map((item) => <option key={item} value={item}>{item}</option>) : <option value="" disabled>No configured pairs</option>}</select><ChartDataControls timeframe={timeframe} countMultiplier={countMultiplier} onTimeframeChange={setTimeframeOverride} onCountMultiplierChange={setCountMultiplier} extendedCandleOptions /></div>
             <button type="button" className="secondary-action market-expand-button" aria-expanded={riskMapExpanded} onClick={() => setRiskMapExpanded((expanded) => !expanded)}>{riskMapExpanded ? 'Collapse chart' : 'Expand chart'}</button>
           </div>
         </div>
