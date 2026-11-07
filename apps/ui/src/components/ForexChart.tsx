@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 
-const MAX_ZOOM_LEVEL = 8
+const MAX_ZOOM_LEVEL = 9
 
 type ChartCandle = { time: string; open: number; high: number; low: number; close: number; volume?: number }
 type ChartSignalType = 'entry_long' | 'entry_short' | 'exit_long' | 'exit_short'
@@ -154,7 +154,6 @@ export function ForexChart({
     })
     const allPrices = [
       ...values,
-      ...priceGuides.map((guide) => guide.value).filter((value) => Number.isFinite(value)),
       ...(visible.ema20 ? ema20.slice(visibleStartIndex, visibleEndIndex + 1) : []),
       ...(visible.ema50 ? ema50.slice(visibleStartIndex, visibleEndIndex + 1) : []),
       ...(visible.ema100 ? ema100.slice(visibleStartIndex, visibleEndIndex + 1) : []),
@@ -223,7 +222,7 @@ export function ForexChart({
       }]
     })
     return { line, ema20, ema50, ema100, signalMarkers, tradeMarkers, scaleX, scaleY, priceAtY, percentageTicks, min, max, candleWidth, overlaySeries, lowerPanels, nearestCandleIndex }
-  }, [data, height, plotWidth, selectedIndicators, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex, priceGuides])
+  }, [data, height, plotWidth, selectedIndicators, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex])
 
   const hoveredCandle = hoveredIndex === null ? null : data.candles[hoveredIndex]
   const hoveredSignal = hoveredCandle ? data.signals.find((signal) => signal.time === hoveredCandle.time) : undefined
@@ -444,7 +443,7 @@ export function ForexChart({
               : `${trade.x},${trade.y - 7} ${trade.x + 6},${trade.y} ${trade.x},${trade.y + 7} ${trade.x - 6},${trade.y}`
             return <g key={`${trade.time ?? trade.createdAt}-${trade.side}-${trade.markerType}-${index}`} className={`chart-trade-marker is-${trade.markerType}`}><polygon points={shape} fill={manual ? '#0f172a' : color} stroke={color} strokeWidth={manual ? '2' : '1'} strokeDasharray={manual ? '2 1' : undefined} /><text x={trade.x + 9} y={trade.y + 14} fill={color} fontSize="11">{label}{trade.markerType === 'exit' && trade.pnl ? ` ${trade.pnl}` : ''}</text><title>Filled broker trade · {label}</title></g>
           })}
-          {priceGuides.map((guide) => {
+          {priceGuides.filter((guide) => guide.id === activePriceGuide).map((guide) => {
             const y = chart.scaleY(guide.value)
             const isActive = activePriceGuide === guide.id
             return <g key={guide.id} className={`chart-price-guide${isActive ? ' active' : ''}`} role="slider" aria-label={`${guide.label} price guide`} aria-valuemin={chart.min} aria-valuemax={chart.max} aria-valuenow={guide.value} tabIndex={0} onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); activeGuideDragging.current = guide.id; event.currentTarget.setPointerCapture(event.pointerId); moveActiveGuideToPointer(event) }} onPointerMove={moveActiveGuideToPointer} onPointerUp={(event) => { activeGuideDragging.current = null; event.stopPropagation(); if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId) }} onPointerCancel={() => { activeGuideDragging.current = null }} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return; event.preventDefault(); event.stopPropagation(); const step = (chart.max - chart.min) / 200; onPriceGuideChange?.(guide.id, guide.value + (event.key === 'ArrowUp' ? step : -step)) }}><line x1={padding} x2={plotRight} y1={y} y2={y} stroke={guide.color} strokeWidth={isActive ? '3' : '2'} strokeDasharray={isActive ? undefined : '8 5'} /><rect x={padding} y={y - 9} width={plotWidth} height="18" fill="transparent" /><rect x={plotRight - 52} y={y - 12} width="52" height="24" rx="7" fill="#0f172a" stroke={guide.color} strokeWidth="1.5" /><text x={plotRight - 26} y={y + 4} textAnchor="middle" fill={guide.color} fontSize="11" fontWeight="700">{guide.label}</text><title>{guide.label}: {guide.value}</title></g>

@@ -231,7 +231,7 @@ export function RiskPage() {
       kind: 'average',
     }),
   })
-  const [selection, setSelection] = useState<ProtectedValue>('stopLoss')
+  const [selection, setSelection] = useState<ProtectedValue | null>(null)
   const [riskMapExpanded, setRiskMapExpanded] = useState(false)
   const [selectedTradeId, setSelectedTradeId] = useState('')
   const [averageUnitsByTrade, setAverageUnitsByTrade] = useState<Record<string, string>>({})
@@ -449,7 +449,7 @@ export function RiskPage() {
   const averageActionDisabledMessage = getTradeActionDisabledMessage(averageMutation.isPending)
   const protectionActionDisabledMessage = getTradeActionDisabledMessage(protectionMutation.isPending)
 
-  const setChartPrice = (price: number, valueKind: ProtectedValue = selection) => {
+  const setChartPrice = (price: number, valueKind: ProtectedValue) => {
     if (!form || !Number.isFinite(price) || price <= 0) return
     const entry = Number.isFinite(protectionReference) && protectionReference > 0 ? protectionReference : price
     let rejection: string | null = null
@@ -749,7 +749,7 @@ export function RiskPage() {
           <span><i className="auto-side-chart-swatch long" /> Long permission</span>
           <small>Tint begins only when H1 and H4 agree; candle size and price scale are unchanged.</small>
         </div>}
-        {chartQuery.data && <ForexChart data={chartQuery.data} activePriceGuide={selection} priceGuides={priceGuides} approvalZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.permissionZones : []} autoSideLengths={form?.side === 'AUTO' ? { h1: autoSideH1Length, h4: autoSideH4Length } : undefined} onAutoSideLengthChange={(timeframe, length) => update(timeframe === 'H1' ? 'autoSideH1Length' : 'autoSideH4Length', length)} height={546} onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)} />}
+        {chartQuery.data && <ForexChart data={chartQuery.data} activePriceGuide={selection ?? undefined} priceGuides={priceGuides} approvalZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.permissionZones : []} autoSideLengths={form?.side === 'AUTO' ? { h1: autoSideH1Length, h4: autoSideH4Length } : undefined} onAutoSideLengthChange={(timeframe, length) => update(timeframe === 'H1' ? 'autoSideH1Length' : 'autoSideH4Length', length)} height={546} onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)} />}
         </>}
       </section>
 

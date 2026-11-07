@@ -1038,19 +1038,18 @@
 
 .auto-side-chart-controls {
   display: flex;
-  flex: 1 1 260px;
+  flex: 0 1 auto;
   align-items: center;
-  gap: 12px;
-  min-width: min(100%, 260px);
-  padding-inline-start: 10px;
-  border-inline-start: 1px solid rgba(148, 163, 184, 0.18);
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
 }
 
 .auto-side-chart-slider {
   display: grid;
-  flex: 1 1 110px;
-  min-width: 100px;
-  gap: 3px;
+  flex: 0 1 108px;
+  min-width: 88px;
+  gap: 2px;
   color: #bfdbfe;
   font-size: 0.7rem;
 }
@@ -1072,9 +1071,10 @@
 }
 
 .auto-side-chart-title {
-  flex: 0 0 100%;
+  flex: 0 0 auto;
   color: #94a3b8;
   font-size: 0.66rem;
+  white-space: nowrap;
 }
 
 .risk-margin-panel {
