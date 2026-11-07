@@ -1291,6 +1291,54 @@ async def test_none_side_blocks_new_automatic_entries(
 
 
 @pytest.mark.asyncio
+async def test_auto_side_blocks_entry_without_confirmed_h1_and_h4_pivots(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    _strategy_directory(tmp_path, monkeypatch)
+    client = FakeOandaClient(_candles("long"))
+    executor = _executor(client)
+    executor.risk_configs["EUR/USD"]["side"] = "AUTO"
+
+    results = await executor.run_cycle()
+
+    assert results[0]["signal"] == "long"
+    assert results[0]["status"] == "blocked"
+    assert results[0]["autoSideRejected"] is True
+    assert results[0]["autoSideTimeframes"] == {
+        "H1": "no confirmed pivot",
+        "H4": "no confirmed pivot",
+    }
+    assert client.orders == []
+
+
+@pytest.mark.asyncio
+async def test_auto_side_submits_entry_when_h1_and_h4_approve_signal(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    _strategy_directory(tmp_path, monkeypatch)
+    client = FakeOandaClient(_candles("long"))
+    executor = _executor(client)
+    executor.risk_configs["EUR/USD"]["side"] = "AUTO"
+    monkeypatch.setattr(
+        "freqtrade.forex.auto_execution.analyze_auto_side",
+        lambda *_args: {
+            "approvedSide": "LONG",
+            "timeframes": {},
+            "pivots": [],
+            "permissionZones": [],
+        },
+    )
+
+    results = await executor.run_cycle()
+
+    assert results[0]["signal"] == "long"
+    assert results[0]["status"] == "filled"
+    assert client.orders[0][0] == ("EUR_USD", 1500)
+
+
+@pytest.mark.asyncio
 async def test_opposite_signal_closes_automated_trade_before_reversing(
     tmp_path,
     monkeypatch,
@@ -2473,7 +2521,9 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
             "/api/v1/account/risk/config",
             json={
                 "pair": "EUR/USD",
-                "side": "BOTH",
+                "side": "AUTO",
+                "autoSideH1Length": 13,
+                "autoSideH4Length": 34,
                 "maxExposure": "$10,000",
                 "maxExposureMode": "absolute",
                 "stopLoss": "10",
@@ -2497,6 +2547,9 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
         )
 
     assert risk_response.status_code == 200, risk_response.text
+    assert risk_response.json()["side"] == "AUTO"
+    assert risk_response.json()["autoSideH1Length"] == 13
+    assert risk_response.json()["autoSideH4Length"] == 34
     assert enable.status_code == 200, enable.text
     assert executed_instruments
     assert executed_instruments[0] == ("EUR_USD",)

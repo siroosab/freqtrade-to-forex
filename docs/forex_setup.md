@@ -108,6 +108,16 @@ in unsupported modes, including money, must be replaced with a pips or percent
 value in Risk controls before execution can start. The start check reports all
 pair-level blockers together, and keeps the last failed-start reason visible
 in Setup until the next start attempt or a later execution error replaces it.
+The Risk page's **Auto side** policy uses EMA(5) pivots from completed H1 and
+H4 candles. Each timeframe has its own confirmation length (default 21 bars);
+a pivot is considered only after the configured number of candles to its right
+has closed. Automatic entries are sent only when the latest confirmed pivot on
+both timeframes agrees with the strategy signal. A missing pivot or disagreement
+blocks the entry. Refresh the Auto side panel to inspect the latest pivots; the
+chart shades approved intervals from the candle where both timeframes confirm,
+without backdating the approval or changing its price scale.
+Enable **Auto side rejected a signal** in Settings → Email delivery settings
+to receive an email when this policy blocks an entry.
 Automatic order sizing uses OANDA's account pricing endpoint with
 `includeHomeConversions=true` for account-home currency conversion factors;
 it does not infer conversions from inverse instrument names. If OANDA does not

@@ -29,6 +29,11 @@ const emailEventDetails: Record<EmailNotificationEvent, { icon: string; title: s
     title: 'Trade blocked or not filled',
     description: 'Failed automatic entries/exits with the broker or risk-policy reason. Closed-market and holiday skips are never emailed.',
   },
+  auto_side_rejected: {
+    icon: '🧭',
+    title: 'Auto side rejected a signal',
+    description: 'An automatic entry was blocked because the latest confirmed H1 and H4 EMA 5 pivots did not approve its direction.',
+  },
   auto_execution_error: {
     icon: '🚨',
     title: 'Automatic execution error',
@@ -66,6 +71,7 @@ function emptyEmailEvents(): Record<EmailNotificationEvent, boolean> {
     auto_trade_opened: false,
     auto_trade_closed: false,
     auto_trade_failed: false,
+    auto_side_rejected: true,
     auto_execution_error: false,
     auto_hyperopt_started: false,
     auto_hyperopt_completed: false,

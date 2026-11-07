@@ -21,6 +21,7 @@ EMAIL_EVENT_TYPES = (
     "auto_trade_opened",
     "auto_trade_closed",
     "auto_trade_failed",
+    "auto_side_rejected",
     "auto_execution_error",
     "auto_hyperopt_started",
     "auto_hyperopt_completed",
@@ -82,8 +83,10 @@ def build_email_notification_html(
     if (
         "failed" in event_type
         or event_type.endswith("_error")
+        or event_type == "auto_side_rejected"
         or "failed" in normalized_title
         or "blocked" in normalized_title
+        or "rejected" in normalized_title
         or "error" in normalized_title
     ):
         accent = "#dc2626"
@@ -146,7 +149,10 @@ def default_email_notification_settings() -> dict[str, object]:
         "recipientEmail": "",
         "smtpUsername": "",
         "smtpAppPassword": "",
-        "events": {event_type: False for event_type in EMAIL_EVENT_TYPES},
+        "events": {
+            event_type: event_type == "auto_side_rejected"
+            for event_type in EMAIL_EVENT_TYPES
+        },
     }
 
 
@@ -174,7 +180,10 @@ def load_email_notification_settings(path: Path) -> dict[str, object]:
     events = saved.get("events")
     if isinstance(events, dict):
         settings["events"] = {
-            event_type: events.get(event_type) is True
+            event_type: events.get(
+                event_type,
+                event_type == "auto_side_rejected",
+            ) is True
             for event_type in EMAIL_EVENT_TYPES
         }
     for key in ("enabled", "recipientEmail", "smtpUsername", "smtpAppPassword"):

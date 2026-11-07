@@ -9,6 +9,7 @@ import {
   getBrokerPositions,
   getMarketQuote,
   getOrdersChart,
+  getAutoSideAnalysis,
   getRiskConfig,
   getRiskSummary,
   getPortfolioRiskConfig,
@@ -191,6 +192,9 @@ export function RiskPage() {
       await queryClient.invalidateQueries({
         queryKey: ['risk-config', savedConfig.pair],
       })
+      await queryClient.invalidateQueries({
+        queryKey: ['risk-auto-side', savedConfig.pair],
+      })
     },
   })
   const protectionMutation = useMutation({
@@ -243,6 +247,17 @@ export function RiskPage() {
     ? configQuery.data
     : null
   const form = formDrafts[selectedPair] ?? pairConfig
+  const autoSideQuery = useQuery({
+    queryKey: ['risk-auto-side', selectedPair],
+    queryFn: () => getAutoSideAnalysis(selectedPair),
+    enabled: form?.side === 'AUTO' && Boolean(selectedPair),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
+  const autoSideLengthsUnsaved = Boolean(pairConfig && form
+    && (pairConfig.autoSideH1Length !== form.autoSideH1Length
+      || pairConfig.autoSideH4Length !== form.autoSideH4Length))
   const update = <Key extends keyof RiskConfig,>(key: Key, value: RiskConfig[Key]) => setFormDrafts((current) => {
     const config = current[selectedPair] ?? configQuery.data
     return config ? { ...current, [selectedPair]: { ...config, [key]: value } } : current
@@ -706,7 +721,12 @@ export function RiskPage() {
         <div className="chart-controls risk-click-controls"><button type="button" className={`risk-guide-stop${selection === 'stopLoss' ? ' selected' : ''}`} onClick={() => setSelection('stopLoss')}>🛑 Set stop loss</button><button type="button" className={`risk-guide-target${selection === 'takeProfit' ? ' selected' : ''}`} onClick={() => setSelection('takeProfit')}>🎯 Set take profit</button><button type="button" className={`risk-guide-average${selection === 'averageEntry' ? ' selected' : ''}`} onClick={() => setSelection('averageEntry')}>⚖️ Set average entry</button></div>
         {chartQuery.isLoading && <p>Loading OANDA chart…</p>}
         {chartQuery.isError && <p role="alert">{chartQuery.error instanceof Error ? chartQuery.error.message : 'Risk chart data unavailable from OANDA.'}</p>}
-        {chartQuery.data && <ForexChart data={chartQuery.data} activePriceGuide={selection} priceGuides={priceGuides} height={546} onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)} />}
+        {form?.side === 'AUTO' && autoSideQuery.data && <div className="auto-side-chart-legend" aria-label="Auto side chart legend">
+          <span><i className="auto-side-chart-swatch short" /> Short permission</span>
+          <span><i className="auto-side-chart-swatch long" /> Long permission</span>
+          <small>Tint begins only when H1 and H4 agree; candle size and price scale are unchanged.</small>
+        </div>}
+        {chartQuery.data && <ForexChart data={chartQuery.data} activePriceGuide={selection} priceGuides={priceGuides} approvalZones={form?.side === 'AUTO' ? autoSideQuery.data?.permissionZones : []} height={546} onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)} />}
         </>}
       </section>
 
@@ -819,6 +839,7 @@ export function RiskPage() {
                     { value: 'LONG', label: 'Long only', icon: '🟢', detail: 'Buy / LONG' },
                     { value: 'SHORT', label: 'Short only', icon: '🔴', detail: 'Sell / SHORT' },
                     { value: 'NONE', label: 'Pause entries', icon: '⏸️', detail: 'No new trades' },
+                    { value: 'AUTO', label: 'Auto side', icon: '🧭', detail: 'EMA 5 · H1 + H4' },
                   ] as const).map((option) => (
                     <button
                       key={option.value}
@@ -835,6 +856,66 @@ export function RiskPage() {
                   ))}
                 </div>
               </fieldset>
+              {form.side === 'AUTO' && <section className="auto-side-settings" aria-label="Auto side confirmation settings">
+                <div className="auto-side-settings-heading">
+                  <div>
+                    <strong>EMA 5 pivot confirmation</strong>
+                    <small>Both H1 and H4 must confirm the same latest pivot before an entry is sent.</small>
+                  </div>
+                  <button
+                    type="button"
+                    className="auto-side-refresh"
+                    onClick={() => autoSideQuery.refetch()}
+                    disabled={autoSideQuery.isFetching || autoSideLengthsUnsaved}
+                  >
+                    {autoSideQuery.isFetching ? 'Checking…' : 'Refresh'}
+                  </button>
+                </div>
+                <div className="auto-side-lengths">
+                  <label className="field-block">
+                    <span>H1 confirmation candles</span>
+                    <input
+                      type="number"
+                      min="1"
+                      max="250"
+                      step="1"
+                      value={form.autoSideH1Length}
+                      onChange={(event) => update('autoSideH1Length', Number(event.target.value))}
+                    />
+                  </label>
+                  <label className="field-block">
+                    <span>H4 confirmation candles</span>
+                    <input
+                      type="number"
+                      min="1"
+                      max="250"
+                      step="1"
+                      value={form.autoSideH4Length}
+                      onChange={(event) => update('autoSideH4Length', Number(event.target.value))}
+                    />
+                  </label>
+                </div>
+                {autoSideLengthsUnsaved && <p className="auto-side-status" role="status">Save the policy before refreshing; the displayed analysis uses saved lengths.</p>}
+                {autoSideQuery.isLoading && <p className="auto-side-status" role="status">Reading completed H1 and H4 candles…</p>}
+                {autoSideQuery.isError && <p className="auto-side-status error" role="alert">{autoSideQuery.error instanceof Error ? autoSideQuery.error.message : 'Auto side analysis is unavailable.'}</p>}
+                {autoSideQuery.data && <div className="auto-side-timeframes" aria-live="polite">
+                  {(['H1', 'H4'] as const).map((timeframe) => {
+                    const analysis = autoSideQuery.data.timeframes[timeframe]
+                    return <div key={timeframe}>
+                      <strong>{timeframe}</strong>
+                      <span>{analysis.latest?.side ?? 'No confirmed pivot'}</span>
+                      <small>{analysis.latest
+                        ? `Pivot ${new Date(analysis.latest.time).toLocaleString()} · confirmed ${new Date(analysis.latest.confirmedAt).toLocaleString()}`
+                        : `No pivot confirmed · ${analysis.length} bars each side`}</small>
+                    </div>
+                  })}
+                  <p className={`auto-side-consensus${autoSideQuery.data.approvedSide ? ` ${autoSideQuery.data.approvedSide.toLowerCase()}` : ''}`}>
+                    {autoSideQuery.data.approvedSide
+                      ? `${autoSideQuery.data.approvedSide} entries approved`
+                      : 'No direction approved until H1 and H4 agree'}
+                  </p>
+                </div>}
+              </section>}
             </div>
             <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. Exposure and direction limits apply before an automatic order; account-wide trailing applies only to open automated trades when approved Hyperopt has trailing enabled.</p>
             <section className="risk-margin-panel" aria-label="OANDA margin usage">

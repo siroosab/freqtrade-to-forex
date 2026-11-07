@@ -46,6 +46,27 @@ def test_email_settings_are_validated_and_app_password_is_persisted(tmp_path):
         assert path.stat().st_mode & 0o777 == 0o600
 
 
+def test_auto_side_rejection_email_is_enabled_by_default_and_for_existing_settings(tmp_path):
+    settings = default_email_notification_settings()
+    assert settings["events"]["auto_side_rejected"] is True
+
+    path = tmp_path / "email-notifications.json"
+    path.write_text(
+        json.dumps({
+            "enabled": True,
+            "recipientEmail": "trader@example.com",
+            "smtpUsername": "bot@gmail.com",
+            "smtpAppPassword": "abcdefghijklmnop",
+            "events": {"auto_trade_failed": True},
+        }),
+        encoding="utf-8",
+    )
+
+    loaded = load_email_notification_settings(path)
+
+    assert loaded["events"]["auto_side_rejected"] is True
+
+
 def test_filled_order_result_includes_opened_trade_id():
     result = OandaOrderResult.from_payload(
         {

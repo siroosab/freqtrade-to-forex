@@ -37,10 +37,12 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from freqtrade.forex.auto_execution import (
     AutoExecutionError,
     OandaAutoStrategyExecutor,
+    _candle_frame,
     apply_fast_trade,
     fast_trade_due_at,
     prepare_for_market_close,
 )
+from freqtrade.forex.auto_side import analyze_auto_side, validate_pivot_length
 from freqtrade.forex.backtest import ForexBacktester
 from freqtrade.forex.mtf.strategy import normalize_mtf_filter
 from freqtrade.forex.config import (
@@ -1436,6 +1438,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxExposure": "10",
             "maxExposureMode": "margin_percent",
             "side": "BOTH",
+            "autoSideH1Length": 21,
+            "autoSideH4Length": 21,
             "stopLoss": None,
             "stopLossMode": "price",
             "trailingProfitBufferPips": "3",
@@ -1694,10 +1698,20 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "SHORT",
                 "BOTH",
                 "NONE",
+                "AUTO",
             }:
                 issues.append(
                     f"Configure an allowed entry side for {pair} in Risk controls"
                 )
+            elif str(risk.get("side", "")).upper() == "AUTO":
+                for key in ("autoSideH1Length", "autoSideH4Length"):
+                    try:
+                        validate_pivot_length(risk.get(key, 21))
+                    except ValueError:
+                        issues.append(
+                            f"Configure a valid 1–250 candle Auto side length for {pair}"
+                        )
+                        break
             if not risk.get("maxExposure"):
                 issues.append(f"Configure maximum exposure for {pair}")
             pair_issues[pair] = issues
@@ -1877,6 +1891,28 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     "fillPrice", result.get("entryPrice", "—")
                                 ),
                                 "Order ID": result.get("orderId", "—"),
+                                "Time": state["lastCycleAt"],
+                            },
+                        )
+                    elif status == "blocked" and result.get("autoSideRejected") is True:
+                        timeframes = result.get("autoSideTimeframes", {})
+                        queue_email_notification(
+                            "auto_side_rejected",
+                            "Auto side rejected a trade signal",
+                            {
+                                "Pair": result.get("pair", "—"),
+                                "Signal": result.get("signal", "—"),
+                                "H1 latest pivot": (
+                                    timeframes.get("H1", "Unavailable")
+                                    if isinstance(timeframes, dict)
+                                    else "Unavailable"
+                                ),
+                                "H4 latest pivot": (
+                                    timeframes.get("H4", "Unavailable")
+                                    if isinstance(timeframes, dict)
+                                    else "Unavailable"
+                                ),
+                                "Reason": result.get("reason", "H1 and H4 did not approve the signal."),
                                 "Time": state["lastCycleAt"],
                             },
                         )
@@ -3400,6 +3436,56 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     async def risk_config(pair: str = "EUR/USD") -> dict:
         return effective_risk_config_for_pair(pair)
 
+    @app.get("/api/v1/account/risk/auto-side")
+    async def risk_auto_side(pair: str = "EUR/USD") -> dict:
+        normalized_pair = normalize_pair(pair)
+        instrument = normalized_pair.replace("/", "_")
+        risk = risk_config_for_pair(normalized_pair)
+        try:
+            h1_length = validate_pivot_length(risk.get("autoSideH1Length", 21))
+            h4_length = validate_pivot_length(risk.get("autoSideH4Length", 21))
+        except ValueError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+        settings = OandaSettings.from_environment()
+        if not settings.token or not settings.account_id:
+            raise HTTPException(
+                status_code=503,
+                detail="Complete and confirm the OANDA account in Setup to refresh Auto side.",
+            )
+        try:
+            async with OandaClient(
+                settings.token,
+                settings.account_id,
+                environment=settings.environment,
+            ) as client:
+                h1_candles = _candle_frame(
+                    await client.get_candles(
+                        instrument, "H1", count=max(500, h1_length * 2 + 10)
+                    )
+                )
+                h4_candles = _candle_frame(
+                    await client.get_candles(
+                        instrument, "H4", count=max(500, h4_length * 2 + 10)
+                    )
+                )
+            analysis = analyze_auto_side(
+                h1_candles,
+                h4_candles,
+                h1_length,
+                h4_length,
+            )
+        except (OandaAPIError, OSError, ValueError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Auto side analysis unavailable for {normalized_pair}: {exc}",
+            ) from exc
+        return {
+            "pair": normalized_pair,
+            "checkedAt": datetime.now(UTC).isoformat(),
+            **analysis,
+        }
+
     def positive_risk_config_value(value: object, name: str) -> Decimal:
         try:
             parsed = Decimal(
@@ -3433,6 +3519,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxExposure",
             "maxExposureMode",
             "side",
+            "autoSideH1Length",
+            "autoSideH4Length",
             "stopLoss",
             "stopLossMode",
             "takeProfit",
@@ -3455,10 +3543,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             if candidate["stopLossOverride"]
             else current.get("stopLossSource", "default-policy")
         )
-        if str(candidate["side"]).upper() not in {"LONG", "SHORT", "BOTH", "NONE"}:
+        if str(candidate["side"]).upper() not in {"LONG", "SHORT", "BOTH", "NONE", "AUTO"}:
             raise HTTPException(
-                status_code=400, detail="Risk side must be LONG, SHORT, BOTH, or NONE"
+                status_code=400,
+                detail="Risk side must be LONG, SHORT, BOTH, NONE, or AUTO",
             )
+        for key in ("autoSideH1Length", "autoSideH4Length"):
+            try:
+                candidate[key] = validate_pivot_length(candidate[key])
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         if candidate["maxExposureMode"] not in {
             "margin_gbp",
             "margin_percent",

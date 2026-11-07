@@ -12,7 +12,31 @@ import type {
 } from '../types'
 import type { ForexChartData } from '../components/ForexChart'
 
-export type RiskConfig = { pair: string; leverage: string; maxExposure: string; maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'; side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE'; stopLoss: string | null; stopLossMode: 'percent' | 'price' | 'pips'; trailingProfitBufferPips: string; stopLossOverride?: boolean; stopLossSource?: string; stopLossIssue?: string; takeProfit: string | null; takeProfitMode: 'percent' | 'price' | 'pips'; averageEntry: string | null; averageEntryMode: 'percent' | 'price' | 'pips'; maxAdds: string; source: string }
+export type RiskConfig = { pair: string; leverage: string; maxExposure: string; maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'; side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE' | 'AUTO'; autoSideH1Length: number; autoSideH4Length: number; stopLoss: string | null; stopLossMode: 'percent' | 'price' | 'pips'; trailingProfitBufferPips: string; stopLossOverride?: boolean; stopLossSource?: string; stopLossIssue?: string; takeProfit: string | null; takeProfitMode: 'percent' | 'price' | 'pips'; averageEntry: string | null; averageEntryMode: 'percent' | 'price' | 'pips'; maxAdds: string; source: string }
+export type EmaPivot = {
+  side: 'LONG' | 'SHORT'
+  timeframe: 'H1' | 'H4'
+  time: string
+  confirmedAt: string
+  emaValue: number
+}
+export type AutoSideAnalysis = {
+  pair: string
+  checkedAt: string
+  approvedSide: 'LONG' | 'SHORT' | null
+  timeframes: Record<'H1' | 'H4', {
+    timeframe: 'H1' | 'H4'
+    length: number
+    latest: EmaPivot | null
+    pivots: EmaPivot[]
+  }>
+  pivots: EmaPivot[]
+  permissionZones: Array<{
+    side: 'LONG' | 'SHORT'
+    startTime: string
+    endTime: string
+  }>
+}
 export type PortfolioRiskConfig = { maxOpenTrades: number; maxDrawdownPercent: number; dailyLossLimitPercent: number; maxMarginUsagePercent: number; maxAccountExposurePercent: number; entryPriceSource: 'market' | 'order_book' | 'order_book_level'; orderBookLevel: number; trailingProfitBufferPips: string; trailingTimeCycleHours: number; stopped: boolean; stopReason: string | null; emailSummaryEnabled: boolean }
 export type PortfolioRiskSummary = RiskSummary & { config: PortfolioRiskConfig }
 export type LiquidityLevel = { price: string; units: string }
@@ -66,6 +90,7 @@ export const EMAIL_NOTIFICATION_EVENT_KEYS = [
   'auto_trade_opened',
   'auto_trade_closed',
   'auto_trade_failed',
+  'auto_side_rejected',
   'auto_execution_error',
   'auto_hyperopt_started',
   'auto_hyperopt_completed',
@@ -1254,6 +1279,17 @@ export async function getRiskConfig(pair = 'EUR/USD'): Promise<RiskConfig> {
   const response = await fetch(buildApiUrl(`/api/v1/account/risk/config?pair=${encodeURIComponent(pair)}`))
   if (!response.ok) throw new Error('Risk config unavailable')
   return response.json() as Promise<RiskConfig>
+}
+
+export async function getAutoSideAnalysis(pair: string): Promise<AutoSideAnalysis> {
+  const response = await fetch(buildApiUrl(
+    `/api/v1/account/risk/auto-side?pair=${encodeURIComponent(pair)}`,
+  ))
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => ({}))) as { detail?: string }
+    throw new Error(detail.detail ?? 'Auto side analysis is unavailable')
+  }
+  return response.json() as Promise<AutoSideAnalysis>
 }
 
 export async function saveRiskConfig(config: RiskConfig): Promise<RiskConfig> {

@@ -11,6 +11,7 @@ from typing import Any
 
 import pandas as pd
 
+from freqtrade.forex.auto_side import analyze_auto_side, validate_pivot_length
 from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.market_calendar import instrument_schedule
 from freqtrade.forex.market_hours import market_schedule
@@ -668,10 +669,19 @@ class OandaAutoStrategyExecutor:
             }
 
         side = "long" if signal is Signal.LONG else "short"
-        allowed_side = str(risk.get("side", "NONE")).upper()
-        if allowed_side not in {"BOTH", side.upper()}:
+        side_rejection = await self._entry_side_rejection(
+            instrument,
+            pair,
+            timeframe,
+            candle_time,
+            signal,
+            side,
+            risk,
+            str(last_candle["close"]),
+        )
+        if side_rejection is not None:
             self._mark_processed(instrument, candle_time)
-            raise AutoExecutionError(f"{pair} risk policy does not allow {side} entries")
+            return side_rejection
 
         return await self._execute_signal_entry(
             pair,
@@ -687,6 +697,59 @@ class OandaAutoStrategyExecutor:
             signal_price=str(last_candle["close"]),
             trailing_stop_loss=trailing_stop_loss,
         )
+
+    async def _entry_side_rejection(
+        self,
+        instrument: str,
+        pair: str,
+        timeframe: str,
+        candle_time: str,
+        signal: Signal,
+        side: str,
+        risk: dict[str, Any],
+        signal_price: str,
+    ) -> dict[str, object] | None:
+        allowed_side = str(risk.get("side", "NONE")).upper()
+        if allowed_side == "AUTO":
+            h1_length = validate_pivot_length(risk.get("autoSideH1Length", 21))
+            h4_length = validate_pivot_length(risk.get("autoSideH4Length", 21))
+            h1_candles = _candle_frame(
+                await self.client.get_candles(
+                    instrument, "H1", count=max(500, h1_length * 2 + 10)
+                )
+            )
+            h4_candles = _candle_frame(
+                await self.client.get_candles(
+                    instrument, "H4", count=max(500, h4_length * 2 + 10)
+                )
+            )
+            analysis = analyze_auto_side(h1_candles, h4_candles, h1_length, h4_length)
+            approved_side = analysis["approvedSide"]
+            if approved_side == side.upper():
+                return None
+            timeframes = analysis["timeframes"]
+            h1_latest = timeframes["H1"]["latest"]
+            h4_latest = timeframes["H4"]["latest"]
+            h1_side = h1_latest["side"] if h1_latest else "no confirmed pivot"
+            h4_side = h4_latest["side"] if h4_latest else "no confirmed pivot"
+            return {
+                "pair": pair,
+                "timeframe": timeframe,
+                "signal": signal.value,
+                "candleTime": candle_time,
+                "signalPrice": signal_price,
+                "status": "blocked",
+                "autoSideRejected": True,
+                "approvedSide": approved_side,
+                "autoSideTimeframes": {"H1": h1_side, "H4": h4_side},
+                "reason": (
+                    f"{pair} Auto side rejected {side} entry: H1={h1_side}, "
+                    f"H4={h4_side}; both timeframes must confirm the same direction."
+                ),
+            }
+        if allowed_side not in {"BOTH", side.upper()}:
+            raise AutoExecutionError(f"{pair} risk policy does not allow {side} entries")
+        return None
 
     async def _execute_signal_entry(
         self,

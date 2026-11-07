@@ -13,6 +13,11 @@ type ChartSignal = {
   repeat?: boolean
 }
 type ChartTrade = { time?: string; createdAt?: string; side: 'BUY' | 'SELL'; price?: number; pnl?: string; source?: string; markerType: 'entry' | 'exit' }
+type ChartApprovalZone = {
+  side: 'LONG' | 'SHORT'
+  startTime: string
+  endTime: string
+}
 export type StrategyChartIndicator = { panel: 'overlay' | 'lower'; values: Array<number | null> }
 export type PriceGuide = { id: string; label: string; value: number; color: string }
 
@@ -66,6 +71,7 @@ export function ForexChart({
   selectedIndicators = [],
   large = false,
   priceGuides = [],
+  approvalZones = [],
   activePriceGuide,
   onPriceGuideChange,
   height: chartHeight,
@@ -75,6 +81,7 @@ export function ForexChart({
   selectedIndicators?: string[]
   large?: boolean
   priceGuides?: PriceGuide[]
+  approvalZones?: ChartApprovalZone[]
   activePriceGuide?: string
   onPriceGuideChange?: (id: string, price: number) => void
   height?: number
@@ -211,7 +218,7 @@ export function ForexChart({
         isRsi,
       }]
     })
-    return { line, ema20, ema50, ema100, signalMarkers, tradeMarkers, scaleX, scaleY, priceAtY, percentageTicks, min, max, candleWidth, overlaySeries, lowerPanels }
+    return { line, ema20, ema50, ema100, signalMarkers, tradeMarkers, scaleX, scaleY, priceAtY, percentageTicks, min, max, candleWidth, overlaySeries, lowerPanels, nearestCandleIndex }
   }, [data, height, plotWidth, selectedIndicators, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex, priceGuides])
 
   const hoveredCandle = hoveredIndex === null ? null : data.candles[hoveredIndex]
@@ -282,7 +289,7 @@ export function ForexChart({
         </div>
       </div>
       <div className="forex-chart-stage">
-        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
+        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${approvalZones.length ? ` and ${approvalZones.length} approved Auto side regions` : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
           if (event.button !== 0 || isReferenceDragging.current) return
           suppressClick.current = false
           const position = pointerPosition(event.currentTarget, event.clientX, event.clientY)
@@ -328,6 +335,54 @@ export function ForexChart({
           }
           if (!isReferenceDragging.current && hoveredCandle) onPriceSelect?.(hoveredCandle.close)
         }} onPointerLeave={() => { if (!isReferenceDragging.current && !panStart.current) setHoveredIndex(null) }}>
+          {approvalZones.map((zone) => {
+            const startTime = Date.parse(zone.startTime)
+            const endTime = Date.parse(zone.endTime)
+            const firstVisibleTime = Date.parse(data.candles[visibleStartIndex]?.time ?? '')
+            const lastVisibleTime = Date.parse(data.candles[visibleEndIndex]?.time ?? '')
+            if (
+              !Number.isFinite(startTime)
+              || !Number.isFinite(endTime)
+              || endTime <= firstVisibleTime
+              || startTime > lastVisibleTime
+            ) return null
+            const startIndex = startTime <= firstVisibleTime
+              ? visibleStartIndex
+              : chart.nearestCandleIndex(zone.startTime)
+            const endIndex = endTime >= lastVisibleTime
+              ? visibleEndIndex
+              : chart.nearestCandleIndex(zone.endTime)
+            if (startIndex < visibleStartIndex || endIndex > visibleEndIndex || endIndex < startIndex) {
+              return null
+            }
+            const x = Math.max(
+              padding,
+              startTime <= firstVisibleTime
+                ? padding
+                : chart.scaleX(startIndex) - chart.candleWidth / 2,
+            )
+            const right = Math.min(
+              plotRight,
+              endTime > lastVisibleTime
+                ? plotRight
+                : chart.scaleX(endIndex) - chart.candleWidth / 2,
+            )
+            if (right <= x) return null
+            return (
+              <rect
+                key={`${zone.startTime}:${zone.side}`}
+                x={x}
+                y={padding}
+                width={right - x}
+                height={height - padding * 2}
+                fill={zone.side === 'LONG' ? '#34d399' : '#fb7185'}
+                fillOpacity="0.08"
+                pointerEvents="none"
+              >
+                <title>{`${zone.side} entries approved from ${new Date(zone.startTime).toLocaleString()} to ${new Date(zone.endTime).toLocaleString()}`}</title>
+              </rect>
+            )
+          })}
           {visible.candles && data.candles.slice(visibleStartIndex, visibleEndIndex + 1).map((candle, offset) => {
             const index = visibleStartIndex + offset
             const x = chart.scaleX(index)
