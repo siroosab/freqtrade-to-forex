@@ -512,16 +512,24 @@ export function SetupPage() {
               <small>Click a pair to add or remove it. Selected pairs are highlighted in green and are saved to the bot config when you save.</small>
             </div>
 
-            <div className="setup-section-heading"><span>03</span><div><strong>Selected pairs</strong><small>Review or remove pairs before saving your bot configuration.</small></div></div>
-            <ul className="setup-pair-list field-wide">
-              {form.instruments.map((instrument) => (
-                <li className="setup-pair-item" key={instrument}>
-                  <span>💱 {instrument.replace(/_/g, '/')}</span>
-                  <button type="button" onClick={() => removeInstrument(instrument)} aria-label={`Remove ${instrument.replace(/_/g, '/')} from selected pairs`}>Remove</button>
-                </li>
-              ))}
-              {form.instruments.length === 0 && <li className="setup-pairs-empty">No pairs selected yet. Choose at least one pair above.</li>}
-            </ul>
+            <details className="setup-pairs-disclosure">
+              <summary className="setup-section-heading">
+                <span>03</span>
+                <div>
+                  <strong>Selected pairs</strong>
+                  <small>{form.instruments.length} pair{form.instruments.length === 1 ? '' : 's'} selected. Review or remove them before saving.</small>
+                </div>
+              </summary>
+              <ul className="setup-pair-list">
+                {form.instruments.map((instrument) => (
+                  <li className="setup-pair-item" key={instrument}>
+                    <span>💱 {instrument.replace(/_/g, '/')}</span>
+                    <button type="button" onClick={() => removeInstrument(instrument)} aria-label={`Remove ${instrument.replace(/_/g, '/')} from selected pairs`}>Remove</button>
+                  </li>
+                ))}
+                {form.instruments.length === 0 && <li className="setup-pairs-empty">No pairs selected yet. Choose at least one pair above.</li>}
+              </ul>
+            </details>
             <div className="setup-section-heading"><span>04</span><div><strong>Dashboard layout</strong><small>Choose which account and execution details appear on the dashboard.</small></div></div>
             <label className="account-confirm dashboard-preference field-wide">
               <input

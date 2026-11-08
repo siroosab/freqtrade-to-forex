@@ -5073,7 +5073,7 @@
 .setup-card {
   width: min(100%, 1080px);
   display: grid;
-  grid-template-columns: minmax(250px, 0.72fr) minmax(0, 1.28fr);
+  grid-template-columns: minmax(220px, 0.56fr) minmax(0, 1.44fr);
   border: 1px solid rgba(103, 232, 249, 0.24);
   border-radius: 16px;
   background: linear-gradient(145deg, rgba(10, 25, 42, 0.98), rgba(7, 17, 31, 0.98));
@@ -5253,7 +5253,7 @@
   display: flex;
   flex-direction: column;
   min-height: 680px;
-  padding: 34px 30px;
+  padding: 28px 22px;
   background: linear-gradient(160deg, rgba(10, 48, 62, 0.92), rgba(11, 25, 42, 0.96));
   border-right: 1px solid rgba(148, 163, 184, 0.15);
 }
@@ -5284,30 +5284,30 @@
 
 .setup-aside-copy h1 {
   max-width: 10ch;
-  margin: 12px 0 16px;
+  margin: 10px 0 12px;
   color: #f8fafc;
-  font-size: clamp(2.35rem, 4vw, 3.8rem);
+  font-size: clamp(1.9rem, 3vw, 2.8rem);
   line-height: 1.03;
 }
 
 .setup-aside-copy > p:last-child {
-  max-width: 31ch;
+  max-width: 34ch;
   margin: 0;
   color: #b4c4d6;
-  line-height: 1.65;
+  line-height: 1.5;
 }
 
 .setup-checklist {
   display: grid;
-  gap: 12px;
-  margin-top: 34px;
+  gap: 8px;
+  margin-top: 26px;
 }
 
 .setup-check {
   display: flex;
-  gap: 12px;
+  gap: 10px;
   align-items: flex-start;
-  padding: 12px 0;
+  padding: 10px 0;
   color: #7f92a8;
   border-top: 1px solid rgba(148, 163, 184, 0.12);
 }
@@ -5687,6 +5687,46 @@
 .setup-section-heading small {
   margin-top: 3px;
   font-size: 0.76rem;
+}
+
+.setup-pairs-disclosure {
+  grid-column: 1 / -1;
+}
+
+.setup-pairs-disclosure > summary {
+  position: relative;
+  padding-right: 40px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.setup-pairs-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.setup-pairs-disclosure > summary::after {
+  position: absolute;
+  top: 50%;
+  right: 14px;
+  color: #67e8f9;
+  content: "+";
+  font-size: 1.25rem;
+  font-weight: 500;
+  line-height: 1;
+  transform: translateY(-50%);
+}
+
+.setup-pairs-disclosure[open] > summary::after {
+  content: "−";
+}
+
+.setup-pairs-disclosure > summary:focus-visible {
+  outline: 2px solid #a5f3fc;
+  outline-offset: 3px;
+}
+
+.setup-pairs-disclosure > .setup-pair-list {
+  margin-top: 8px;
 }
 
 .field-block {
