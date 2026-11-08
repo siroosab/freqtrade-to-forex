@@ -4,6 +4,7 @@ import type { ChangeEvent, FormEvent } from 'react'
 import { clearHyperoptDatabase, controlRuntime, controlSystemdService, controlSetupUpdate, discoverSetupAccounts, getAvailableStrategies, getAutoExecutionStatus, getRuntimeStatus, getSetupFileUrl, getSetupHyperoptBackupUrl, getSetupInstruments, getSetupStatus, getSetupUpdateStatus, getSystemdServiceStatus, restoreSetupHyperoptBackup, saveSetup, saveSetupInstruments, setAutoExecution, setPortfolioCockpitVisibility, uploadSetupFile, type SetupAccount, type SetupPayload, type SetupStatus, type SetupUpdateStatus, type SystemdServiceAction } from '../api/mockApi'
 import { useUiStore } from '../store/useUiStore'
 import { ThemeCustomizer } from '../components/ThemeCustomizer'
+import { GmailSmtpSettingsPanel } from '../components/GmailSmtpSettingsPanel'
 
 function normalizeSetupInstrument(instrument: string) {
   return instrument.trim().toUpperCase().replace(/\//g, '_')
@@ -419,6 +420,8 @@ export function SetupPage() {
           </div>
           <ThemeCustomizer />
           <p className="setup-intro">Account discovery uses read-only requests. No order is created or changed. Your token is stored only after you confirm a supported account.</p>
+
+          <GmailSmtpSettingsPanel className="setup-email-notification-panel" />
 
           <form className="setup-form" onSubmit={submit}>
             <div className="setup-section-heading"><span>01</span><div><strong>Choose your trading mode</strong><small>Mode, API environment, and order execution are linked.</small></div></div>
