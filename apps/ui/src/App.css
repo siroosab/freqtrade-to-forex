@@ -870,12 +870,13 @@
 
 .auto-side-settings {
   display: grid;
-  gap: 12px;
-  margin-top: 12px;
-  padding: 14px;
-  border: 1px solid rgba(96, 165, 250, 0.25);
+  grid-column: 1 / -1;
+  gap: 10px;
+  margin: 0;
+  padding: 11px 12px;
+  border: 1px solid rgba(52, 211, 153, 0.2);
   border-radius: 12px;
-  background: rgba(15, 23, 42, 0.48);
+  background: rgba(2, 12, 12, 0.32);
 }
 
 .auto-side-settings-heading,
@@ -970,9 +971,10 @@
   align-items: flex-start;
   flex-direction: column;
   gap: 4px;
-  padding: 10px;
-  border-left: 2px solid rgba(96, 165, 250, 0.5);
-  background: rgba(2, 6, 23, 0.35);
+  padding: 8px 10px;
+  border: 1px solid rgba(96, 165, 250, 0.16);
+  border-radius: 8px;
+  background: rgba(2, 6, 23, 0.28);
 }
 
 .auto-side-timeframes > div span {
@@ -9392,21 +9394,31 @@
   background: radial-gradient(circle at 12% 0, rgba(96, 165, 250, 0.12), transparent 30%), linear-gradient(145deg, rgba(15,23,42,.98), rgba(8,15,30,.96));
 }
 .portfolio-risk-layout { display:grid; gap:12px; align-items:start; }
-.portfolio-risk-metrics { display:grid; overflow:hidden; border:1px solid rgba(148,163,184,.12); border-radius:10px; background:rgba(2,6,23,.2); }
-.portfolio-risk-metric-row { display:grid; grid-template-columns:minmax(150px,.8fr) minmax(0,1.2fr); align-items:center; gap:18px; padding:10px 14px; }
-.portfolio-risk-metric-row + .portfolio-risk-metric-row { border-top:1px solid rgba(148,163,184,.1); }
-.portfolio-risk-current { min-width:0; }
+.portfolio-risk-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); overflow:hidden; border:1px solid rgba(148,163,184,.12); border-radius:10px; background:rgba(2,6,23,.2); }
+.portfolio-risk-metric { min-width:0; padding:10px 12px; }
+.portfolio-risk-metric + .portfolio-risk-metric { border-left:1px solid rgba(148,163,184,.1); }
 .portfolio-risk-current-heading { display:flex; justify-content:space-between; align-items:baseline; gap:10px; color:#cbd5e1; font-size:.8rem; }
 .portfolio-risk-current-heading strong { color:#e2e8f0; font-size:.95rem; font-variant-numeric:tabular-nums; white-space:nowrap; }
 .portfolio-risk-meter { height:4px; margin-top:7px; overflow:hidden; border-radius:999px; background:rgba(148,163,184,.14); }
 .portfolio-risk-meter span { display:block; height:100%; border-radius:inherit; }
-.portfolio-risk-current > small { display:block; margin-top:4px; color:#94a3b8; font-size:.68rem; font-variant-numeric:tabular-nums; }
+.portfolio-risk-metric > small { display:block; margin-top:4px; color:#94a3b8; font-size:.68rem; font-variant-numeric:tabular-nums; }
+.portfolio-risk-settings-strip { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; padding:2px 2px 4px; }
+.portfolio-risk-settings-strip > div { display:grid; gap:3px; min-width:0; }
+.portfolio-risk-settings-strip span { color:#94a3b8; font-size:.68rem; }
+.portfolio-risk-settings-strip strong { color:#dbeafe; font-size:.76rem; font-weight:650; overflow-wrap:anywhere; }
+.portfolio-risk-controls-toggle { display:flex; width:100%; align-items:center; justify-content:space-between; gap:12px; padding:9px 11px; border:1px solid rgba(96,165,250,.18); border-radius:8px; background:rgba(15,23,42,.42); color:#bfdbfe; cursor:pointer; font:inherit; font-size:.76rem; font-weight:650; text-align:left; }
+.portfolio-risk-controls-toggle:hover { border-color:rgba(96,165,250,.4); background:rgba(15,23,42,.64); }
+.portfolio-risk-controls-toggle:focus-visible { outline:2px solid #93c5fd; outline-offset:3px; }
+.portfolio-risk-controls-chevron { font-size:1rem; line-height:1; transition:transform .16s ease; }
+.portfolio-risk-controls-toggle[aria-expanded="true"] .portfolio-risk-controls-chevron { transform:rotate(180deg); }
+.portfolio-risk-controls-panel[hidden] { display:none; }
+.portfolio-risk-controls-panel { padding-top:2px; }
 .portfolio-risk-controls { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; align-items:start; }
 .portfolio-risk-control { padding:10px 12px; border-radius:12px; border:1px solid rgba(148,163,184,.09); background:rgba(2,6,23,.28); }
 .portfolio-risk-control label { display:flex; justify-content:space-between; gap:12px; color:#94a3b8; font-size:.78rem; }
 .portfolio-risk-control label strong { color:#e2e8f0; }
 .portfolio-risk-control input { width:100%; accent-color:#60a5fa; margin-top:8px; }
-.portfolio-risk-limit-control { padding:0; border:0; background:transparent; }
+.portfolio-risk-limit-control { padding:10px 12px; }
 .portfolio-risk-limit-control input { margin-top:6px; }
 .portfolio-risk-buffer-control,
 .portfolio-risk-cycle-control,
@@ -9441,7 +9453,8 @@
 .dashboard-risk-stop-banner { margin:-4px 0 14px; border-radius:12px; padding:10px 14px; display:flex; justify-content:space-between; gap:12px; border:1px solid rgba(148,163,184,.12); }
 .dashboard-risk-stop-banner.armed { color:#4ade80; background:rgba(16,185,129,.08); }.dashboard-risk-stop-banner.stopped { color:#fb7185; background:rgba(190,24,93,.12); border-color:rgba(251,113,133,.25); }
 .dashboard-risk-stop-banner strong { color:#cbd5e1; font-size:.78rem; }
-@media(max-width:560px){ .portfolio-risk-metric-row{grid-template-columns:minmax(0,1fr);gap:8px;padding:10px}.portfolio-risk-controls{grid-template-columns:1fr}.portfolio-risk-stop-banner,.dashboard-risk-stop-banner{flex-direction:column;} }
+@media(max-width:760px){ .portfolio-risk-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.portfolio-risk-metric:nth-child(odd){border-left:0}.portfolio-risk-metric:nth-child(n+3){border-top:1px solid rgba(148,163,184,.1)}.portfolio-risk-settings-strip{grid-template-columns:repeat(2,minmax(0,1fr))} }
+@media(max-width:560px){ .portfolio-risk-controls{grid-template-columns:1fr}.portfolio-risk-stop-banner,.dashboard-risk-stop-banner{flex-direction:column}.auto-side-lengths,.auto-side-timeframes{grid-template-columns:minmax(0,1fr)}.auto-side-settings-heading{align-items:flex-start} }
 
 /* Hyperopt strategy analytics dashboard */
 .hyperopt-dashboard-page {

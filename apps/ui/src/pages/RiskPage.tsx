@@ -184,6 +184,7 @@ export function RiskPage() {
     retry: false,
   })
   const [formDrafts, setFormDrafts] = useState<Record<string, RiskConfig>>({})
+  const [portfolioControlsExpanded, setPortfolioControlsExpanded] = useState(false)
   const saveMutation = useMutation({
     mutationFn: saveRiskConfig,
     onSuccess: async (savedConfig) => {
@@ -573,44 +574,73 @@ export function RiskPage() {
               const tone = usage >= 100 ? '#fb7185' : usage >= 75 ? '#fbbf24' : metric.color
               const formattedValue = metric.percent ? metric.currentValue.toFixed(2) : String(metric.currentValue)
               const formattedLimit = `${metric.limitValue}${metric.percent ? '%' : ''}`
-              return <div className="portfolio-risk-metric-row" key={metric.label}>
-                <div className="portfolio-risk-current">
-                  <div className="portfolio-risk-current-heading">
-                    <span>{metric.label}</span>
-                    <strong>{metric.percent ? `${formattedValue}%` : formattedValue}</strong>
-                  </div>
-                  <div
-                    className="portfolio-risk-meter"
-                    role="meter"
-                    aria-valuemin={0}
-                    aria-valuemax={metric.limitValue}
-                    aria-valuenow={Math.min(metric.currentValue, metric.limitValue)}
-                    aria-valuetext={`${formattedValue} of ${formattedLimit}`}
-                    aria-label={`${metric.label} against its limit`}
-                  >
-                    <span style={{ width: `${usage}%`, background: tone }} />
-                  </div>
-                  <small>{formattedValue} / {formattedLimit}</small>
+              return <div className="portfolio-risk-metric" key={metric.label}>
+                <div className="portfolio-risk-current-heading">
+                  <span>{metric.label}</span>
+                  <strong>{metric.percent ? `${formattedValue}%` : formattedValue}</strong>
                 </div>
-                {portfolioConfig && <div className="portfolio-risk-control portfolio-risk-limit-control">
-                  <label>
-                    <span>{metric.controlLabel}</span>
-                    <strong>{formattedLimit}</strong>
-                  </label>
-                  <input
-                    aria-label={metric.controlLabel}
-                    type="range"
-                    min={metric.min}
-                    max={metric.max}
-                    step={metric.step}
-                    value={metric.limitValue}
-                    onChange={(event) => metric.onLimitChange(Number(event.target.value))}
-                  />
-                </div>}
+                <div
+                  className="portfolio-risk-meter"
+                  role="meter"
+                  aria-valuemin={0}
+                  aria-valuemax={metric.limitValue}
+                  aria-valuenow={Math.min(metric.currentValue, metric.limitValue)}
+                  aria-valuetext={`${formattedValue} of ${formattedLimit}`}
+                  aria-label={`${metric.label} against its limit`}
+                >
+                  <span style={{ width: `${usage}%`, background: tone }} />
+                </div>
+                <small>{formattedValue} / {formattedLimit}</small>
               </div>
             })}
           </div>}
-          {portfolioConfig && <div className="portfolio-risk-controls">
+          {portfolioConfig && <>
+            <div className="portfolio-risk-settings-strip" aria-label="Current account-wide settings">
+              <div><span>Account exposure</span><strong>{portfolioConfig.maxAccountExposurePercent}%</strong></div>
+              <div>
+                <span>Entry reference</span>
+                <strong>{portfolioConfig.entryPriceSource === 'order_book_level'
+                  ? `Book row · ${portfolioConfig.orderBookLevel}`
+                  : ENTRY_PRICE_SOURCES.find((source) => source.value === portfolioConfig.entryPriceSource)?.label ?? 'Not set'}</strong>
+              </div>
+              <div><span>Trailing cycle</span><strong>{portfolioConfig.trailingTimeCycleHours} hours</strong></div>
+              <div><span>Profit buffer</span><strong>{portfolioConfig.trailingProfitBufferPips} pips</strong></div>
+            </div>
+            <button
+              id="portfolio-risk-controls-toggle"
+              className="portfolio-risk-controls-toggle"
+              type="button"
+              aria-expanded={portfolioControlsExpanded}
+              aria-controls="portfolio-risk-controls"
+              onClick={() => setPortfolioControlsExpanded((expanded) => !expanded)}
+            >
+              <span>{portfolioControlsExpanded ? 'Hide account controls' : 'Adjust account-wide settings'}</span>
+              <span className="portfolio-risk-controls-chevron" aria-hidden="true">⌄</span>
+            </button>
+            <div
+              id="portfolio-risk-controls"
+              className="portfolio-risk-controls-panel"
+              aria-labelledby="portfolio-risk-controls-toggle"
+              hidden={!portfolioControlsExpanded}
+            >
+              <div className="portfolio-risk-controls">
+            {portfolioRiskMetrics.map((metric) => (
+              <div className="portfolio-risk-control portfolio-risk-limit-control" key={metric.label}>
+                <label>
+                  <span>{metric.controlLabel}</span>
+                  <strong>{metric.limitValue}{metric.percent ? '%' : ''}</strong>
+                </label>
+                <input
+                  aria-label={metric.controlLabel}
+                  type="range"
+                  min={metric.min}
+                  max={metric.max}
+                  step={metric.step}
+                  value={metric.limitValue}
+                  onChange={(event) => metric.onLimitChange(Number(event.target.value))}
+                />
+              </div>
+            ))}
             <div className="portfolio-risk-control"><label><span>Maximum account exposure</span><strong>{portfolioConfig.maxAccountExposurePercent}%</strong></label><input aria-label="Maximum account exposure" type="range" min="1" max="1000" step="1" value={portfolioConfig.maxAccountExposurePercent} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, maxAccountExposurePercent: Number(event.target.value) })} /></div>
             <div className="portfolio-risk-control portfolio-risk-price-control">
               <label htmlFor="account-entry-price-source">
@@ -711,7 +741,9 @@ export function RiskPage() {
             </div>
             {portfolioMutation.isSuccess && <small className="portfolio-risk-feedback positive">✅ Portfolio risk settings saved</small>}
             {portfolioMutation.isError && <small className="portfolio-risk-feedback negative">⚠️ {portfolioMutation.error instanceof Error ? portfolioMutation.error.message : 'Save failed'}</small>}
-          </div>}
+              </div>
+            </div>
+          </>}
         </div>
         {portfolioQuery.isError && <p className="risk-helper risk-trade-status--error" role="alert">Live portfolio risk could not be loaded. New-trade creation is blocked while the server cannot verify account limits.</p>}
         {!portfolioQuery.isError && portfolioQuery.data?.stopReason && <div className="portfolio-risk-stop-banner"><strong>Portfolio stop active</strong><span>{portfolioQuery.data.stopReason}</span></div>}
