@@ -1,14 +1,43 @@
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { getOrders, getOrdersChart, getSetupStatus, type OrderHistoryStatus } from '../api/mockApi'
 import { ForexChart } from '../components/ForexChart'
 import { ChartDataControls } from '../components/ChartDataControls'
 import { chartCandleCount, chartTimeframeFromStrategy } from '../components/chartOptions'
 import { useUiStore } from '../store/useUiStore'
+import type { Order } from '../types'
+
+function orderStatusDescription(order: Order) {
+  if (order.reason) {
+    const readableReason = order.reason
+      .toLowerCase()
+      .split('_')
+      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+      .join(' ')
+    return `Reason: ${readableReason}`
+  }
+
+  switch (order.status) {
+    case 'Open':
+      return 'Trade is active; P/L is unrealized.'
+    case 'Closed':
+      return 'Trade is closed; P/L is realized.'
+    case 'Rejected':
+      return 'The broker declined this order; no fill was confirmed.'
+    case 'Cancelled':
+      return 'The order was cancelled before it could be filled.'
+    case 'Pending':
+      return 'The order is waiting to be filled.'
+    case 'Filled':
+      return 'The broker confirmed that this order was filled.'
+  }
+}
 
 export function OrdersPage() {
   const [status, setStatus] = useState<OrderHistoryStatus>('all')
   const [limit, setLimit] = useState(50)
+  const chartDetailsRef = useRef<HTMLDetailsElement>(null)
+  const chartSectionRef = useRef<HTMLElement>(null)
   const ordersQuery = useQuery({
     queryKey: ['orders', status, limit],
     queryFn: () => getOrders(status, limit),
@@ -17,9 +46,7 @@ export function OrdersPage() {
   })
   const availablePairs = useUiStore((state) => state.selectedInstruments)
   const [selectedPair, setSelectedPair] = useState(availablePairs[0] ?? '')
-  const pair = availablePairs.length && !availablePairs.includes(selectedPair)
-    ? availablePairs[0]
-    : selectedPair
+  const pair = selectedPair || availablePairs[0] || ''
   const setupQuery = useQuery({ queryKey: ['setup-status'], queryFn: getSetupStatus })
   const [timeframeOverride, setTimeframeOverride] = useState<string | null>(null)
   const pairKey = pair.replace(/\//g, '_').toUpperCase()
@@ -33,6 +60,13 @@ export function OrdersPage() {
     enabled: !setupQuery.isLoading && Boolean(pair),
   })
   const orders = ordersQuery.data?.orders ?? []
+  const selectOrderSymbol = (symbol: string) => {
+    const normalizedPair = symbol.trim().toUpperCase().replace(/_/g, '/')
+    if (!normalizedPair) return
+    setSelectedPair(normalizedPair)
+    if (chartDetailsRef.current) chartDetailsRef.current.open = true
+    chartSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
 
   const formatPnl = (value: string | null, currency: string) => {
     if (value === null) return '—'
@@ -57,15 +91,27 @@ export function OrdersPage() {
         </div>
       </header>
 
-      <section className="panel page-panel">
-        <div className="panel-header compact">
-          <div><p className="eyebrow">Market context</p><h3>Signals and trade map</h3></div>
-          <div className="chart-controls"><select aria-label="Chart pair" value={pair} onChange={(event) => setSelectedPair(event.target.value)}>{availablePairs.length ? availablePairs.map((item) => <option key={item} value={item}>{item}</option>) : <option value="" disabled>No configured pairs</option>}</select><ChartDataControls timeframe={timeframe} countMultiplier={countMultiplier} onTimeframeChange={setTimeframeOverride} onCountMultiplierChange={setCountMultiplier} /></div>
-        </div>
-        {!availablePairs.length && <p className="orders-source-note">No trading pairs are configured. Add at least one pair in Setup to view market data.</p>}
-        {chartQuery.isLoading && <p>Loading broker candles and approved strategy signals…</p>}
-        {chartQuery.isError && <p role="alert">{chartQuery.error instanceof Error ? chartQuery.error.message : 'Chart data unavailable from the broker API.'}</p>}
-        {chartQuery.data && <ForexChart data={chartQuery.data} />}
+      <section className="panel page-panel orders-chart-panel" ref={chartSectionRef}>
+        <details className="market-context-details" open ref={chartDetailsRef}>
+          <summary className="panel-header compact market-context-summary">
+            <div><p className="eyebrow">Market context</p><h3>Signals and trade map</h3></div>
+          </summary>
+          <div className="market-context-content">
+            <div className="chart-controls">
+              <select aria-label="Chart pair" value={pair} onChange={(event) => setSelectedPair(event.target.value)}>
+                {pair && !availablePairs.includes(pair) && <option value={pair}>{pair}</option>}
+                {availablePairs.length
+                  ? availablePairs.map((item) => <option key={item} value={item}>{item}</option>)
+                  : !pair && <option value="" disabled>No configured pairs</option>}
+              </select>
+              <ChartDataControls timeframe={timeframe} countMultiplier={countMultiplier} onTimeframeChange={setTimeframeOverride} onCountMultiplierChange={setCountMultiplier} />
+            </div>
+            {!pair && <p className="orders-source-note">No trading pairs are configured. Add at least one pair in Setup to view market data.</p>}
+            {chartQuery.isLoading && <p>Loading broker candles and approved strategy signals…</p>}
+            {chartQuery.isError && <p role="alert">{chartQuery.error instanceof Error ? chartQuery.error.message : 'Chart data unavailable from the broker API.'}</p>}
+            {chartQuery.data && <ForexChart data={chartQuery.data} />}
+          </div>
+        </details>
       </section>
 
       <section className="panel page-panel">
@@ -81,6 +127,8 @@ export function OrdersPage() {
                 <option value="all">All statuses</option>
                 <option value="open">Open trades</option>
                 <option value="closed">Closed trades</option>
+                <option value="profitable">Profitable trades</option>
+                <option value="losing">Losing trades</option>
                 <option value="filled">Filled orders</option>
                 <option value="pending">Pending orders</option>
                 <option value="cancelled">Cancelled</option>
@@ -129,10 +177,17 @@ export function OrdersPage() {
                   {orders.map((order) => (
                     <tr key={order.transactionId ?? `${order.source}-${order.id}`}>
                       <td className="orders-id-cell" title={order.reason ?? undefined}>{order.id || '—'}</td>
-                      <td>{order.symbol || '—'}</td>
+                      <td>
+                        {order.symbol
+                          ? <button className="orders-symbol-link" type="button" onClick={() => selectOrderSymbol(order.symbol)} aria-label={`Show ${order.symbol} on chart`}>{order.symbol}</button>
+                          : '—'}
+                      </td>
                       <td className={order.side === 'BUY' ? 'order-side-buy' : 'order-side-sell'}>{order.side}</td>
                       <td>{Number(order.volume).toLocaleString()}</td>
-                      <td><span className={`order-status-badge status-${order.status.toLowerCase()}`}>{order.status}</span></td>
+                      <td>
+                        <span className={`order-status-badge status-${order.status.toLowerCase()}`}>{order.status}</span>
+                        <span className="orders-status-reason">{orderStatusDescription(order)}</span>
+                      </td>
                       <td>{order.createdAt ? new Date(order.createdAt).toLocaleString() : '—'}</td>
                       <td className={`order-pnl ${order.pnl === null ? 'neutral' : Number(order.pnl) > 0 ? 'positive' : Number(order.pnl) < 0 ? 'negative' : 'neutral'}`}>
                         {formatPnl(order.pnl, order.pnlCurrency)}

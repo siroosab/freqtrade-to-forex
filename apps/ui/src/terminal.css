@@ -778,6 +778,54 @@ summary:focus-visible,
   background: var(--terminal-raised);
 }
 
+.market-context-details > .market-context-summary {
+  justify-content: flex-start;
+  margin-bottom: 0;
+  cursor: pointer;
+  user-select: none;
+}
+
+.market-context-details[open] > .market-context-summary {
+  margin-bottom: 12px;
+}
+
+.market-context-summary h3 {
+  margin: 4px 0 0;
+}
+
+.market-context-content > .chart-controls {
+  justify-content: flex-end;
+  margin-bottom: 12px;
+}
+
+.orders-symbol-link {
+  min-height: 32px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--terminal-accent);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.orders-symbol-link:hover {
+  color: var(--terminal-text);
+}
+
+.orders-status-reason {
+  display: block;
+  margin-top: 3px;
+  color: var(--terminal-muted);
+  font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+  font-size: 0.68rem;
+  line-height: 1.35;
+}
+
 .order-status-badge,
 .order-side-buy,
 .order-side-sell,

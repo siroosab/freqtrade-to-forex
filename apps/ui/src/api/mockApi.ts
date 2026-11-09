@@ -1208,7 +1208,7 @@ export async function cancelPendingOrder(orderId: string) {
   return response.json() as Promise<{ status: string; orderId: string; transactionId?: string }>
 }
 
-export type OrderHistoryStatus = 'all' | 'open' | 'closed' | 'filled' | 'pending' | 'cancelled' | 'rejected'
+export type OrderHistoryStatus = 'all' | 'open' | 'closed' | 'profitable' | 'losing' | 'filled' | 'pending' | 'cancelled' | 'rejected'
 export type OrderHistory = {
   orders: Order[]
   total: number

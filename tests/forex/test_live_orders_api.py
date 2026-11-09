@@ -142,7 +142,14 @@ def test_orders_endpoint_returns_broker_trades_and_order_events(monkeypatch, tmp
                     "currentUnits": "1200",
                     "openTime": "2026-10-07T11:00:00Z",
                     "unrealizedPL": "12.34",
-                }
+                },
+                {
+                    "id": "trade-open-loss",
+                    "instrument": "USD_JPY",
+                    "currentUnits": "-300",
+                    "openTime": "2026-10-07T10:30:00Z",
+                    "unrealizedPL": "-2.00",
+                },
             ]
 
         async def get_closed_trades(self, *, count=100):
@@ -153,7 +160,15 @@ def test_orders_endpoint_returns_broker_trades_and_order_events(monkeypatch, tmp
                     "initialUnits": "-500",
                     "closeTime": "2026-10-07T10:00:00Z",
                     "realizedPL": "-4.50",
-                }
+                },
+                {
+                    "id": "trade-closed-profit",
+                    "instrument": "USD_JPY",
+                    "initialUnits": "250",
+                    "closeTime": "2026-10-07T09:30:00Z",
+                    "realizedPL": "8.00",
+                    "closeReason": "TAKE_PROFIT_ORDER",
+                },
             ]
 
         async def get_order_transactions(self, *, count=100, transaction_types=None):
@@ -231,15 +246,21 @@ def test_orders_endpoint_returns_broker_trades_and_order_events(monkeypatch, tmp
         "Pending",
         "Open",
         "Filled",
+        "Open",
         "Closed",
         "Filled",
+        "Closed",
         "Filled",
         "Cancelled",
         "Rejected",
     ]
-    assert len(orders) == 8
+    assert len(orders) == 10
     assert next(order for order in orders if order["id"] == "trade-open")["pnl"] == "12.34"
     assert next(order for order in orders if order["id"] == "trade-closed")["pnl"] == "-4.50"
+    assert (
+        next(order for order in orders if order["id"] == "trade-closed-profit")["reason"]
+        == "TAKE_PROFIT_ORDER"
+    )
     assert next(order for order in orders if order["id"] == "filled-1")["pnl"] == "2.00"
     assert (
         next(order for order in orders if order.get("transactionId") == "tx-open-trade")["pnl"]
@@ -250,6 +271,25 @@ def test_orders_endpoint_returns_broker_trades_and_order_events(monkeypatch, tmp
         == "INSUFFICIENT_MARGIN"
     )
     assert payload["historyDays"] == 365
+
+    with TestClient(create_app(tmp_path / "profitable-orders.sqlite")) as client:
+        profitable = client.get("/api/v1/orders?status=profitable&limit=25")
+    assert profitable.status_code == 200, profitable.text
+    assert [order["id"] for order in profitable.json()["orders"]] == [
+        "trade-open",
+        "trade-closed-profit",
+    ]
+    assert profitable.json()["total"] == 2
+    assert all(order["source"] == "trade" for order in profitable.json()["orders"])
+
+    with TestClient(create_app(tmp_path / "losing-orders.sqlite")) as client:
+        losing = client.get("/api/v1/orders?status=losing&limit=25")
+    assert losing.status_code == 200, losing.text
+    assert [order["id"] for order in losing.json()["orders"]] == [
+        "trade-open-loss",
+        "trade-closed",
+    ]
+    assert losing.json()["total"] == 2
 
     with TestClient(create_app(tmp_path / "filtered-orders.sqlite")) as client:
         filtered = client.get("/api/v1/orders?status=cancelled&limit=1")

@@ -3683,6 +3683,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "all",
             "open",
             "closed",
+            "profitable",
+            "losing",
             "filled",
             "pending",
             "cancelled",
@@ -3700,12 +3702,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 settings.token, settings.account_id, environment=settings.environment
             ) as client:
                 tasks: list[tuple[str, object]] = []
+                pnl_status = normalized_status in {"profitable", "losing"}
+                history_limit = 500 if pnl_status else limit
                 if normalized_status in {"all", "pending"}:
                     tasks.append(("pending", client.get_pending_orders()))
-                if normalized_status in {"all", "open"}:
+                if normalized_status in {"all", "open", "profitable", "losing"}:
                     tasks.append(("open", client.get_open_trades()))
-                if normalized_status in {"all", "closed"}:
-                    tasks.append(("closed", client.get_closed_trades(count=limit)))
+                if normalized_status in {"all", "closed", "profitable", "losing"}:
+                    tasks.append(("closed", client.get_closed_trades(count=history_limit)))
                 if normalized_status in {
                     "all",
                     "filled",
@@ -3773,7 +3777,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "pnl": str(trade.get("realizedPL", "0")),
                         "pnlCurrency": account_currency,
                         "source": "trade",
-                        "reason": None,
+                        "reason": trade.get("closeReason")
+                        or trade.get("closeTransactionReason"),
                     }
                 )
             for order in fetched.get("pending", []):
@@ -3844,7 +3849,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 )
 
             rows.sort(key=lambda item: str(item.get("createdAt") or ""), reverse=True)
-            if normalized_status != "all":
+            if normalized_status in {"profitable", "losing"}:
+                expected_sign = 1 if normalized_status == "profitable" else -1
+                rows = [
+                    row
+                    for row in rows
+                    if row["source"] == "trade"
+                    and row["pnl"] is not None
+                    and Decimal(str(row["pnl"])) * expected_sign > 0
+                ]
+            elif normalized_status != "all":
                 status_label = {
                     "open": "Open",
                     "closed": "Closed",
@@ -3866,7 +3880,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             }
         except HTTPException:
             raise
-        except (OandaAPIError, ValueError) as exc:
+        except (OandaAPIError, ValueError, InvalidOperation) as exc:
             raise HTTPException(
                 status_code=503, detail=f"Live OANDA order history unavailable: {exc}"
             ) from exc
