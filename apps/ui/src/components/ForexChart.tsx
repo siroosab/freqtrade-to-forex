@@ -614,7 +614,7 @@ export function ForexChart({
               <input
                 type="range"
                 min="3"
-                max="27"
+                max="57"
                 step="1"
                 value={length}
                 aria-label={`${timeframe} EMA 5 pivot confirmation length`}
