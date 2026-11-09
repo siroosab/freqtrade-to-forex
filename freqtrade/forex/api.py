@@ -24,7 +24,7 @@ from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_DOWN, ROUND_UP, Decimal, InvalidOperation
 from functools import partial
 from pathlib import Path
 
@@ -48,7 +48,6 @@ from freqtrade.forex.auto_side import (
     validate_pivot_timeframe,
 )
 from freqtrade.forex.backtest import ForexBacktester
-from freqtrade.forex.mtf.strategy import normalize_mtf_filter
 from freqtrade.forex.config import (
     VALID_EXECUTION_MODES,
     OandaSettings,
@@ -86,6 +85,7 @@ from freqtrade.forex.market_calendar import (
 )
 from freqtrade.forex.market_hours import market_open_cooldown, market_schedule
 from freqtrade.forex.models import OandaEnvironment, OandaInstrument
+from freqtrade.forex.mtf.strategy import normalize_mtf_filter
 from freqtrade.forex.oanda import (
     ORDER_REJECTION_TRANSACTION_TYPES,
     ORDER_TRANSACTION_FILTERS,
@@ -1473,6 +1473,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         portfolio_risk = load_portfolio_risk_state()
         risk["trailingProfitBufferPips"] = portfolio_risk["trailingProfitBufferPips"]
         risk["trailingTimeCycleHours"] = portfolio_risk["trailingTimeCycleHours"]
+        if portfolio_risk["globalStopLossEnabled"]:
+            risk["stopLoss"] = portfolio_risk["globalStopLossPips"]
+            risk["stopLossMode"] = "pips"
+            risk["stopLossOverride"] = False
+            risk["stopLossSource"] = "portfolio-global"
+            risk.pop("stopLossIssue", None)
+            return risk
         stop_loss_override = risk.get("stopLossOverride")
         if not isinstance(stop_loss_override, bool):
             stop_loss_override = (
@@ -1505,6 +1512,49 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         else:
             risk["stopLossSource"] = "default-policy"
         return risk
+
+    async def account_global_stop_loss_price(
+        client: OandaClient,
+        instrument: str,
+        side: str,
+        reference_price: Decimal | None = None,
+    ) -> str | None:
+        config = load_portfolio_risk_state()
+        if not config["globalStopLossEnabled"]:
+            return None
+        instruments = await client.get_instruments((instrument,))
+        if not instruments:
+            raise HTTPException(
+                status_code=503,
+                detail=f"OANDA instrument metadata is unavailable for {instrument}",
+            )
+        metadata = instruments[0]
+        if reference_price is None:
+            prices = await client.get_prices((instrument,))
+            if not prices:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"OANDA market price is unavailable for {instrument}",
+                )
+            quote = prices[0]
+            reference_price = quote.ask if side == "BUY" else quote.bid
+        if not reference_price.is_finite() or reference_price <= 0:
+            raise HTTPException(
+                status_code=503,
+                detail=f"OANDA returned an invalid entry price for {instrument}",
+            )
+        stop_distance = Decimal(str(config["globalStopLossPips"])) * metadata.pip_size
+        stop_price = reference_price + (stop_distance if side == "SELL" else -stop_distance)
+        stop_price = stop_price.quantize(
+            Decimal(1).scaleb(-metadata.display_precision),
+            rounding=ROUND_UP if side == "SELL" else ROUND_DOWN,
+        )
+        if stop_price <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Global stop-loss distance is invalid for {instrument} at this price",
+            )
+        return format(stop_price, f".{metadata.display_precision}f")
 
     def read_strategy_execution_state() -> dict[str, object]:
         if not strategy_execution_state_path.exists():
@@ -3155,6 +3205,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "emailSummaryEnabled": True,
             "trailingProfitBufferPips": "3",
             "trailingTimeCycleHours": 24,
+            "globalStopLossEnabled": False,
+            "globalStopLossPips": "50",
         }
 
     def load_portfolio_risk_state() -> dict[str, object]:
@@ -3172,6 +3224,28 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 loaded = {}
             PORTFOLIO_RISK_STATE = loaded
         merged = {**defaults, **PORTFOLIO_RISK_STATE}
+        if not isinstance(merged["globalStopLossEnabled"], bool):
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide stop-loss enabled flag is invalid",
+            )
+        try:
+            global_stop_loss_pips = Decimal(str(merged["globalStopLossPips"]))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide stop-loss distance is invalid",
+            ) from exc
+        if (
+            not global_stop_loss_pips.is_finite()
+            or global_stop_loss_pips <= 0
+            or global_stop_loss_pips > 10000
+        ):
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide stop-loss distance must be between 0 and 10000 pips",
+            )
+        merged["globalStopLossPips"] = format(global_stop_loss_pips, "f")
         if not isinstance(merged["entryPriceSource"], str) or merged[
             "entryPriceSource"
         ] not in {"market", "order_book", "order_book_level"}:
@@ -3410,6 +3484,31 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     "trailingProfitBufferPips",
                 )
             )
+        if "globalStopLossEnabled" in payload:
+            if not isinstance(payload["globalStopLossEnabled"], bool):
+                raise HTTPException(
+                    status_code=400,
+                    detail="globalStopLossEnabled must be a boolean",
+                )
+            candidate["globalStopLossEnabled"] = payload["globalStopLossEnabled"]
+        if "globalStopLossPips" in payload:
+            try:
+                global_stop_loss_pips = Decimal(str(payload["globalStopLossPips"]))
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="globalStopLossPips must be a number",
+                ) from exc
+            if (
+                not global_stop_loss_pips.is_finite()
+                or global_stop_loss_pips <= 0
+                or global_stop_loss_pips > 10000
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="globalStopLossPips must be greater than 0 and at most 10000",
+                )
+            candidate["globalStopLossPips"] = format(global_stop_loss_pips, "f")
         candidate["stopped"] = bool(payload.get("stopped", current.get("stopped", False)))
         if candidate["stopped"]:
             candidate["stopReason"] = str(payload.get("stopReason") or "Manually stopped from the risk control panel")
@@ -4626,6 +4725,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     settings_obj.environment,
                 ) as client:
                     await enforce_live_portfolio_risk(client)
+                    if not stop_loss:
+                        stop_loss = await account_global_stop_loss_price(
+                            client,
+                            instrument,
+                            side,
+                        )
                     trade_extensions = (
                         {
                             "id": client_order_id,
@@ -4812,11 +4917,19 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 settings.token, settings.account_id, settings.environment
             ) as client:
                 await enforce_live_portfolio_risk(client)
+                stop_loss = payload.get("stopLoss")
+                if not stop_loss:
+                    stop_loss = await account_global_stop_loss_price(
+                        client,
+                        symbol.replace("/", "_"),
+                        side,
+                        price,
+                    )
                 result = await client.create_limit_order(
                     symbol.replace("/", "_"),
                     signed_units,
                     str(price),
-                    stop_loss_price=(str(payload["stopLoss"]) if payload.get("stopLoss") else None),
+                    stop_loss_price=str(stop_loss) if stop_loss else None,
                     take_profit_price=(
                         str(payload["takeProfit"]) if payload.get("takeProfit") else None
                     ),

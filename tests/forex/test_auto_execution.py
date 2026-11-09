@@ -135,6 +135,8 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         assert initial.json()["entryPriceSource"] == "order_book"
         assert initial.json()["orderBookLevel"] == 1
         assert initial.json()["trailingProfitBufferPips"] == "3"
+        assert initial.json()["globalStopLossEnabled"] is False
+        assert initial.json()["globalStopLossPips"] == "50"
 
         headers = _auth_headers(client)
         saved = client.post(
@@ -143,6 +145,8 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
                 "entryPriceSource": "order_book_level",
                 "orderBookLevel": 3,
                 "trailingProfitBufferPips": "2.5",
+                "globalStopLossEnabled": True,
+                "globalStopLossPips": "65.5",
             },
             headers=headers,
         )
@@ -150,11 +154,15 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         assert saved.json()["entryPriceSource"] == "order_book_level"
         assert saved.json()["orderBookLevel"] == 3
         assert saved.json()["trailingProfitBufferPips"] == "2.5"
+        assert saved.json()["globalStopLossEnabled"] is True
+        assert saved.json()["globalStopLossPips"] == "65.5"
 
         reloaded = client.get("/api/v1/account/risk/portfolio/config")
         assert reloaded.json()["entryPriceSource"] == "order_book_level"
         assert reloaded.json()["orderBookLevel"] == 3
         assert reloaded.json()["trailingProfitBufferPips"] == "2.5"
+        assert reloaded.json()["globalStopLossEnabled"] is True
+        assert reloaded.json()["globalStopLossPips"] == "65.5"
 
         invalid_source = client.post(
             "/api/v1/account/risk/portfolio/config",
@@ -171,6 +179,16 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
             json={"trailingProfitBufferPips": "0"},
             headers=headers,
         )
+        invalid_stop = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            json={"globalStopLossPips": "0"},
+            headers=headers,
+        )
+        invalid_enabled = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            json={"globalStopLossEnabled": "true"},
+            headers=headers,
+        )
 
     with TestClient(create_app(tmp_path / "api.sqlite")) as restarted_client:
         after_restart = restarted_client.get("/api/v1/account/risk/portfolio/config")
@@ -178,9 +196,117 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
     assert invalid_source.status_code == 400
     assert invalid_level.status_code == 400
     assert invalid_buffer.status_code == 400
+    assert invalid_stop.status_code == 400
+    assert invalid_enabled.status_code == 400
     assert after_restart.json()["entryPriceSource"] == "order_book_level"
     assert after_restart.json()["orderBookLevel"] == 3
     assert after_restart.json()["trailingProfitBufferPips"] == "2.5"
+    assert after_restart.json()["globalStopLossEnabled"] is True
+    assert after_restart.json()["globalStopLossPips"] == "65.5"
+
+
+def test_global_stop_loss_is_attached_to_new_manual_market_orders(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(tmp_path / "portfolio-risk.json"))
+    monkeypatch.setenv("OANDA_TOKEN", "test-token")
+    monkeypatch.setenv("OANDA_ACCOUNT_ID", "test-account")
+    monkeypatch.setenv("OANDA_ENVIRONMENT", "practice")
+    monkeypatch.setenv("OANDA_EXECUTION_MODE", "practice")
+    monkeypatch.setenv("OANDA_INSTRUMENTS", "EUR_USD")
+    submitted_orders = []
+
+    class FakeOandaClient:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get_instruments(self, instruments):
+            assert instruments == ("EUR_USD",)
+            return [
+                OandaInstrument(
+                    name="EUR_USD",
+                    display_name="EUR/USD",
+                    pip_location=-4,
+                    display_precision=5,
+                    trade_units_precision=0,
+                    minimum_trade_size=Decimal(1),
+                )
+            ]
+
+        async def get_prices(self, instruments):
+            assert instruments == ("EUR_USD",)
+            return [
+                OandaPrice(
+                    instrument="EUR_USD",
+                    time="2026-10-03T18:00:00Z",
+                    bid=Decimal("1.1000"),
+                    ask=Decimal("1.1002"),
+                )
+            ]
+
+        async def create_market_order(self, *args, **kwargs):
+            submitted_orders.append(kwargs)
+            return OandaOrderResult(
+                order_id=f"order-{len(submitted_orders)}",
+                transaction_id=f"transaction-{len(submitted_orders)}",
+                fill_price=None,
+                units=Decimal(str(args[1])),
+            )
+
+    monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeOandaClient)
+    with TestClient(create_app(tmp_path / "api.sqlite")) as client:
+        headers = _auth_headers(client)
+        saved = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            json={"globalStopLossEnabled": True, "globalStopLossPips": "50"},
+            headers=headers,
+        )
+        buy = client.post(
+            "/api/v1/orders/market",
+            json={
+                "symbol": "EUR/USD",
+                "side": "BUY",
+                "units": 1000,
+                "clientOrderId": "manual-ui-global-buy",
+            },
+            headers=headers,
+        )
+        sell = client.post(
+            "/api/v1/orders/market",
+            json={
+                "symbol": "EUR/USD",
+                "side": "SELL",
+                "units": 1000,
+                "clientOrderId": "manual-ui-global-sell",
+            },
+            headers=headers,
+        )
+        per_trade = client.post(
+            "/api/v1/orders/market",
+            json={
+                "symbol": "EUR/USD",
+                "side": "BUY",
+                "units": 1000,
+                "stopLoss": "1.09800",
+                "clientOrderId": "manual-ui-per-trade",
+            },
+            headers=headers,
+        )
+
+    assert saved.status_code == 200, saved.text
+    assert buy.status_code == 200, buy.text
+    assert sell.status_code == 200, sell.text
+    assert per_trade.status_code == 200, per_trade.text
+    assert submitted_orders[0]["stop_loss_price"] == "1.09520"
+    assert submitted_orders[1]["stop_loss_price"] == "1.10500"
+    assert submitted_orders[2]["stop_loss_price"] == "1.09800"
 
 
 def test_average_order_cleanup_guides_when_oanda_is_not_configured(
@@ -2627,6 +2753,22 @@ def test_approved_hyperopt_stop_loss_is_risk_default_until_operator_override(
     with TestClient(create_app(tmp_path / "api.sqlite")) as client:
         headers = _auth_headers(client)
         inherited = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+        global_stop_saved = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            json={
+                "globalStopLossEnabled": True,
+                "globalStopLossPips": "50",
+            },
+            headers=headers,
+        )
+        global_stop_effective = client.get(
+            "/api/v1/account/risk/config?pair=EUR%2FUSD"
+        )
+        global_stop_disabled = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            json={"globalStopLossEnabled": False},
+            headers=headers,
+        )
         enable = client.post(
             "/api/v1/strategy/auto-execution",
             json={"enabled": True},
@@ -2663,6 +2805,12 @@ def test_approved_hyperopt_stop_loss_is_risk_default_until_operator_override(
     assert inherited.json()["stopLossMode"] == "pips"
     assert inherited.json()["stopLossSource"] == "approved-hyperopt"
     assert inherited.json()["stopLossOverride"] is False
+    assert global_stop_saved.status_code == 200, global_stop_saved.text
+    assert global_stop_effective.json()["stopLoss"] == "50"
+    assert global_stop_effective.json()["stopLossMode"] == "pips"
+    assert global_stop_effective.json()["stopLossSource"] == "portfolio-global"
+    assert global_stop_effective.json()["stopLossOverride"] is False
+    assert global_stop_disabled.status_code == 200, global_stop_disabled.text
     assert enable.status_code == 200, enable.text
     assert enable.json()["enabled"] is True
     assert disable.status_code == 200, disable.text

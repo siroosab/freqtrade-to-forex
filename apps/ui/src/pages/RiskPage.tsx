@@ -617,6 +617,9 @@ export function RiskPage() {
           {portfolioConfig && <>
             <div className="portfolio-risk-settings-strip" aria-label="Current account-wide settings">
               <div><span>Account exposure</span><strong>{portfolioConfig.maxAccountExposurePercent}%</strong></div>
+              <div><span>Global stop</span><strong>{portfolioConfig.globalStopLossEnabled
+                ? `${portfolioConfig.globalStopLossPips} pips`
+                : 'Off'}</strong></div>
               <div>
                 <span>Entry reference</span>
                 <strong>{portfolioConfig.entryPriceSource === 'order_book_level'
@@ -662,6 +665,53 @@ export function RiskPage() {
               </div>
             ))}
             <div className="portfolio-risk-control"><label><span>Maximum account exposure</span><strong>{portfolioConfig.maxAccountExposurePercent}%</strong></label><input aria-label="Maximum account exposure" type="range" min="1" max="1000" step="1" value={portfolioConfig.maxAccountExposurePercent} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, maxAccountExposurePercent: Number(event.target.value) })} /></div>
+            <section className="portfolio-risk-global-stop-control" aria-labelledby="account-global-stop-heading">
+              <div className="portfolio-risk-global-stop-intro">
+                <span className="portfolio-risk-global-stop-mark" aria-hidden="true">⌖</span>
+                <div>
+                  <h4 id="account-global-stop-heading">Global stop loss</h4>
+                  <p>Use one pip distance for new trades across every pair.</p>
+                </div>
+              </div>
+              <label className="portfolio-risk-global-stop-toggle">
+                <input
+                  type="checkbox"
+                  checked={portfolioConfig.globalStopLossEnabled}
+                  onChange={(event) => setPortfolioDraft({
+                    ...portfolioConfig,
+                    globalStopLossEnabled: event.target.checked,
+                  })}
+                />
+                <span className="portfolio-risk-global-stop-switch" aria-hidden="true" />
+                <span className="portfolio-risk-global-stop-toggle-copy">
+                  <strong>{portfolioConfig.globalStopLossEnabled ? 'Enabled for new trades' : 'Disabled'}</strong>
+                  <small>When off, each pair uses its own risk setting or approved Hyperopt stop.</small>
+                </span>
+              </label>
+              <label className="portfolio-risk-global-stop-distance" htmlFor="account-global-stop-pips">
+                <span>Stop distance</span>
+                <span className="portfolio-risk-global-stop-input">
+                  <input
+                    id="account-global-stop-pips"
+                    aria-label="Global stop loss distance in pips"
+                    type="number"
+                    min="0.1"
+                    max="10000"
+                    step="0.1"
+                    value={portfolioConfig.globalStopLossPips}
+                    onChange={(event) => setPortfolioDraft({
+                      ...portfolioConfig,
+                      globalStopLossPips: event.target.value,
+                    })}
+                    disabled={!portfolioConfig.globalStopLossEnabled}
+                  />
+                  <span>pips</span>
+                </span>
+              </label>
+              <p className="portfolio-risk-global-stop-note">
+                This setting affects new entries only. Changing protection on an open trade remains specific to that trade.
+              </p>
+            </section>
             <div className="portfolio-risk-control portfolio-risk-price-control">
               <label htmlFor="account-entry-price-source">
                 <span>Entry price reference · all pairs</span>
