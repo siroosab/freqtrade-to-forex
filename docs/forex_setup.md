@@ -114,7 +114,7 @@ pivot controls automatic entry direction. Each timeframe keeps its own
 confirmation length (default 21 bars); a pivot is considered only after the
 configured number of candles to its right has closed. A missing pivot or a
 direction that does not match the strategy signal blocks the entry. Set the
-selected timeframe's confirmation length from 3 to 27 in the Risk policy or
+selected timeframe's confirmation length from 3 to 57 in the Risk policy or
 with the matching controls below the chart; both selections stay synchronized.
 The chart preview recalculates for the selected timeframe and length, while
 saving the policy applies them to automatic entries. Refresh the Auto side panel

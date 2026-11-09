@@ -3456,12 +3456,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         instrument = normalized_pair.replace("/", "_")
         risk = risk_config_for_pair(normalized_pair)
         if any(
-            length is not None and not 3 <= length <= 27
+            length is not None and not 3 <= length <= 57
             for length in (h1_length, h4_length)
         ):
             raise HTTPException(
                 status_code=422,
-                detail="Auto side preview lengths must be between 3 and 27.",
+                detail="Auto side preview lengths must be between 3 and 57.",
             )
         try:
             selected_timeframe = validate_pivot_timeframe(

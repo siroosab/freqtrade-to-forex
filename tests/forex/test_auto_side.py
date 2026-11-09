@@ -141,10 +141,13 @@ def test_auto_side_refresh_reads_saved_per_timeframe_lengths(
     with TestClient(create_app(tmp_path / "risk-api.sqlite")) as client:
         response = client.get("/api/v1/account/risk/auto-side?pair=NZD%2FCHF")
         preview = client.get(
-            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&timeframe=H1&h1_length=3&h4_length=27"
+            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&timeframe=H1&h1_length=3&h4_length=57"
         )
         invalid_preview = client.get(
-            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&timeframe=H4&h1_length=2&h4_length=27"
+            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&timeframe=H4&h1_length=2&h4_length=57"
+        )
+        over_limit_preview = client.get(
+            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&timeframe=H4&h1_length=3&h4_length=58"
         )
         invalid_timeframe = client.get(
             "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&timeframe=M15"
@@ -159,9 +162,10 @@ def test_auto_side_refresh_reads_saved_per_timeframe_lengths(
     assert preview.status_code == 200, preview.text
     preview_result = preview.json()
     assert preview_result["timeframes"]["H1"]["length"] == 3
-    assert preview_result["timeframes"]["H4"]["length"] == 27
+    assert preview_result["timeframes"]["H4"]["length"] == 57
     assert preview_result["selectedTimeframe"] == "H1"
     assert invalid_preview.status_code == 422
+    assert over_limit_preview.status_code == 422
     assert invalid_timeframe.status_code == 422
     assert candle_requests == [
         ("NZD_CHF", "H4", 510),
