@@ -252,8 +252,8 @@ export function RiskPage() {
     ? {
       ...rawForm,
       autoSideTimeframe: rawForm.autoSideTimeframe ?? 'H1',
-      autoSideH1Length: Math.max(3, Math.min(27, rawForm.autoSideH1Length)),
-      autoSideH4Length: Math.max(3, Math.min(27, rawForm.autoSideH4Length)),
+      autoSideH1Length: Math.max(3, Math.min(57, rawForm.autoSideH1Length)),
+      autoSideH4Length: Math.max(3, Math.min(57, rawForm.autoSideH4Length)),
     }
     : rawForm
   const autoSideTimeframe = form?.autoSideTimeframe ?? 'H1'
@@ -965,7 +965,7 @@ export function RiskPage() {
                     <input
                       type="range"
                       min="3"
-                      max="27"
+                      max="57"
                       step="1"
                       value={autoSideTimeframe === 'H1' ? autoSideH1Length : autoSideH4Length}
                       aria-label={`${autoSideTimeframe} EMA 5 pivot confirmation length`}
