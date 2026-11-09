@@ -251,36 +251,56 @@ export function RiskPage() {
   const form = rawForm?.side === 'AUTO'
     ? {
       ...rawForm,
+      autoSideTimeframe: rawForm.autoSideTimeframe ?? 'H1',
       autoSideH1Length: Math.max(3, Math.min(27, rawForm.autoSideH1Length)),
       autoSideH4Length: Math.max(3, Math.min(27, rawForm.autoSideH4Length)),
     }
     : rawForm
+  const autoSideTimeframe = form?.autoSideTimeframe ?? 'H1'
   const autoSideH1Length = form?.autoSideH1Length ?? 21
   const autoSideH4Length = form?.autoSideH4Length ?? 21
-  const [analysisLengths, setAnalysisLengths] = useState({ pair: '', h1: 21, h4: 21 })
+  const [analysisLengths, setAnalysisLengths] = useState({
+    pair: '',
+    timeframe: 'H1' as 'H1' | 'H4',
+    h1: 21,
+    h4: 21,
+  })
   useEffect(() => {
     if (form?.side !== 'AUTO') return
     const timeout = window.setTimeout(() => {
-      setAnalysisLengths({ pair: selectedPair, h1: autoSideH1Length, h4: autoSideH4Length })
+      setAnalysisLengths({
+        pair: selectedPair,
+        timeframe: autoSideTimeframe,
+        h1: autoSideH1Length,
+        h4: autoSideH4Length,
+      })
     }, 250)
     return () => window.clearTimeout(timeout)
-  }, [selectedPair, form?.side, autoSideH1Length, autoSideH4Length])
+  }, [selectedPair, form?.side, autoSideTimeframe, autoSideH1Length, autoSideH4Length])
   const autoSideQuery = useQuery({
-    queryKey: ['risk-auto-side', selectedPair, analysisLengths.h1, analysisLengths.h4],
-    queryFn: () => getAutoSideAnalysis(selectedPair, analysisLengths.h1, analysisLengths.h4),
+    queryKey: ['risk-auto-side', selectedPair, analysisLengths.timeframe, analysisLengths.h1, analysisLengths.h4],
+    queryFn: () => getAutoSideAnalysis(
+      selectedPair,
+      analysisLengths.timeframe,
+      analysisLengths.h1,
+      analysisLengths.h4,
+    ),
     enabled: form?.side === 'AUTO' && analysisLengths.pair === selectedPair && Boolean(selectedPair),
     staleTime: 0,
     refetchOnWindowFocus: false,
     retry: false,
   })
   const autoSideRequestMatchesDraft = analysisLengths.pair === selectedPair
+    && analysisLengths.timeframe === autoSideTimeframe
     && analysisLengths.h1 === autoSideH1Length
     && analysisLengths.h4 === autoSideH4Length
   const autoSideAnalysisMatchesDraft = autoSideRequestMatchesDraft
-    && autoSideQuery.data?.timeframes.H1.length === autoSideH1Length
-    && autoSideQuery.data?.timeframes.H4.length === autoSideH4Length
+    && autoSideQuery.data?.selectedTimeframe === autoSideTimeframe
+    && autoSideQuery.data?.timeframes[autoSideTimeframe].length
+      === (autoSideTimeframe === 'H1' ? autoSideH1Length : autoSideH4Length)
   const autoSideLengthsUnsaved = Boolean(pairConfig && form
-    && (pairConfig.autoSideH1Length !== form.autoSideH1Length
+    && (pairConfig.autoSideTimeframe !== form.autoSideTimeframe
+      || pairConfig.autoSideH1Length !== form.autoSideH1Length
       || pairConfig.autoSideH4Length !== form.autoSideH4Length))
   const update = <Key extends keyof RiskConfig,>(key: Key, value: RiskConfig[Key]) => setFormDrafts((current) => {
     const config = current[selectedPair] ?? form ?? configQuery.data
@@ -779,9 +799,9 @@ export function RiskPage() {
         {form?.side === 'AUTO' && autoSideAnalysisMatchesDraft && autoSideQuery.data && <div className="auto-side-chart-legend" aria-label="Auto side chart legend">
           <span><i className="auto-side-chart-swatch short" /> Short permission</span>
           <span><i className="auto-side-chart-swatch long" /> Long permission</span>
-          <small>Tint begins only when H1 and H4 agree; candle size and price scale are unchanged.</small>
+          <small>Tint begins when the selected {autoSideTimeframe} confirms; candle size and price scale are unchanged.</small>
         </div>}
-        {chartQuery.data && <ForexChart data={chartQuery.data} activePriceGuide={selection ?? undefined} priceGuides={priceGuides} approvalZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.permissionZones : []} autoSideLengths={form?.side === 'AUTO' ? { h1: autoSideH1Length, h4: autoSideH4Length } : undefined} onAutoSideLengthChange={(timeframe, length) => update(timeframe === 'H1' ? 'autoSideH1Length' : 'autoSideH4Length', length)} height={546} onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)} />}
+        {chartQuery.data && <ForexChart data={chartQuery.data} activePriceGuide={selection ?? undefined} priceGuides={priceGuides} approvalZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.permissionZones : []} autoSideLengths={form?.side === 'AUTO' ? { h1: autoSideH1Length, h4: autoSideH4Length } : undefined} autoSideTimeframe={form?.side === 'AUTO' ? autoSideTimeframe : undefined} onAutoSideTimeframeChange={form?.side === 'AUTO' ? (value) => update('autoSideTimeframe', value) : undefined} onAutoSideLengthChange={(timeframe, length) => update(timeframe === 'H1' ? 'autoSideH1Length' : 'autoSideH4Length', length)} height={546} onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)} />}
         </>}
       </section>
 
@@ -894,7 +914,7 @@ export function RiskPage() {
                     { value: 'LONG', label: 'Long only', icon: '🟢', detail: 'Buy / LONG' },
                     { value: 'SHORT', label: 'Short only', icon: '🔴', detail: 'Sell / SHORT' },
                     { value: 'NONE', label: 'Pause entries', icon: '⏸️', detail: 'No new trades' },
-                    { value: 'AUTO', label: 'Auto side', icon: '🧭', detail: 'EMA 5 · H1 + H4' },
+                    { value: 'AUTO', label: 'Auto side', icon: '🧭', detail: 'EMA 5 · H1 or H4' },
                   ] as const).map((option) => (
                     <button
                       key={option.value}
@@ -915,7 +935,7 @@ export function RiskPage() {
                 <div className="auto-side-settings-heading">
                   <div>
                     <strong>EMA 5 pivot confirmation</strong>
-                    <small>Both H1 and H4 must confirm the same latest pivot before an entry is sent.</small>
+                    <small>Choose one timeframe; its latest confirmed EMA 5 pivot controls entry direction.</small>
                   </div>
                   <button
                     type="button"
@@ -926,40 +946,43 @@ export function RiskPage() {
                     {autoSideQuery.isFetching ? 'Checking…' : 'Refresh'}
                   </button>
                 </div>
+                <div className="auto-side-timeframe-options" role="group" aria-label="EMA 5 confirmation timeframe">
+                  {(['H1', 'H4'] as const).map((timeframe) => (
+                    <button
+                      key={timeframe}
+                      type="button"
+                      aria-pressed={autoSideTimeframe === timeframe}
+                      className={autoSideTimeframe === timeframe ? 'selected' : ''}
+                      onClick={() => update('autoSideTimeframe', timeframe)}
+                    >
+                      {timeframe}
+                    </button>
+                  ))}
+                </div>
                 <div className="auto-side-lengths">
                   <label className="field-block auto-side-range-field">
-                    <span>H1 confirmation candles <output>{autoSideH1Length}</output></span>
+                    <span>{autoSideTimeframe} confirmation candles <output>{autoSideTimeframe === 'H1' ? autoSideH1Length : autoSideH4Length}</output></span>
                     <input
                       type="range"
                       min="3"
                       max="27"
                       step="1"
-                      value={autoSideH1Length}
-                      aria-label="H1 EMA 5 pivot confirmation length"
-                      aria-valuetext={`${autoSideH1Length} candles`}
-                      onChange={(event) => update('autoSideH1Length', Number(event.target.value))}
-                    />
-                  </label>
-                  <label className="field-block auto-side-range-field">
-                    <span>H4 confirmation candles <output>{autoSideH4Length}</output></span>
-                    <input
-                      type="range"
-                      min="3"
-                      max="27"
-                      step="1"
-                      value={autoSideH4Length}
-                      aria-label="H4 EMA 5 pivot confirmation length"
-                      aria-valuetext={`${autoSideH4Length} candles`}
-                      onChange={(event) => update('autoSideH4Length', Number(event.target.value))}
+                      value={autoSideTimeframe === 'H1' ? autoSideH1Length : autoSideH4Length}
+                      aria-label={`${autoSideTimeframe} EMA 5 pivot confirmation length`}
+                      aria-valuetext={`${autoSideTimeframe === 'H1' ? autoSideH1Length : autoSideH4Length} candles`}
+                      onChange={(event) => update(
+                        autoSideTimeframe === 'H1' ? 'autoSideH1Length' : 'autoSideH4Length',
+                        Number(event.target.value),
+                      )}
                     />
                   </label>
                 </div>
                 {autoSideLengthsUnsaved && <p className="auto-side-status" role="status">Previewing these lengths; save the policy to use them for new trades.</p>}
-                {!autoSideAnalysisMatchesDraft && !autoSideQuery.isError && <p className="auto-side-status" role="status">Updating the chart preview for H1 {autoSideH1Length} and H4 {autoSideH4Length}…</p>}
-                {autoSideQuery.isLoading && <p className="auto-side-status" role="status">Reading completed H1 and H4 candles…</p>}
+                {!autoSideAnalysisMatchesDraft && !autoSideQuery.isError && <p className="auto-side-status" role="status">Updating the chart preview for {autoSideTimeframe}…</p>}
+                {autoSideQuery.isLoading && <p className="auto-side-status" role="status">Reading completed {autoSideTimeframe} candles…</p>}
                 {autoSideQuery.isError && autoSideRequestMatchesDraft && <p className="auto-side-status error" role="alert">{autoSideQuery.error instanceof Error ? autoSideQuery.error.message : 'Auto side analysis is unavailable.'}</p>}
                 {autoSideQuery.data && autoSideAnalysisMatchesDraft && <div className="auto-side-timeframes" aria-live="polite">
-                  {(['H1', 'H4'] as const).map((timeframe) => {
+                  {([autoSideTimeframe] as const).map((timeframe) => {
                     const analysis = autoSideQuery.data.timeframes[timeframe]
                     return <div key={timeframe}>
                       <strong>{timeframe}</strong>
@@ -972,7 +995,7 @@ export function RiskPage() {
                   <p className={`auto-side-consensus${autoSideQuery.data.approvedSide ? ` ${autoSideQuery.data.approvedSide.toLowerCase()}` : ''}`}>
                     {autoSideQuery.data.approvedSide
                       ? `${autoSideQuery.data.approvedSide} entries approved`
-                      : 'No direction approved until H1 and H4 agree'}
+                      : `No direction approved until ${autoSideTimeframe} confirms a pivot`}
                   </p>
                 </div>}
               </section>}

@@ -42,7 +42,11 @@ from freqtrade.forex.auto_execution import (
     fast_trade_due_at,
     prepare_for_market_close,
 )
-from freqtrade.forex.auto_side import analyze_auto_side, validate_pivot_length
+from freqtrade.forex.auto_side import (
+    analyze_auto_side,
+    validate_pivot_length,
+    validate_pivot_timeframe,
+)
 from freqtrade.forex.backtest import ForexBacktester
 from freqtrade.forex.mtf.strategy import normalize_mtf_filter
 from freqtrade.forex.config import (
@@ -1438,6 +1442,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxExposure": "10",
             "maxExposureMode": "margin_percent",
             "side": "BOTH",
+            "autoSideTimeframe": "H1",
             "autoSideH1Length": 21,
             "autoSideH4Length": 21,
             "stopLoss": None,
@@ -1704,6 +1709,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     f"Configure an allowed entry side for {pair} in Risk controls"
                 )
             elif str(risk.get("side", "")).upper() == "AUTO":
+                try:
+                    validate_pivot_timeframe(risk.get("autoSideTimeframe", "H1"))
+                except ValueError:
+                    issues.append(f"Choose H1 or H4 for Auto side confirmation for {pair}")
                 for key in ("autoSideH1Length", "autoSideH4Length"):
                     try:
                         validate_pivot_length(risk.get(key, 21))
@@ -1912,7 +1921,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     if isinstance(timeframes, dict)
                                     else "Unavailable"
                                 ),
-                                "Reason": result.get("reason", "H1 and H4 did not approve the signal."),
+                                "Reason": result.get("reason", "The selected EMA pivot did not approve the signal."),
                                 "Time": state["lastCycleAt"],
                             },
                         )
@@ -3439,6 +3448,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     @app.get("/api/v1/account/risk/auto-side")
     async def risk_auto_side(
         pair: str = "EUR/USD",
+        timeframe: str | None = None,
         h1_length: int | None = None,
         h4_length: int | None = None,
     ) -> dict:
@@ -3453,6 +3463,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 status_code=422,
                 detail="Auto side preview lengths must be between 3 and 27.",
             )
+        try:
+            selected_timeframe = validate_pivot_timeframe(
+                timeframe if timeframe is not None else risk.get("autoSideTimeframe", "H1")
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         try:
             h1_length = validate_pivot_length(
                 h1_length if h1_length is not None else risk.get("autoSideH1Length", 21)
@@ -3475,21 +3491,26 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 settings.account_id,
                 environment=settings.environment,
             ) as client:
-                h1_candles = _candle_frame(
-                    await client.get_candles(
-                        instrument, "H1", count=max(500, h1_length * 2 + 10)
+                if selected_timeframe == "H1":
+                    h1_candles = _candle_frame(
+                        await client.get_candles(
+                            instrument, "H1", count=max(500, h1_length * 2 + 10)
+                        )
                     )
-                )
-                h4_candles = _candle_frame(
-                    await client.get_candles(
-                        instrument, "H4", count=max(500, h4_length * 2 + 10)
+                    h4_candles = _candle_frame([])
+                else:
+                    h1_candles = _candle_frame([])
+                    h4_candles = _candle_frame(
+                        await client.get_candles(
+                            instrument, "H4", count=max(500, h4_length * 2 + 10)
+                        )
                     )
-                )
             analysis = analyze_auto_side(
                 h1_candles,
                 h4_candles,
                 h1_length,
                 h4_length,
+                selected_timeframe,
             )
         except (OandaAPIError, OSError, ValueError) as exc:
             raise HTTPException(
@@ -3537,6 +3558,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "side",
             "autoSideH1Length",
             "autoSideH4Length",
+            "autoSideTimeframe",
             "stopLoss",
             "stopLossMode",
             "takeProfit",
@@ -3569,6 +3591,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 candidate[key] = validate_pivot_length(candidate[key])
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            candidate["autoSideTimeframe"] = validate_pivot_timeframe(
+                candidate["autoSideTimeframe"]
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if candidate["maxExposureMode"] not in {
             "margin_gbp",
             "margin_percent",

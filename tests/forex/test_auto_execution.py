@@ -1291,7 +1291,7 @@ async def test_none_side_blocks_new_automatic_entries(
 
 
 @pytest.mark.asyncio
-async def test_auto_side_blocks_entry_without_confirmed_h1_and_h4_pivots(
+async def test_auto_side_blocks_entry_without_confirmed_selected_timeframe_pivot(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1313,7 +1313,7 @@ async def test_auto_side_blocks_entry_without_confirmed_h1_and_h4_pivots(
 
 
 @pytest.mark.asyncio
-async def test_auto_side_submits_entry_when_h1_and_h4_approve_signal(
+async def test_auto_side_submits_entry_when_selected_timeframe_approves_signal(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1321,6 +1321,7 @@ async def test_auto_side_submits_entry_when_h1_and_h4_approve_signal(
     client = FakeOandaClient(_candles("long"))
     executor = _executor(client)
     executor.risk_configs["EUR/USD"]["side"] = "AUTO"
+    executor.risk_configs["EUR/USD"]["autoSideTimeframe"] = "H4"
     monkeypatch.setattr(
         "freqtrade.forex.auto_execution.analyze_auto_side",
         lambda *_args: {
@@ -1336,6 +1337,11 @@ async def test_auto_side_submits_entry_when_h1_and_h4_approve_signal(
     assert results[0]["signal"] == "long"
     assert results[0]["status"] == "filled"
     assert client.orders[0][0] == ("EUR_USD", 1500)
+    assert [
+        granularity
+        for _, granularity, _ in client.candle_requests
+        if granularity in {"H1", "H4"}
+    ] == ["H4"]
 
 
 @pytest.mark.asyncio
@@ -2522,6 +2528,7 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
             json={
                 "pair": "EUR/USD",
                 "side": "AUTO",
+                "autoSideTimeframe": "H4",
                 "autoSideH1Length": 13,
                 "autoSideH4Length": 34,
                 "maxExposure": "$10,000",
@@ -2548,6 +2555,7 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
 
     assert risk_response.status_code == 200, risk_response.text
     assert risk_response.json()["side"] == "AUTO"
+    assert risk_response.json()["autoSideTimeframe"] == "H4"
     assert risk_response.json()["autoSideH1Length"] == 13
     assert risk_response.json()["autoSideH4Length"] == 34
     assert enable.status_code == 200, enable.text

@@ -108,17 +108,19 @@ in unsupported modes, including money, must be replaced with a pips or percent
 value in Risk controls before execution can start. The start check reports all
 pair-level blockers together, and keeps the last failed-start reason visible
 in Setup until the next start attempt or a later execution error replaces it.
-The Risk page's **Auto side** policy uses EMA(5) pivots from completed H1 and
-H4 candles. Each timeframe has its own confirmation length (default 21 bars);
-a pivot is considered only after the configured number of candles to its right
-has closed. Automatic entries are sent only when the latest confirmed pivot on
-both timeframes agrees with the strategy signal. A missing pivot or disagreement
-blocks the entry. Set each timeframe's confirmation length from 3 to 27 in the
-Risk policy or with the matching sliders below the chart; the chart preview
-recalculates for the selected lengths, while saving the policy applies them to
-automatic entries. Refresh the Auto side panel to inspect the latest pivots; the
-chart shades approved intervals from the candle where both timeframes confirm,
-without backdating the approval or changing its price scale.
+The Risk page's **Auto side** policy uses EMA(5) pivots from completed H1 or H4
+candles. Select exactly one confirmation timeframe; only its latest confirmed
+pivot controls automatic entry direction. Each timeframe keeps its own
+confirmation length (default 21 bars); a pivot is considered only after the
+configured number of candles to its right has closed. A missing pivot or a
+direction that does not match the strategy signal blocks the entry. Set the
+selected timeframe's confirmation length from 3 to 27 in the Risk policy or
+with the matching controls below the chart; both selections stay synchronized.
+The chart preview recalculates for the selected timeframe and length, while
+saving the policy applies them to automatic entries. Refresh the Auto side panel
+to inspect the selected timeframe's latest pivot; the chart shades approved
+intervals from its confirmation candle without backdating approval or changing
+the price scale.
 Enable **Auto side rejected a signal** in Settings → Email delivery settings
 to receive an email when this policy blocks an entry.
 Automatic order sizing uses OANDA's account pricing endpoint with

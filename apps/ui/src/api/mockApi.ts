@@ -12,7 +12,7 @@ import type {
 } from '../types'
 import type { ForexChartData } from '../components/ForexChart'
 
-export type RiskConfig = { pair: string; leverage: string; maxExposure: string; maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'; side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE' | 'AUTO'; autoSideH1Length: number; autoSideH4Length: number; stopLoss: string | null; stopLossMode: 'percent' | 'price' | 'pips'; trailingProfitBufferPips: string; stopLossOverride?: boolean; stopLossSource?: string; stopLossIssue?: string; takeProfit: string | null; takeProfitMode: 'percent' | 'price' | 'pips'; averageEntry: string | null; averageEntryMode: 'percent' | 'price' | 'pips'; maxAdds: string; source: string }
+export type RiskConfig = { pair: string; leverage: string; maxExposure: string; maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'; side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE' | 'AUTO'; autoSideTimeframe: 'H1' | 'H4'; autoSideH1Length: number; autoSideH4Length: number; stopLoss: string | null; stopLossMode: 'percent' | 'price' | 'pips'; trailingProfitBufferPips: string; stopLossOverride?: boolean; stopLossSource?: string; stopLossIssue?: string; takeProfit: string | null; takeProfitMode: 'percent' | 'price' | 'pips'; averageEntry: string | null; averageEntryMode: 'percent' | 'price' | 'pips'; maxAdds: string; source: string }
 export type EmaPivot = {
   side: 'LONG' | 'SHORT'
   timeframe: 'H1' | 'H4'
@@ -23,6 +23,7 @@ export type EmaPivot = {
 export type AutoSideAnalysis = {
   pair: string
   checkedAt: string
+  selectedTimeframe: 'H1' | 'H4'
   approvedSide: 'LONG' | 'SHORT' | null
   timeframes: Record<'H1' | 'H4', {
     timeframe: 'H1' | 'H4'
@@ -1283,10 +1284,11 @@ export async function getRiskConfig(pair = 'EUR/USD'): Promise<RiskConfig> {
 
 export async function getAutoSideAnalysis(
   pair: string,
+  timeframe: 'H1' | 'H4',
   h1Length?: number,
   h4Length?: number,
 ): Promise<AutoSideAnalysis> {
-  const params = new URLSearchParams({ pair })
+  const params = new URLSearchParams({ pair, timeframe })
   if (h1Length !== undefined) params.set('h1_length', String(h1Length))
   if (h4Length !== undefined) params.set('h4_length', String(h4Length))
   const response = await fetch(buildApiUrl(`/api/v1/account/risk/auto-side?${params.toString()}`))

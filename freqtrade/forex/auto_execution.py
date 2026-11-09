@@ -11,7 +11,11 @@ from typing import Any
 
 import pandas as pd
 
-from freqtrade.forex.auto_side import analyze_auto_side, validate_pivot_length
+from freqtrade.forex.auto_side import (
+    analyze_auto_side,
+    validate_pivot_length,
+    validate_pivot_timeframe,
+)
 from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.market_calendar import instrument_schedule
 from freqtrade.forex.market_hours import market_schedule
@@ -713,17 +717,30 @@ class OandaAutoStrategyExecutor:
         if allowed_side == "AUTO":
             h1_length = validate_pivot_length(risk.get("autoSideH1Length", 21))
             h4_length = validate_pivot_length(risk.get("autoSideH4Length", 21))
-            h1_candles = _candle_frame(
-                await self.client.get_candles(
-                    instrument, "H1", count=max(500, h1_length * 2 + 10)
-                )
+            selected_timeframe = validate_pivot_timeframe(
+                risk.get("autoSideTimeframe", "H1")
             )
-            h4_candles = _candle_frame(
-                await self.client.get_candles(
-                    instrument, "H4", count=max(500, h4_length * 2 + 10)
+            if selected_timeframe == "H1":
+                h1_candles = _candle_frame(
+                    await self.client.get_candles(
+                        instrument, "H1", count=max(500, h1_length * 2 + 10)
+                    )
                 )
+                h4_candles = _candle_frame([])
+            else:
+                h1_candles = _candle_frame([])
+                h4_candles = _candle_frame(
+                    await self.client.get_candles(
+                        instrument, "H4", count=max(500, h4_length * 2 + 10)
+                    )
+                )
+            analysis = analyze_auto_side(
+                h1_candles,
+                h4_candles,
+                h1_length,
+                h4_length,
+                selected_timeframe,
             )
-            analysis = analyze_auto_side(h1_candles, h4_candles, h1_length, h4_length)
             approved_side = analysis["approvedSide"]
             if approved_side == side.upper():
                 return None
@@ -743,8 +760,8 @@ class OandaAutoStrategyExecutor:
                 "approvedSide": approved_side,
                 "autoSideTimeframes": {"H1": h1_side, "H4": h4_side},
                 "reason": (
-                    f"{pair} Auto side rejected {side} entry: H1={h1_side}, "
-                    f"H4={h4_side}; both timeframes must confirm the same direction."
+                    f"{pair} Auto side rejected {side} entry: selected "
+                    f"{selected_timeframe} confirmation is {approved_side or 'unconfirmed'}."
                 ),
             }
         if allowed_side not in {"BOTH", side.upper()}:

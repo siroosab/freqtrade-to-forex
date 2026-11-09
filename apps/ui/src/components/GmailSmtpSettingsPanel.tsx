@@ -27,7 +27,7 @@ const emailEventDetails: Record<EmailNotificationEvent, { icon: string; title: s
   auto_side_rejected: {
     icon: '🧭',
     title: 'Auto side rejected a signal',
-    description: 'An automatic entry was blocked because the latest confirmed H1 and H4 EMA 5 pivots did not approve its direction.',
+    description: 'An automatic entry was blocked because the selected H1 or H4 EMA 5 pivot did not approve its direction.',
   },
   auto_execution_error: {
     icon: '🚨',

@@ -73,6 +73,8 @@ export function ForexChart({
   priceGuides = [],
   approvalZones = [],
   autoSideLengths,
+  autoSideTimeframe,
+  onAutoSideTimeframeChange,
   onAutoSideLengthChange,
   activePriceGuide,
   onPriceGuideChange,
@@ -85,6 +87,8 @@ export function ForexChart({
   priceGuides?: PriceGuide[]
   approvalZones?: ChartApprovalZone[]
   autoSideLengths?: { h1: number; h4: number }
+  autoSideTimeframe?: 'H1' | 'H4'
+  onAutoSideTimeframeChange?: (timeframe: 'H1' | 'H4') => void
   onAutoSideLengthChange?: (timeframe: 'H1' | 'H4', length: number) => void
   activePriceGuide?: string
   onPriceGuideChange?: (id: string, price: number) => void
@@ -589,10 +593,23 @@ export function ForexChart({
         <button type="button" aria-pressed={visible.exitShort} className={`legend-toggle${visible.exitShort ? ' active' : ''}`} onClick={() => toggle('exitShort')}><i className="legend-exit-short" />Exit short</button>
         {autoSideLengths && onAutoSideLengthChange && <div className="auto-side-chart-controls" aria-label="Live Auto side pivot preview">
           <span className="auto-side-chart-title">EMA 5 confirmation</span>
-          {(['H1', 'H4'] as const).map((timeframe) => {
-            const key = timeframe === 'H1' ? 'h1' : 'h4'
-            const length = autoSideLengths[key]
-            return <label className="auto-side-chart-slider" key={timeframe}>
+          {onAutoSideTimeframeChange && <div className="auto-side-chart-timeframes" role="group" aria-label="Chart EMA 5 confirmation timeframe">
+            {(['H1', 'H4'] as const).map((timeframe) => (
+              <button
+                key={timeframe}
+                type="button"
+                aria-pressed={(autoSideTimeframe ?? 'H1') === timeframe}
+                className={(autoSideTimeframe ?? 'H1') === timeframe ? 'selected' : ''}
+                onClick={() => onAutoSideTimeframeChange(timeframe)}
+              >
+                {timeframe}
+              </button>
+            ))}
+          </div>}
+          {(() => {
+            const timeframe = autoSideTimeframe ?? 'H1'
+            const length = autoSideLengths[timeframe === 'H1' ? 'h1' : 'h4']
+            return <label className="auto-side-chart-slider">
               <span>{timeframe} pivot <output>{length}</output></span>
               <input
                 type="range"
@@ -605,7 +622,7 @@ export function ForexChart({
                 onChange={(event) => onAutoSideLengthChange(timeframe, Number(event.target.value))}
               />
             </label>
-          })}
+          })()}
         </div>}
       </div>
     </div>

@@ -6,7 +6,12 @@ from fastapi.testclient import TestClient
 
 import freqtrade.forex.api as forex_api
 from freqtrade.forex.api import create_app
-from freqtrade.forex.auto_side import analyze_auto_side, analyze_ema_pivots, validate_pivot_length
+from freqtrade.forex.auto_side import (
+    analyze_auto_side,
+    analyze_ema_pivots,
+    validate_pivot_length,
+    validate_pivot_timeframe,
+)
 
 
 def _candles(closes: list[float]) -> pd.DataFrame:
@@ -40,6 +45,25 @@ def test_latest_pivots_must_agree_across_timeframes() -> None:
     assert analysis["approvedSide"] is None
 
 
+def test_selected_timeframe_approves_without_other_timeframe_confirmation() -> None:
+    h1_candles = _candles([1, 2, 3, 4, 5, 4, 3, 2, 1])
+    h4_candles = _candles([5, 4, 3, 2, 1, 2, 3, 4, 5])
+
+    analysis = analyze_auto_side(
+        h1_candles,
+        h4_candles,
+        h1_length=2,
+        h4_length=2,
+        selected_timeframe="H4",
+    )
+
+    assert analysis["selectedTimeframe"] == "H4"
+    assert analysis["approvedSide"] == "LONG"
+    assert analysis["pivots"]
+    assert {pivot["timeframe"] for pivot in analysis["pivots"]} == {"H4"}
+    assert analysis["permissionZones"][0]["side"] == "LONG"
+
+
 def test_permission_zone_starts_when_both_timeframes_confirm() -> None:
     candles = _candles([1, 2, 3, 4, 5, 4, 3, 2, 1])
 
@@ -65,6 +89,12 @@ def test_pivot_length_rejects_values_outside_supported_range(value: object) -> N
         validate_pivot_length(value)
 
 
+@pytest.mark.parametrize("value", ["M15", "", None])
+def test_pivot_timeframe_rejects_values_outside_supported_options(value: object) -> None:
+    with pytest.raises(ValueError, match="must be H1 or H4"):
+        validate_pivot_timeframe(value)
+
+
 def test_auto_side_refresh_reads_saved_per_timeframe_lengths(
     tmp_path,
     monkeypatch,
@@ -82,6 +112,7 @@ def test_auto_side_refresh_reads_saved_per_timeframe_lengths(
             "NZD/CHF": {
                 "pair": "NZD/CHF",
                 "side": "AUTO",
+                "autoSideTimeframe": "H4",
                 "autoSideH1Length": 1,
                 "autoSideH4Length": 250,
             },
@@ -110,25 +141,29 @@ def test_auto_side_refresh_reads_saved_per_timeframe_lengths(
     with TestClient(create_app(tmp_path / "risk-api.sqlite")) as client:
         response = client.get("/api/v1/account/risk/auto-side?pair=NZD%2FCHF")
         preview = client.get(
-            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&h1_length=3&h4_length=27"
+            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&timeframe=H1&h1_length=3&h4_length=27"
         )
         invalid_preview = client.get(
-            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&h1_length=2&h4_length=27"
+            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&timeframe=H4&h1_length=2&h4_length=27"
+        )
+        invalid_timeframe = client.get(
+            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&timeframe=M15"
         )
 
     assert response.status_code == 200, response.text
     result = response.json()
     assert result["timeframes"]["H1"]["length"] == 1
     assert result["timeframes"]["H4"]["length"] == 250
+    assert result["selectedTimeframe"] == "H4"
     assert result["approvedSide"] is None
     assert preview.status_code == 200, preview.text
     preview_result = preview.json()
     assert preview_result["timeframes"]["H1"]["length"] == 3
     assert preview_result["timeframes"]["H4"]["length"] == 27
+    assert preview_result["selectedTimeframe"] == "H1"
     assert invalid_preview.status_code == 422
+    assert invalid_timeframe.status_code == 422
     assert candle_requests == [
-        ("NZD_CHF", "H1", 500),
         ("NZD_CHF", "H4", 510),
         ("NZD_CHF", "H1", 500),
-        ("NZD_CHF", "H4", 500),
     ]
