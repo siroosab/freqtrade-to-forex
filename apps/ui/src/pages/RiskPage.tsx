@@ -76,6 +76,18 @@ function displayedValues(priceText: string | null, reference: number, pipSize: n
   }
 }
 
+function emaLast(values: number[], period: number): number {
+  if (values.length < period || values.some((value) => !Number.isFinite(value))) {
+    return Number.NaN
+  }
+  const multiplier = 2 / (period + 1)
+  let ema = values.slice(0, period).reduce((total, value) => total + value, 0) / period
+  for (let index = period; index < values.length; index += 1) {
+    ema += (values[index] - ema) * multiplier
+  }
+  return ema
+}
+
 function normalizePair(pair: string): string {
   return pair.replace(/_/g, '/').toUpperCase()
 }
@@ -168,6 +180,12 @@ export function RiskPage() {
     queryKey: ['risk-volatility', selectedPair],
     queryFn: () => getOrdersChart(selectedPair, 'D', 30),
     refetchInterval: 300000,
+    enabled: Boolean(selectedPair),
+  })
+  const hourlyVolatilityQuery = useQuery({
+    queryKey: ['risk-hourly-volatility', selectedPair],
+    queryFn: () => getOrdersChart(selectedPair, 'H1', 30),
+    refetchInterval: 60000,
     enabled: Boolean(selectedPair),
   })
   const quoteQuery = useQuery({
@@ -450,6 +468,33 @@ export function RiskPage() {
     : 'Price/range unavailable'
   const volatilityPercent = Number.isFinite(volatilityHigh) && Number.isFinite(volatilityLow) && volatilityLow > 0
     ? (volatilityHigh - volatilityLow) / volatilityLow * 100
+    : Number.NaN
+  const hourlyCandles = hourlyVolatilityQuery.data?.candles ?? []
+  const hourlyEmaHigh = emaLast(hourlyCandles.map((candle) => candle.high), 4)
+  const hourlyEmaLow = emaLast(hourlyCandles.map((candle) => candle.low), 4)
+  const hourlyBandWidth = hourlyEmaHigh - hourlyEmaLow
+  const hourlyPositionPercent = Number.isFinite(latestPrice)
+    && Number.isFinite(hourlyEmaLow)
+    && Number.isFinite(hourlyEmaHigh)
+    && hourlyBandWidth > 0
+    ? (latestPrice - hourlyEmaLow) / hourlyBandWidth * 100
+    : Number.NaN
+  const hourlyMarkerPosition = Number.isFinite(hourlyPositionPercent)
+    ? Math.min(100, Math.max(0, hourlyPositionPercent))
+    : 0
+  const hourlyLabelPosition = Math.min(92, Math.max(8, hourlyMarkerPosition))
+  const hourlyPriceStatus = Number.isFinite(hourlyPositionPercent)
+    ? hourlyPositionPercent < 0
+      ? 'Below EMA(4) low'
+      : hourlyPositionPercent > 100
+        ? 'Above EMA(4) high'
+        : 'Inside EMA(4) range'
+    : 'Live price unavailable'
+  const hourlyVolatilityPercent = Number.isFinite(hourlyEmaHigh)
+    && Number.isFinite(hourlyEmaLow)
+    && hourlyEmaLow > 0
+    && hourlyBandWidth > 0
+    ? hourlyBandWidth / hourlyEmaLow * 100
     : Number.NaN
   const pairProfitLoss = trades.reduce((total, trade) => total + Number(trade.pnl || 0), 0)
   const accountCurrency = positionsQuery.data?.accountCurrency ?? quote?.accountCurrency ?? ''
@@ -1142,6 +1187,50 @@ export function RiskPage() {
                     <div className="risk-summary"><div><span>High-low range</span><strong>{volatilityPercent.toFixed(2)}%</strong></div><div><span>Daily candles</span><strong>{volatilityCandles.length} / 7</strong></div></div>
                   </>
                   : <p>Not enough OANDA daily candles to calculate the 7-day range.</p>)}
+              </div>
+
+              <div className="panel risk-child-panel risk-child-panel--market">
+                <div className="panel-header compact">
+                  <div><p className="eyebrow">🌡️ MARKET RANGE · OANDA</p><h3>Hourly volatility estimate</h3></div>
+                  <span className="pill neutral">H1 · EMA(4)</span>
+                </div>
+                {hourlyVolatilityQuery.isLoading && <p>Loading hourly candles from OANDA…</p>}
+                {hourlyVolatilityQuery.isError && <p role="alert">{hourlyVolatilityQuery.error instanceof Error ? hourlyVolatilityQuery.error.message : 'Hourly OANDA candles unavailable.'}</p>}
+                {!hourlyVolatilityQuery.isLoading && !hourlyVolatilityQuery.isError && (Number.isFinite(hourlyVolatilityPercent)
+                  ? <>
+                    <div
+                      className="volatility-range-visual hourly-range-visual"
+                      role="meter"
+                      aria-label={`${selectedPair} live price relative to its one-hour EMA(4) high and low`}
+                      aria-valuemin={hourlyEmaLow}
+                      aria-valuemax={hourlyEmaHigh}
+                      aria-valuenow={Number.isFinite(latestPrice)
+                        ? Math.min(hourlyEmaHigh, Math.max(hourlyEmaLow, latestPrice))
+                        : undefined}
+                      aria-valuetext={`${Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}; ${hourlyPriceStatus}`}
+                    >
+                      <strong className="volatility-range-price" style={{ left: `${hourlyLabelPosition}%` }}>
+                        {Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}
+                      </strong>
+                      <div className="volatility-range-track">
+                        <span className="volatility-range-midpoint" />
+                        {Number.isFinite(latestPrice) && <span className="volatility-range-marker" style={{ left: `${hourlyMarkerPosition}%` }} />}
+                      </div>
+                      <div className="volatility-range-labels">
+                        <span>EMA(4) low · {hourlyEmaLow.toFixed(precision)}</span>
+                        <span>EMA(4) high · {hourlyEmaHigh.toFixed(precision)}</span>
+                      </div>
+                      <small className={`volatility-range-status ${hourlyPositionPercent < 0 || hourlyPositionPercent > 100 ? 'outside' : ''}`}>
+                        {hourlyPriceStatus}
+                      </small>
+                    </div>
+                    <div className="risk-summary">
+                      <div><span>EMA band width</span><strong>{hourlyVolatilityPercent.toFixed(3)}%</strong></div>
+                      <div><span>Hourly candles</span><strong>{hourlyCandles.length} / 30</strong></div>
+                    </div>
+                    <small className="hourly-range-note">EMA boundaries use H1 candle highs and lows; the marker uses the live OANDA midpoint.</small>
+                  </>
+                  : <p>Not enough valid hourly OANDA candles to calculate the EMA(4) range.</p>)}
               </div>
 
               <div className="panel risk-child-panel risk-child-panel--average">

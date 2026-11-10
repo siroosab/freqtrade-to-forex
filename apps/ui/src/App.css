@@ -3891,6 +3891,24 @@
   color: #fcd34d;
 }
 
+.hourly-range-visual .volatility-range-price {
+  border-color: rgba(52, 211, 153, 0.5);
+  color: #d1fae5;
+  background: #064e3b;
+  font-variant-numeric: tabular-nums;
+}
+
+.hourly-range-visual .volatility-range-track {
+  background: linear-gradient(90deg, rgba(96, 165, 250, 0.72), rgba(52, 211, 153, 0.72));
+}
+
+.hourly-range-note {
+  display: block;
+  margin-top: 10px;
+  color: #94a3b8;
+  line-height: 1.5;
+}
+
 .risk-click-controls {
   margin: 12px 0;
 }
