@@ -33,6 +33,7 @@ export function SetupPage() {
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
   const [operationMessage, setOperationMessage] = useState<string | null>(null)
   const [startAfterSave, setStartAfterSave] = useState(false)
+  const [resetPairsOnApiChange, setResetPairsOnApiChange] = useState(true)
   const [accounts, setAccounts] = useState<SetupAccount[]>([])
   const [selectedAccountId, setSelectedAccountId] = useState('')
   const [strategyUploadMessage, setStrategyUploadMessage] = useState<string | null>(null)
@@ -43,6 +44,15 @@ export function SetupPage() {
   const mutation = useMutation({ mutationFn: saveSetup })
   const instrumentsMutation = useMutation({ mutationFn: saveSetupInstruments })
   const startExecutionMutation = useMutation({ mutationFn: () => setAutoExecution(true, true) })
+  const stopExecutionMutation = useMutation({
+    mutationFn: () => setAutoExecution(false),
+    onSuccess: (status) => {
+      setStartAfterSave(false)
+      setSaveMessage('Automatic strategy execution has been disabled for all pairs.')
+      queryClient.setQueryData(['auto-execution-status'], status)
+      void queryClient.invalidateQueries({ queryKey: ['auto-execution-status'] })
+    },
+  })
   const discoveryMutation = useMutation({ mutationFn: discoverSetupAccounts })
   const runtimeQuery = useQuery({ queryKey: ['setup-runtime'], queryFn: getRuntimeStatus })
   const strategiesQuery = useQuery({ queryKey: ['available-strategies'], queryFn: getAvailableStrategies })
@@ -384,8 +394,16 @@ export function SetupPage() {
   }
   const selectAccount = (account: SetupAccount) => {
     if (!account.summaryAccessible) return
+    const isNewAccount = selectedAccountId !== account.accountId
     setSelectedAccountId(account.accountId)
-    setForm((current) => ({ ...current, accountId: account.accountId, accountTypeCode: account.accountTypeCode, accountConfirmed: false, liveConfirmed: false }))
+    setForm((current) => ({
+      ...current,
+      accountId: account.accountId,
+      accountTypeCode: account.accountTypeCode,
+      accountConfirmed: false,
+      liveConfirmed: false,
+      ...(isNewAccount && resetPairsOnApiChange ? { instruments: [] } : {}),
+    }))
   }
 
   return (
@@ -426,9 +444,29 @@ export function SetupPage() {
           <form className="setup-form" onSubmit={submit}>
             <div className="setup-section-heading"><span>01</span><div><strong>Choose your trading mode</strong><small>Mode, API environment, and order execution are linked.</small></div></div>
             <div className="setup-environment-switch field-wide" role="group" aria-label="Trading mode">
-              <button type="button" aria-pressed={form.environment === 'practice'} className={form.environment === 'practice' ? 'selected' : ''} onClick={() => { discoveryMutation.reset(); setAccounts([]); setSelectedAccountId(''); setForm((current) => ({ ...current, token: '', environment: 'practice', accountId: '', accountTypeCode: '', accountConfirmed: false, liveConfirmed: false })) }}><strong>Practice</strong><small>Practice API · demo orders</small></button>
-              <button type="button" aria-pressed={form.environment === 'live'} className={form.environment === 'live' ? 'selected' : ''} onClick={() => { discoveryMutation.reset(); setAccounts([]); setSelectedAccountId(''); setForm((current) => ({ ...current, token: '', environment: 'live', accountId: '', accountTypeCode: '', accountConfirmed: false, liveConfirmed: false })) }}><strong>Live</strong><small>Live API · real orders</small></button>
+              <button type="button" aria-pressed={form.environment === 'practice'} className={form.environment === 'practice' ? 'selected' : ''} onClick={() => { discoveryMutation.reset(); setAccounts([]); setSelectedAccountId(''); setForm((current) => ({ ...current, token: '', environment: 'practice', accountId: '', accountTypeCode: '', accountConfirmed: false, liveConfirmed: false, ...(resetPairsOnApiChange && current.environment !== 'practice' ? { instruments: [] } : {}) })) }}><strong>Practice</strong><small>Practice API · demo orders</small></button>
+              <button type="button" aria-pressed={form.environment === 'live'} className={form.environment === 'live' ? 'selected' : ''} onClick={() => { discoveryMutation.reset(); setAccounts([]); setSelectedAccountId(''); setForm((current) => ({ ...current, token: '', environment: 'live', accountId: '', accountTypeCode: '', accountConfirmed: false, liveConfirmed: false, ...(resetPairsOnApiChange && current.environment !== 'live' ? { instruments: [] } : {}) })) }}><strong>Live</strong><small>Live API · real orders</small></button>
             </div>
+            <label className="account-confirm field-wide">
+              <input
+                type="checkbox"
+                checked={resetPairsOnApiChange}
+                onChange={(event) => {
+                  const reset = event.target.checked
+                  setResetPairsOnApiChange(reset)
+                  if (reset) {
+                    setForm((current) => ({ ...current, instruments: [] }))
+                  }
+                }}
+              />
+              <span className="setup-confirm-copy">
+                <strong>Reset selected pairs when connecting a new API</strong>
+                <small>
+                  Enabled by default. Connecting a new account requires selecting and saving its pairs here;
+                  saved strategies and risk controls are retained. Turning this on clears the current selection.
+                </small>
+              </span>
+            </label>
             {form.environment === 'live' && <p className="setup-live-note field-wide">Live uses the real OANDA API and can place orders against real funds. Saving and starting require the account confirmation below, an explicit start confirmation, and an admin session. Test using Practice first.</p>}
             <label className="field-block field-wide">
               <span>OANDA {form.environment === 'live' ? 'Live' : 'Practice'} token</span>
@@ -566,14 +604,17 @@ export function SetupPage() {
               <input
                 type="checkbox"
                 checked={startAfterSave}
-                disabled={form.environment === 'live' && userRole !== 'admin'}
+                disabled={stopExecutionMutation.isPending || (form.environment === 'live' && userRole !== 'admin')}
                 onChange={(event) => setStartAfterSave(event.target.checked)}
               />
-              <span>
-                Enable automatic strategy execution after saving. Trading starts automatically
-                only after every pair has an approved strategy revision and complete risk controls.
+              <span className="setup-confirm-copy">
+                <strong>Enable automatic strategy execution after saving</strong>
+                <small>
+                  Trading starts only after every pair has an approved strategy revision and complete risk controls.
+                  If unchecked, saving pairs will not start automatic trading.
+                </small>
                 {form.environment === 'live' && userRole !== 'admin'
-                  ? ' Live execution can only be started from an admin session.'
+                  ? <small>Live execution can only be started from an admin session.</small>
                   : ''}
               </span>
             </label>
@@ -614,13 +655,37 @@ export function SetupPage() {
               <a href="/risk" target="_blank" rel="noreferrer">
                 Review risk controls for every configured pair
               </a>
+              <button
+                type="button"
+                className="danger-action"
+                disabled={
+                  autoExecutionQuery.isLoading
+                  || stopExecutionMutation.isPending
+                  || !(autoExecutionQuery.data?.enabled || autoExecutionQuery.data?.pendingStart)
+                }
+                onClick={() => {
+                  if (!window.confirm('Disable automatic strategy execution for all pairs? This stops new automatic trades but does not close open positions.')) return
+                  setError(null)
+                  setSaveMessage(null)
+                  stopExecutionMutation.mutate()
+                }}
+              >
+                {stopExecutionMutation.isPending ? 'Disabling automatic execution…' : 'Disable automatic execution for all pairs'}
+              </button>
+              {stopExecutionMutation.isError && (
+                <small className="setup-error" role="alert">
+                  {stopExecutionMutation.error instanceof Error
+                    ? stopExecutionMutation.error.message
+                    : 'Automatic execution could not be disabled.'}
+                </small>
+              )}
             </section>
 
             {error && <p className="setup-error" role="alert">{error}</p>}
             {saveMessage && <p className="setup-operation-message field-wide" role="status">{saveMessage}</p>}
             <div className="setup-footer">
               <span className="setup-secure-note">{form.environment === 'live' ? 'Live account · server-side config' : 'Practice environment · server-side config'}</span>
-              <button className="primary-action setup-submit" type="submit" disabled={savedSetupQuery.isLoading || !hasSetupChanges || mutation.isPending || instrumentsMutation.isPending || startExecutionMutation.isPending || (!canSavePairsOnly && (!selectedAccount || !form.accountConfirmed || (form.environment === 'live' && (!form.liveConfirmed || userRole !== 'admin')) || (startAfterSave && form.environment === 'live' && userRole !== 'admin'))) || form.instruments.length === 0}>
+              <button className="primary-action setup-submit" type="submit" disabled={savedSetupQuery.isLoading || !hasSetupChanges || mutation.isPending || instrumentsMutation.isPending || startExecutionMutation.isPending || stopExecutionMutation.isPending || (!canSavePairsOnly && (!selectedAccount || !form.accountConfirmed || (form.environment === 'live' && (!form.liveConfirmed || userRole !== 'admin')) || (startAfterSave && form.environment === 'live' && userRole !== 'admin'))) || form.instruments.length === 0}>
                 {instrumentsMutation.isPending ? 'Saving trading pairs…' : mutation.isPending ? 'Saving configuration...' : startExecutionMutation.isPending ? 'Queuing automatic execution…' : startAfterSave ? `Save + queue ${form.environment === 'live' ? 'Live' : 'Practice'} trading` : `Save ${form.environment === 'live' ? 'Live' : 'Practice'} mode`}
               </button>
             </div>
