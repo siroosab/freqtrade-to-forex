@@ -1630,6 +1630,29 @@
   font-size: 1.05rem;
 }
 
+.orders-heading-copy {
+  min-width: 0;
+}
+
+.orders-strategy-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 9px;
+  color: #94a3b8;
+  font-size: 0.72rem;
+  line-height: 1.5;
+}
+
+.orders-strategy-summary strong {
+  color: #cbd5e1;
+  font-weight: 600;
+}
+
+.orders-strategy-note {
+  color: #7f8da3;
+}
+
 .orders-filters {
   display: flex;
   gap: 10px;
@@ -1679,8 +1702,16 @@
 }
 
 .orders-history-table {
-  min-width: 860px;
+  min-width: 1040px;
   font-variant-numeric: tabular-nums;
+}
+
+.orders-strategy-cell {
+  min-width: 170px;
+}
+
+.orders-timeframe-cell {
+  min-width: 105px;
 }
 
 .orders-id-cell {

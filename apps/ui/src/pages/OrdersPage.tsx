@@ -33,6 +33,14 @@ function orderStatusDescription(order: Order) {
   }
 }
 
+function pairConfigKey(symbol: string) {
+  return symbol.trim().toUpperCase().replace(/\//g, '_')
+}
+
+function displayPairTimeframe(timeframe: string | undefined) {
+  return timeframe ? chartTimeframeFromStrategy(timeframe, timeframe) : 'Not configured'
+}
+
 export function OrdersPage() {
   const [status, setStatus] = useState<OrderHistoryStatus>('all')
   const [limit, setLimit] = useState(50)
@@ -49,7 +57,18 @@ export function OrdersPage() {
   const pair = selectedPair || availablePairs[0] || ''
   const setupQuery = useQuery({ queryKey: ['setup-status'], queryFn: getSetupStatus })
   const [timeframeOverride, setTimeframeOverride] = useState<string | null>(null)
-  const pairKey = pair.replace(/\//g, '_').toUpperCase()
+  const pairKey = pairConfigKey(pair)
+  const pairStrategies = setupQuery.data?.pairStrategies ?? {}
+  const pairTimeframes = setupQuery.data?.pairTimeframes ?? {}
+  const configuredPairKeys = [...new Set([...Object.keys(pairStrategies), ...Object.keys(pairTimeframes)])]
+    .filter((key) => pairStrategies[key] || pairTimeframes[key])
+  const configuredStrategyNames = [...new Set(configuredPairKeys
+    .map((key) => pairStrategies[key])
+    .filter((strategy): strategy is string => Boolean(strategy)))]
+  const configuredTimeframes = [...new Set(configuredPairKeys
+    .map((key) => pairTimeframes[key])
+    .filter((value): value is string => Boolean(value))
+    .map((value) => chartTimeframeFromStrategy(value, value)))]
   const timeframe = timeframeOverride
     ?? chartTimeframeFromStrategy(setupQuery.data?.pairTimeframes[pairKey], 'M15')
   const [countMultiplier, setCountMultiplier] = useState(1)
@@ -116,9 +135,27 @@ export function OrdersPage() {
 
       <section className="panel page-panel">
         <div className="orders-panel-header">
-          <div>
+          <div className="orders-heading-copy">
             <p className="eyebrow">Broker history</p>
             <h3>Orders and trades</h3>
+            <div className="orders-strategy-summary" aria-label="Current strategy and timeframe setup">
+              {setupQuery.isLoading ? (
+                <span>Loading current pair setup…</span>
+              ) : setupQuery.isError ? (
+                <span role="alert">
+                  {setupQuery.error instanceof Error
+                    ? setupQuery.error.message
+                    : 'Current strategy and timeframe setup could not be loaded.'}
+                </span>
+              ) : (
+                <>
+                  <span><strong>Configured pairs</strong> {configuredPairKeys.length}</span>
+                  <span><strong>Strategies</strong> {configuredStrategyNames.join(', ') || 'None configured'}</span>
+                  <span><strong>Timeframes</strong> {configuredTimeframes.join(', ') || 'None configured'}</span>
+                  <span className="orders-strategy-note">Values show the current setup, not a trade-time snapshot.</span>
+                </>
+              )}
+            </div>
           </div>
           <div className="orders-filters">
             <label>
@@ -165,6 +202,8 @@ export function OrdersPage() {
                   <tr>
                     <th>ID</th>
                     <th>Symbol</th>
+                    <th>Strategy</th>
+                    <th>Timeframe</th>
                     <th>Side</th>
                     <th>Volume</th>
                     <th>Status</th>
@@ -181,6 +220,20 @@ export function OrdersPage() {
                         {order.symbol
                           ? <button className="orders-symbol-link" type="button" onClick={() => selectOrderSymbol(order.symbol)} aria-label={`Show ${order.symbol} on chart`}>{order.symbol}</button>
                           : '—'}
+                      </td>
+                      <td className="orders-strategy-cell">
+                        {setupQuery.isLoading
+                          ? 'Loading…'
+                          : setupQuery.isError
+                            ? 'Unavailable'
+                            : pairStrategies[pairConfigKey(order.symbol)] || 'Not configured'}
+                      </td>
+                      <td className="orders-timeframe-cell">
+                        {setupQuery.isLoading
+                          ? 'Loading…'
+                          : setupQuery.isError
+                            ? 'Unavailable'
+                            : displayPairTimeframe(pairTimeframes[pairConfigKey(order.symbol)])}
                       </td>
                       <td className={order.side === 'BUY' ? 'order-side-buy' : 'order-side-sell'}>{order.side}</td>
                       <td>{Number(order.volume).toLocaleString()}</td>
