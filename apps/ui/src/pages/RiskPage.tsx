@@ -202,11 +202,14 @@ export function RiskPage() {
     retry: false,
   })
   const [formDrafts, setFormDrafts] = useState<Record<string, RiskConfig>>({})
+  const [autoSideBalanceByPair, setAutoSideBalanceByPair] = useState<Record<string, number>>({})
+  const autoSideBalance = autoSideBalanceByPair[selectedPair] ?? 0
   const [portfolioControlsExpanded, setPortfolioControlsExpanded] = useState(false)
   const saveMutation = useMutation({
     mutationFn: saveRiskConfig,
     onSuccess: async (savedConfig) => {
       setFormDrafts((current) => ({ ...current, [savedConfig.pair]: savedConfig }))
+      setAutoSideBalanceByPair((current) => ({ ...current, [savedConfig.pair]: 0 }))
       queryClient.setQueryData(['risk-config', savedConfig.pair], savedConfig)
       await queryClient.invalidateQueries({
         queryKey: ['risk-config', savedConfig.pair],
@@ -313,10 +316,49 @@ export function RiskPage() {
   const autoSideThresholdsUnsaved = Boolean(pairConfig && form
     && (pairConfig.autoSideDailyThresholdPercent !== form.autoSideDailyThresholdPercent
       || pairConfig.autoSideHourlyThresholdPercent !== form.autoSideHourlyThresholdPercent))
+  const autoSideBalanceMinimum = Math.ceil(
+    autoSideBalance - Math.min(autoSideDailyThreshold, 100 - autoSideHourlyThreshold),
+  )
+  const autoSideBalanceMaximum = Math.floor(
+    autoSideBalance + Math.min(100 - autoSideDailyThreshold, autoSideHourlyThreshold),
+  )
   const update = <Key extends keyof RiskConfig,>(key: Key, value: RiskConfig[Key]) => setFormDrafts((current) => {
     const config = current[selectedPair] ?? form ?? configQuery.data
     return config ? { ...current, [selectedPair]: { ...config, [key]: value } } : current
   })
+  const updateAutoSideThreshold = (period: 'daily' | 'hourly', threshold: number) => {
+    update(
+      period === 'daily' ? 'autoSideDailyThresholdPercent' : 'autoSideHourlyThresholdPercent',
+      threshold,
+    )
+    setAutoSideBalanceByPair((current) => ({ ...current, [selectedPair]: 0 }))
+  }
+  const updateAutoSideBalance = (nextBalance: number) => {
+    const boundedBalance = Math.max(
+      autoSideBalanceMinimum,
+      Math.min(autoSideBalanceMaximum, nextBalance),
+    )
+    const adjustment = boundedBalance - autoSideBalance
+    setFormDrafts((current) => {
+      const config = current[selectedPair] ?? form ?? configQuery.data
+      if (!config) return current
+      return {
+        ...current,
+        [selectedPair]: {
+          ...config,
+          autoSideDailyThresholdPercent: Math.max(
+            0,
+            Math.min(100, config.autoSideDailyThresholdPercent + adjustment),
+          ),
+          autoSideHourlyThresholdPercent: Math.max(
+            0,
+            Math.min(100, config.autoSideHourlyThresholdPercent - adjustment),
+          ),
+        },
+      }
+    })
+    setAutoSideBalanceByPair((current) => ({ ...current, [selectedPair]: boundedBalance }))
+  }
   const trades = useMemo(
     () => (positionsQuery.data?.open ?? []).filter((trade) => normalizePair(trade.symbol) === normalizePair(selectedPair)),
     [selectedPair, positionsQuery.data?.open],
@@ -898,6 +940,13 @@ export function RiskPage() {
           priceGuides={priceGuides}
           approvalZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.permissionZones : []}
           autoSideThresholds={form?.side === 'AUTO' ? { daily: autoSideDailyThreshold, hourly: autoSideHourlyThreshold } : undefined}
+          autoSideBalance={form?.side === 'AUTO'
+            ? {
+              value: autoSideBalance,
+              min: autoSideBalanceMinimum,
+              max: autoSideBalanceMaximum,
+            }
+            : undefined}
           autoSidePositions={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft && autoSideQuery.data
             ? {
               daily: autoSideQuery.data.dailyPositionPercent,
@@ -905,12 +954,8 @@ export function RiskPage() {
               approvedSide: autoSideQuery.data.approvedSide,
             }
             : undefined}
-          onAutoSideThresholdChange={form?.side === 'AUTO'
-            ? (period, threshold) => update(
-              period === 'daily' ? 'autoSideDailyThresholdPercent' : 'autoSideHourlyThresholdPercent',
-              threshold,
-            )
-            : undefined}
+          onAutoSideThresholdChange={form?.side === 'AUTO' ? updateAutoSideThreshold : undefined}
+          onAutoSideBalanceChange={form?.side === 'AUTO' ? updateAutoSideBalance : undefined}
           height={546}
           onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)}
         />}
@@ -1064,7 +1109,7 @@ export function RiskPage() {
                     <input type="range" min="0" max="100" step="1" value={autoSideDailyThreshold}
                       aria-label="Daily volatility position threshold"
                       aria-valuetext={`${autoSideDailyThreshold} percent`}
-                      onChange={(event) => update('autoSideDailyThresholdPercent', Number(event.target.value))} />
+                      onChange={(event) => updateAutoSideThreshold('daily', Number(event.target.value))} />
                     <small>LONG &lt; {autoSideDailyThreshold}% · SHORT &gt; {100 - autoSideDailyThreshold}%</small>
                   </label>
                   <label className="field-block auto-side-range-field">
@@ -1072,8 +1117,17 @@ export function RiskPage() {
                     <input type="range" min="0" max="100" step="1" value={autoSideHourlyThreshold}
                       aria-label="Hourly volatility position threshold"
                       aria-valuetext={`${autoSideHourlyThreshold} percent`}
-                      onChange={(event) => update('autoSideHourlyThresholdPercent', Number(event.target.value))} />
+                      onChange={(event) => updateAutoSideThreshold('hourly', Number(event.target.value))} />
                     <small>LONG &gt; {autoSideHourlyThreshold}% · SHORT &lt; {100 - autoSideHourlyThreshold}%</small>
+                  </label>
+                  <label className="field-block auto-side-range-field auto-side-balance-field">
+                    <span>Volatility filter balance <output>{autoSideBalance > 0 ? '+' : ''}{autoSideBalance}%</output></span>
+                    <input type="range" min={autoSideBalanceMinimum} max={autoSideBalanceMaximum} step="1"
+                      value={autoSideBalance}
+                      aria-label="Balance daily and hourly volatility thresholds"
+                      aria-valuetext={`${autoSideBalance}% adjustment: daily ${autoSideBalance > 0 ? 'up' : autoSideBalance < 0 ? 'down' : 'unchanged'}, hourly in the opposite direction`}
+                      onChange={(event) => updateAutoSideBalance(Number(event.target.value))} />
+                    <small>Each +1% raises daily and lowers hourly by 1%; moving left reverses both.</small>
                   </label>
                 </div>
                 {autoSideThresholdsUnsaved && <p className="auto-side-status" role="status">Previewing these thresholds; save the policy to use them for new trades.</p>}

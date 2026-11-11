@@ -73,8 +73,10 @@ export function ForexChart({
   priceGuides = [],
   approvalZones = [],
   autoSideThresholds,
+  autoSideBalance,
   autoSidePositions,
   onAutoSideThresholdChange,
+  onAutoSideBalanceChange,
   activePriceGuide,
   onPriceGuideChange,
   height: chartHeight,
@@ -86,12 +88,14 @@ export function ForexChart({
   priceGuides?: PriceGuide[]
   approvalZones?: ChartApprovalZone[]
   autoSideThresholds?: { daily: number; hourly: number }
+  autoSideBalance?: { value: number; min: number; max: number }
   autoSidePositions?: {
     daily: number | null
     hourly: number | null
     approvedSide: 'LONG' | 'SHORT' | null
   }
   onAutoSideThresholdChange?: (period: 'daily' | 'hourly', threshold: number) => void
+  onAutoSideBalanceChange?: (balance: number) => void
   activePriceGuide?: string
   onPriceGuideChange?: (id: string, price: number) => void
   height?: number
@@ -615,6 +619,20 @@ export function ForexChart({
               <small>{position === null ? '—' : `${position.toFixed(1)}%`}</small>
             </label>
           })}
+          {autoSideBalance && onAutoSideBalanceChange && <label className="auto-side-chart-slider auto-side-chart-balance">
+            <span>Balance <output>{autoSideBalance.value > 0 ? '+' : ''}{autoSideBalance.value}%</output></span>
+            <input
+              type="range"
+              min={autoSideBalance.min}
+              max={autoSideBalance.max}
+              step="1"
+              value={autoSideBalance.value}
+              aria-label="Balance daily and hourly volatility thresholds"
+              aria-valuetext={`${autoSideBalance.value}% offset; daily and hourly thresholds move in opposite directions`}
+              onChange={(event) => onAutoSideBalanceChange(Number(event.target.value))}
+            />
+            <small>Daily {autoSideThresholds.daily}% · Hourly {autoSideThresholds.hourly}%</small>
+          </label>}
           <strong className={`auto-side-chart-decision${autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
             {autoSidePositions?.approvedSide ?? 'No side'}
           </strong>
