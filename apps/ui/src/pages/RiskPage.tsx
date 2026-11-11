@@ -1047,7 +1047,7 @@ export function RiskPage() {
                 <div className="auto-side-settings-heading">
                   <div>
                     <strong>Daily + hourly volatility filter</strong>
-                    <small>One threshold per range drives both directions: LONG needs daily below / hourly above; SHORT is the reverse.</small>
+                    <small>One threshold per range drives both directions. SHORT uses the complementary level (100% − threshold).</small>
                   </div>
                   <button
                     type="button"
@@ -1065,7 +1065,7 @@ export function RiskPage() {
                       aria-label="Daily volatility position threshold"
                       aria-valuetext={`${autoSideDailyThreshold} percent`}
                       onChange={(event) => update('autoSideDailyThresholdPercent', Number(event.target.value))} />
-                    <small>LONG: below threshold · SHORT: above</small>
+                    <small>LONG &lt; {autoSideDailyThreshold}% · SHORT &gt; {100 - autoSideDailyThreshold}%</small>
                   </label>
                   <label className="field-block auto-side-range-field">
                     <span>Hourly position threshold <output>{autoSideHourlyThreshold}%</output></span>
@@ -1073,7 +1073,7 @@ export function RiskPage() {
                       aria-label="Hourly volatility position threshold"
                       aria-valuetext={`${autoSideHourlyThreshold} percent`}
                       onChange={(event) => update('autoSideHourlyThresholdPercent', Number(event.target.value))} />
-                    <small>LONG: above threshold · SHORT: below</small>
+                    <small>LONG &gt; {autoSideHourlyThreshold}% · SHORT &lt; {100 - autoSideHourlyThreshold}%</small>
                   </label>
                 </div>
                 {autoSideThresholdsUnsaved && <p className="auto-side-status" role="status">Previewing these thresholds; save the policy to use them for new trades.</p>}
@@ -1085,20 +1085,20 @@ export function RiskPage() {
                     <strong>Daily position</strong>
                     <span>{autoSideQuery.data.dailyPositionPercent === null
                       ? 'Unavailable'
-                      : `${autoSideQuery.data.dailyPositionPercent.toFixed(1)}% · threshold ${autoSideDailyThreshold}%`}</span>
+                      : `${autoSideQuery.data.dailyPositionPercent.toFixed(1)}% · LONG < ${autoSideDailyThreshold}% / SHORT > ${100 - autoSideDailyThreshold}%`}</span>
                     <small>Live midpoint inside the latest 7-day D1 high-low range.</small>
                   </div>
                   <div>
                     <strong>Hourly position</strong>
                     <span>{autoSideQuery.data.hourlyPositionPercent === null
                       ? 'Unavailable'
-                      : `${autoSideQuery.data.hourlyPositionPercent.toFixed(1)}% · threshold ${autoSideHourlyThreshold}%`}</span>
+                      : `${autoSideQuery.data.hourlyPositionPercent.toFixed(1)}% · LONG > ${autoSideHourlyThreshold}% / SHORT < ${100 - autoSideHourlyThreshold}%`}</span>
                     <small>Live midpoint inside the H1 EMA(4) high-low band.</small>
                   </div>
                   <p className={`auto-side-consensus${autoSideQuery.data.approvedSide ? ` ${autoSideQuery.data.approvedSide.toLowerCase()}` : ''}`}>
                     {autoSideQuery.data.approvedSide
                       ? `${autoSideQuery.data.approvedSide} entries approved`
-                      : 'Neither direction currently meets both thresholds'}
+                      : 'No unique direction currently meets both thresholds'}
                   </p>
                 </div>}
               </section>}

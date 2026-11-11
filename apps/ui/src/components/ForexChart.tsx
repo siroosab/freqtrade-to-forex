@@ -599,7 +599,9 @@ export function ForexChart({
             const label = period === 'daily' ? 'Daily' : 'Hourly'
             const position = autoSidePositions?.[period] ?? null
             return <label key={period} className="auto-side-chart-slider">
-              <span>{label} threshold <output>{autoSideThresholds[period]}%</output></span>
+              <span>{label} <output>{period === 'daily'
+                ? `L < ${autoSideThresholds.daily}% · S > ${100 - autoSideThresholds.daily}%`
+                : `L > ${autoSideThresholds.hourly}% · S < ${100 - autoSideThresholds.hourly}%`}</output></span>
               <input
                 type="range"
                 min="0"

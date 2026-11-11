@@ -46,22 +46,47 @@ def test_daily_high_and_hourly_low_positions_approve_short() -> None:
     daily = _candles("2026-01-01", "D", 10, high=1.2, low=1, close=1.1)
     hourly = _candles("2026-01-11", "h", 8, high=3, low=1, close=2)
 
-    analysis = analyze_volatility_side(daily, hourly, 1.19, 90, 10)
+    analysis = analyze_volatility_side(daily, hourly, 1.19, 10, 90)
 
     assert analysis["dailyPositionPercent"] == pytest.approx(95)
     assert analysis["hourlyPositionPercent"] == pytest.approx(9.5)
     assert analysis["approvedSide"] == "SHORT"
 
 
+def test_short_does_not_use_the_long_thresholds_without_complementing() -> None:
+    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
+    hourly = _candles("2026-01-11", "h", 8, high=1.1, low=1, close=1.05)
+
+    analysis = analyze_volatility_side(daily, hourly, 1.11, 10, 90)
+
+    assert analysis["dailyPositionPercent"] == pytest.approx(11)
+    assert analysis["hourlyPositionPercent"] == pytest.approx(100)
+    assert analysis["approvedSide"] is None
+
+
+def test_overlapping_long_and_short_conditions_do_not_approve_two_sides() -> None:
+    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
+    hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
+
+    analysis = analyze_volatility_side(daily, hourly, 1.5, 70, 30)
+
+    assert analysis["dailyPositionPercent"] == pytest.approx(50)
+    assert analysis["hourlyPositionPercent"] == pytest.approx(50)
+    assert analysis["approvedSide"] is None
+
+
 def test_threshold_boundaries_do_not_approve_either_direction() -> None:
     daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
     hourly = _candles("2026-01-11", "h", 8, high=1.1, low=1, close=1.05)
 
-    analysis = analyze_volatility_side(daily, hourly, 1.1, 10, 100)
+    analysis = analyze_volatility_side(daily, hourly, 1.09, 10, 90)
+    daily_boundary = analyze_volatility_side(daily, hourly, 1.1, 10, 90)
 
-    assert analysis["dailyPositionPercent"] == pytest.approx(10)
-    assert analysis["hourlyPositionPercent"] == pytest.approx(100)
+    assert analysis["dailyPositionPercent"] == pytest.approx(9)
+    assert analysis["hourlyPositionPercent"] == pytest.approx(90)
     assert analysis["approvedSide"] is None
+    assert daily_boundary["dailyPositionPercent"] == pytest.approx(10)
+    assert daily_boundary["approvedSide"] is None
 
 
 def test_unavailable_ranges_do_not_approve_a_side() -> None:

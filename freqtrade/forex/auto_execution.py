@@ -742,11 +742,20 @@ class OandaAutoStrategyExecutor:
                 return None
             daily_position = analysis["dailyPositionPercent"]
             hourly_position = analysis["hourlyPositionPercent"]
+            daily_limit = (
+                daily_threshold if side == "long" else 100 - daily_threshold
+            )
+            hourly_limit = (
+                hourly_threshold if side == "long" else 100 - hourly_threshold
+            )
             details = (
-                f"Daily {daily_position:.1f}% vs {daily_threshold:.1f}% and "
-                f"hourly {hourly_position:.1f}% vs {hourly_threshold:.1f}%"
+                f"Daily {daily_position:.1f}% vs {daily_limit:.1f}% and "
+                f"hourly {hourly_position:.1f}% vs {hourly_limit:.1f}%"
                 if daily_position is not None and hourly_position is not None
                 else "Daily or hourly price position is unavailable"
+            )
+            decision = (
+                approved_side or "no unique direction"
             )
             return {
                 "pair": pair,
@@ -763,7 +772,7 @@ class OandaAutoStrategyExecutor:
                 "autoSideHourlyThresholdPercent": hourly_threshold,
                 "reason": (
                     f"{pair} Auto side rejected {side} entry: {details}; "
-                    f"{approved_side or 'neither direction'} is approved."
+                    f"{decision} is approved."
                 ),
             }
         if allowed_side not in {"BOTH", side.upper()}:
