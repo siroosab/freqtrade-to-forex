@@ -108,19 +108,18 @@ in unsupported modes, including money, must be replaced with a pips or percent
 value in Risk controls before execution can start. The start check reports all
 pair-level blockers together, and keeps the last failed-start reason visible
 in Setup until the next start attempt or a later execution error replaces it.
-The Risk page's **Auto side** policy uses EMA(5) pivots from completed H1 or H4
-candles. Select exactly one confirmation timeframe; only its latest confirmed
-pivot controls automatic entry direction. Each timeframe keeps its own
-confirmation length (default 21 bars); a pivot is considered only after the
-configured number of candles to its right has closed. A missing pivot or a
-direction that does not match the strategy signal blocks the entry. Set the
-selected timeframe's confirmation length from 3 to 57 in the Risk policy or
-with the matching controls below the chart; both selections stay synchronized.
-The chart preview recalculates for the selected timeframe and length, while
-saving the policy applies them to automatic entries. Refresh the Auto side panel
-to inspect the selected timeframe's latest pivot; the chart shades approved
-intervals from its confirmation candle without backdating approval or changing
-the price scale.
+The Risk page's **Auto side** policy compares the live OANDA midpoint with two
+0–100% range positions: its location inside the latest seven completed D1
+candles' high-low range, and its location inside the H1 EMA(4) high-low band.
+Each pair has one daily threshold (default 10%) and one hourly threshold
+(default 90%). A LONG is approved only when the daily position is below its
+threshold and the hourly position is above its threshold. A SHORT uses the
+reverse comparisons. Equality, unavailable prices, or insufficient candle data
+approve neither direction. The two thresholds can be adjusted in the per-pair
+Risk policy or directly below the chart; both controls stay synchronized.
+The live preview refreshes automatically and the chart shades approved LONG and
+SHORT intervals without changing candle size or price scale. Saving the policy
+applies the same thresholds to automatic entries.
 Enable **Auto side rejected a signal** in Settings → Email delivery settings
 to receive an email when this policy blocks an entry.
 Automatic order sizing uses OANDA's account pricing endpoint with

@@ -2195,6 +2195,10 @@ def test_hyperopt_approval_flows_into_chart_strategy(
     assert chart.status_code == 200, chart.text
     assert chart.json()["approvedStrategy"] == "ForexMasterStrategy"
     assert chart.json()["approvedTimeframe"] == "M15"
+    assert all(
+        isinstance(candle["complete"], bool)
+        for candle in chart.json()["candles"]
+    )
     strategy_indicators = chart.json()["indicators"]["strategy"]
     assert {"basis", "upper", "lower", "adx_fast", "adx_slow"} <= set(strategy_indicators)
     assert strategy_indicators["basis"]["panel"] == "overlay"

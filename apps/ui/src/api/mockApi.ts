@@ -12,26 +12,15 @@ import type {
 } from '../types'
 import type { ForexChartData } from '../components/ForexChart'
 
-export type RiskConfig = { pair: string; leverage: string; maxExposure: string; maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'; side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE' | 'AUTO'; autoSideTimeframe: 'H1' | 'H4'; autoSideH1Length: number; autoSideH4Length: number; stopLoss: string | null; stopLossMode: 'percent' | 'price' | 'pips'; trailingProfitBufferPips: string; stopLossOverride?: boolean; stopLossSource?: string; stopLossIssue?: string; takeProfit: string | null; takeProfitMode: 'percent' | 'price' | 'pips'; averageEntry: string | null; averageEntryMode: 'percent' | 'price' | 'pips'; maxAdds: string; source: string }
-export type EmaPivot = {
-  side: 'LONG' | 'SHORT'
-  timeframe: 'H1' | 'H4'
-  time: string
-  confirmedAt: string
-  emaValue: number
-}
-export type AutoSideAnalysis = {
+export type RiskConfig = { pair: string; leverage: string; maxExposure: string; maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'; side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE' | 'AUTO'; autoSideDailyThresholdPercent: number; autoSideHourlyThresholdPercent: number; stopLoss: string | null; stopLossMode: 'percent' | 'price' | 'pips'; trailingProfitBufferPips: string; stopLossOverride?: boolean; stopLossSource?: string; stopLossIssue?: string; takeProfit: string | null; takeProfitMode: 'percent' | 'price' | 'pips'; averageEntry: string | null; averageEntryMode: 'percent' | 'price' | 'pips'; maxAdds: string; source: string }
+export type VolatilitySideAnalysis = {
   pair: string
   checkedAt: string
-  selectedTimeframe: 'H1' | 'H4'
   approvedSide: 'LONG' | 'SHORT' | null
-  timeframes: Record<'H1' | 'H4', {
-    timeframe: 'H1' | 'H4'
-    length: number
-    latest: EmaPivot | null
-    pivots: EmaPivot[]
-  }>
-  pivots: EmaPivot[]
+  dailyPositionPercent: number | null
+  hourlyPositionPercent: number | null
+  dailyThresholdPercent: number
+  hourlyThresholdPercent: number
   permissionZones: Array<{
     side: 'LONG' | 'SHORT'
     startTime: string
@@ -1282,21 +1271,22 @@ export async function getRiskConfig(pair = 'EUR/USD'): Promise<RiskConfig> {
   return response.json() as Promise<RiskConfig>
 }
 
-export async function getAutoSideAnalysis(
+export async function getVolatilitySideAnalysis(
   pair: string,
-  timeframe: 'H1' | 'H4',
-  h1Length?: number,
-  h4Length?: number,
-): Promise<AutoSideAnalysis> {
-  const params = new URLSearchParams({ pair, timeframe })
-  if (h1Length !== undefined) params.set('h1_length', String(h1Length))
-  if (h4Length !== undefined) params.set('h4_length', String(h4Length))
+  dailyThresholdPercent: number,
+  hourlyThresholdPercent: number,
+): Promise<VolatilitySideAnalysis> {
+  const params = new URLSearchParams({
+    pair,
+    daily_threshold_percent: String(dailyThresholdPercent),
+    hourly_threshold_percent: String(hourlyThresholdPercent),
+  })
   const response = await fetch(buildApiUrl(`/api/v1/account/risk/auto-side?${params.toString()}`))
   if (!response.ok) {
     const detail = (await response.json().catch(() => ({}))) as { detail?: string }
-    throw new Error(detail.detail ?? 'Auto side analysis is unavailable')
+    throw new Error(detail.detail ?? 'Auto side volatility analysis is unavailable')
   }
-  return response.json() as Promise<AutoSideAnalysis>
+  return response.json() as Promise<VolatilitySideAnalysis>
 }
 
 export async function saveRiskConfig(config: RiskConfig): Promise<RiskConfig> {

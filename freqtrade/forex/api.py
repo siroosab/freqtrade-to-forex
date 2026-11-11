@@ -43,9 +43,8 @@ from freqtrade.forex.auto_execution import (
     prepare_for_market_close,
 )
 from freqtrade.forex.auto_side import (
-    analyze_auto_side,
-    validate_pivot_length,
-    validate_pivot_timeframe,
+    analyze_volatility_side,
+    validate_volatility_threshold,
 )
 from freqtrade.forex.backtest import ForexBacktester
 from freqtrade.forex.config import (
@@ -1442,9 +1441,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxExposure": "10",
             "maxExposureMode": "margin_percent",
             "side": "BOTH",
-            "autoSideTimeframe": "H1",
-            "autoSideH1Length": 21,
-            "autoSideH4Length": 21,
+            "autoSideDailyThresholdPercent": 10,
+            "autoSideHourlyThresholdPercent": 90,
             "stopLoss": None,
             "stopLossMode": "price",
             "trailingProfitBufferPips": "3",
@@ -1461,6 +1459,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         config.pop("units", None)
         config.pop("riskBudget", None)
         config.pop("riskBudgetMode", None)
+        config.pop("autoSideTimeframe", None)
+        config.pop("autoSideH1Length", None)
+        config.pop("autoSideH4Length", None)
         if isinstance(config["maxExposure"], str):
             config["maxExposure"] = (
                 config["maxExposure"].replace("$", "").replace(",", "").replace("%", "").strip()
@@ -1759,16 +1760,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     f"Configure an allowed entry side for {pair} in Risk controls"
                 )
             elif str(risk.get("side", "")).upper() == "AUTO":
-                try:
-                    validate_pivot_timeframe(risk.get("autoSideTimeframe", "H1"))
-                except ValueError:
-                    issues.append(f"Choose H1 or H4 for Auto side confirmation for {pair}")
-                for key in ("autoSideH1Length", "autoSideH4Length"):
+                for key in (
+                    "autoSideDailyThresholdPercent",
+                    "autoSideHourlyThresholdPercent",
+                ):
                     try:
-                        validate_pivot_length(risk.get(key, 21))
+                        validate_volatility_threshold(risk.get(key), key)
                     except ValueError:
                         issues.append(
-                            f"Configure a valid 1–250 candle Auto side length for {pair}"
+                            f"Configure valid 0–100% Auto side thresholds for {pair}"
                         )
                         break
             if not risk.get("maxExposure"):
@@ -1954,24 +1954,28 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             },
                         )
                     elif status == "blocked" and result.get("autoSideRejected") is True:
-                        timeframes = result.get("autoSideTimeframes", {})
+                        daily_position = result.get("autoSideDailyPositionPercent")
+                        hourly_position = result.get("autoSideHourlyPositionPercent")
                         queue_email_notification(
                             "auto_side_rejected",
                             "Auto side rejected a trade signal",
                             {
                                 "Pair": result.get("pair", "—"),
                                 "Signal": result.get("signal", "—"),
-                                "H1 latest pivot": (
-                                    timeframes.get("H1", "Unavailable")
-                                    if isinstance(timeframes, dict)
+                                "Daily position": (
+                                    f"{daily_position:.1f}%"
+                                    if isinstance(daily_position, (int, float))
                                     else "Unavailable"
                                 ),
-                                "H4 latest pivot": (
-                                    timeframes.get("H4", "Unavailable")
-                                    if isinstance(timeframes, dict)
+                                "Hourly position": (
+                                    f"{hourly_position:.1f}%"
+                                    if isinstance(hourly_position, (int, float))
                                     else "Unavailable"
                                 ),
-                                "Reason": result.get("reason", "The selected EMA pivot did not approve the signal."),
+                                "Reason": result.get(
+                                    "reason",
+                                    "The daily and hourly volatility thresholds did not approve the signal.",
+                                ),
                                 "Time": state["lastCycleAt"],
                             },
                         )
@@ -3547,36 +3551,27 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     @app.get("/api/v1/account/risk/auto-side")
     async def risk_auto_side(
         pair: str = "EUR/USD",
-        timeframe: str | None = None,
-        h1_length: int | None = None,
-        h4_length: int | None = None,
+        daily_threshold_percent: float | None = None,
+        hourly_threshold_percent: float | None = None,
     ) -> dict:
         normalized_pair = normalize_pair(pair)
         instrument = normalized_pair.replace("/", "_")
         risk = risk_config_for_pair(normalized_pair)
-        if any(
-            length is not None and not 3 <= length <= 57
-            for length in (h1_length, h4_length)
-        ):
-            raise HTTPException(
-                status_code=422,
-                detail="Auto side preview lengths must be between 3 and 57.",
-            )
         try:
-            selected_timeframe = validate_pivot_timeframe(
-                timeframe if timeframe is not None else risk.get("autoSideTimeframe", "H1")
+            daily_threshold = validate_volatility_threshold(
+                daily_threshold_percent
+                if daily_threshold_percent is not None
+                else risk.get("autoSideDailyThresholdPercent", 10),
+                "Daily threshold",
+            )
+            hourly_threshold = validate_volatility_threshold(
+                hourly_threshold_percent
+                if hourly_threshold_percent is not None
+                else risk.get("autoSideHourlyThresholdPercent", 90),
+                "Hourly threshold",
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        try:
-            h1_length = validate_pivot_length(
-                h1_length if h1_length is not None else risk.get("autoSideH1Length", 21)
-            )
-            h4_length = validate_pivot_length(
-                h4_length if h4_length is not None else risk.get("autoSideH4Length", 21)
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
         settings = OandaSettings.from_environment()
         if not settings.token or not settings.account_id:
@@ -3590,31 +3585,28 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 settings.account_id,
                 environment=settings.environment,
             ) as client:
-                if selected_timeframe == "H1":
-                    h1_candles = _candle_frame(
-                        await client.get_candles(
-                            instrument, "H1", count=max(500, h1_length * 2 + 10)
-                        )
+                daily_candles = _candle_frame(
+                    await client.get_candles(instrument, "D", count=30)
+                )
+                hourly_candles = _candle_frame(
+                    await client.get_candles(instrument, "H1", count=500)
+                )
+                prices = await client.get_prices((instrument,))
+                if not prices:
+                    raise OandaAPIError(
+                        f"OANDA returned no current quote for {normalized_pair}"
                     )
-                    h4_candles = _candle_frame([])
-                else:
-                    h1_candles = _candle_frame([])
-                    h4_candles = _candle_frame(
-                        await client.get_candles(
-                            instrument, "H4", count=max(500, h4_length * 2 + 10)
-                        )
-                    )
-            analysis = analyze_auto_side(
-                h1_candles,
-                h4_candles,
-                h1_length,
-                h4_length,
-                selected_timeframe,
-            )
+                analysis = analyze_volatility_side(
+                    daily_candles,
+                    hourly_candles,
+                    float(prices[0].midpoint),
+                    daily_threshold,
+                    hourly_threshold,
+                )
         except (OandaAPIError, OSError, ValueError) as exc:
             raise HTTPException(
                 status_code=503,
-                detail=f"Auto side analysis unavailable for {normalized_pair}: {exc}",
+                detail=f"Auto side volatility analysis unavailable for {normalized_pair}: {exc}",
             ) from exc
         return {
             "pair": normalized_pair,
@@ -3655,9 +3647,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxExposure",
             "maxExposureMode",
             "side",
-            "autoSideH1Length",
-            "autoSideH4Length",
-            "autoSideTimeframe",
+            "autoSideDailyThresholdPercent",
+            "autoSideHourlyThresholdPercent",
             "stopLoss",
             "stopLossMode",
             "takeProfit",
@@ -3685,17 +3676,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 status_code=400,
                 detail="Risk side must be LONG, SHORT, BOTH, NONE, or AUTO",
             )
-        for key in ("autoSideH1Length", "autoSideH4Length"):
+        for key in (
+            "autoSideDailyThresholdPercent",
+            "autoSideHourlyThresholdPercent",
+        ):
             try:
-                candidate[key] = validate_pivot_length(candidate[key])
+                candidate[key] = validate_volatility_threshold(candidate[key], key)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-        try:
-            candidate["autoSideTimeframe"] = validate_pivot_timeframe(
-                candidate["autoSideTimeframe"]
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if candidate["maxExposureMode"] not in {
             "margin_gbp",
             "margin_percent",
@@ -4491,6 +4479,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             "low": float(candle.low),
                             "close": float(candle.close),
                             "volume": int(getattr(candle, "volume", 0) or 0),
+                            "complete": candle.complete,
                         }
                         for candle in view_candles
                     ],

@@ -1,25 +1,12 @@
-"""EMA pivot analysis used to approve automatic long and short entries."""
+"""Volatility-position analysis used to approve automatic long and short entries."""
 
 from __future__ import annotations
 
+import math
+from datetime import UTC, datetime, timedelta
 from typing import TypedDict
 
 import pandas as pd
-
-
-class EmaPivot(TypedDict):
-    side: str
-    timeframe: str
-    time: str
-    confirmedAt: str
-    emaValue: float
-
-
-class TimeframePivots(TypedDict):
-    timeframe: str
-    length: int
-    latest: EmaPivot | None
-    pivots: list[EmaPivot]
 
 
 class PermissionZone(TypedDict):
@@ -28,158 +15,214 @@ class PermissionZone(TypedDict):
     endTime: str
 
 
-class AutoSideAnalysis(TypedDict):
+class VolatilitySideAnalysis(TypedDict):
     approvedSide: str | None
-    selectedTimeframe: str
-    timeframes: dict[str, TimeframePivots]
-    pivots: list[EmaPivot]
+    dailyPositionPercent: float | None
+    hourlyPositionPercent: float | None
+    dailyThresholdPercent: float
+    hourlyThresholdPercent: float
     permissionZones: list[PermissionZone]
 
 
-def validate_pivot_length(value: object) -> int:
+def validate_volatility_threshold(value: object, name: str) -> float:
     if isinstance(value, bool):
-        raise ValueError("Auto side pivot length must be an integer from 1 to 250")
+        raise ValueError(f"{name} must be a number from 0 to 100")
     try:
-        length = int(value)
+        threshold = float(value)
     except (TypeError, ValueError) as exc:
-        raise ValueError("Auto side pivot length must be an integer from 1 to 250") from exc
-    if str(value).strip() not in {str(length), f"{length}.0"} or not 1 <= length <= 250:
-        raise ValueError("Auto side pivot length must be an integer from 1 to 250")
-    return length
+        raise ValueError(f"{name} must be a number from 0 to 100") from exc
+    if not math.isfinite(threshold) or not 0 <= threshold <= 100:
+        raise ValueError(f"{name} must be a number from 0 to 100")
+    return threshold
 
 
-def validate_pivot_timeframe(value: object) -> str:
-    if not isinstance(value, str) or value.strip().upper() not in {"H1", "H4"}:
-        raise ValueError("Auto side confirmation timeframe must be H1 or H4")
-    return value.strip().upper()
+def _ema_last(values: list[float], period: int) -> float | None:
+    if len(values) < period or any(not math.isfinite(value) for value in values):
+        return None
+    ema = sum(values[:period]) / period
+    multiplier = 2 / (period + 1)
+    for value in values[period:]:
+        ema += (value - ema) * multiplier
+    return ema
 
 
-def analyze_ema_pivots(
-    candles: pd.DataFrame,
-    timeframe: str,
-    length: object = 21,
-) -> TimeframePivots:
-    pivot_length = validate_pivot_length(length)
-    if candles.empty or len(candles) < pivot_length * 2 + 1:
-        return {"timeframe": timeframe, "length": pivot_length, "latest": None, "pivots": []}
+def _position_percent(price: float, low: float, high: float) -> float | None:
+    if not all(math.isfinite(value) for value in (price, low, high)) or low <= 0 or high <= low:
+        return None
+    return min(100.0, max(0.0, (price - low) / (high - low) * 100))
 
-    candles = candles.sort_values("date").reset_index(drop=True)
-    closes = pd.to_numeric(candles["close"], errors="coerce")
-    if closes.isna().any():
-        raise ValueError(f"{timeframe} candles contain invalid close prices")
-    ema_values = closes.ewm(span=5, adjust=False).mean().to_numpy()
-    dates = pd.to_datetime(candles["date"], utc=True)
-    pivots: list[EmaPivot] = []
 
-    for pivot_index in range(pivot_length, len(candles) - pivot_length):
-        value = ema_values[pivot_index]
-        left = ema_values[pivot_index - pivot_length:pivot_index]
-        right = ema_values[pivot_index + 1:pivot_index + pivot_length + 1]
-        side: str | None = None
-        if value >= left.max() and value > right.max():
-            side = "SHORT"
-        elif value <= left.min() and value < right.min():
-            side = "LONG"
-        if side is None:
+def _approved_side(
+    daily_position: float | None,
+    hourly_position: float | None,
+    daily_threshold: float,
+    hourly_threshold: float,
+) -> str | None:
+    if daily_position is None or hourly_position is None:
+        return None
+    if daily_position < daily_threshold and hourly_position > hourly_threshold:
+        return "LONG"
+    if daily_position > daily_threshold and hourly_position < hourly_threshold:
+        return "SHORT"
+    return None
+
+
+def _daily_position(candles: pd.DataFrame, price: float) -> float | None:
+    if candles.empty:
+        return None
+    recent = candles.sort_values("date").tail(7)
+    highs = pd.to_numeric(recent["high"], errors="coerce")
+    lows = pd.to_numeric(recent["low"], errors="coerce")
+    if highs.isna().any() or lows.isna().any():
+        raise ValueError("Daily candles contain invalid high or low prices")
+    return _position_percent(price, float(lows.min()), float(highs.max()))
+
+
+def _hourly_position(candles: pd.DataFrame, price: float) -> float | None:
+    if candles.empty:
+        return None
+    recent = candles.sort_values("date").tail(30)
+    highs = pd.to_numeric(recent["high"], errors="coerce").tolist()
+    lows = pd.to_numeric(recent["low"], errors="coerce").tolist()
+    if any(pd.isna(value) for value in (*highs, *lows)):
+        raise ValueError("Hourly candles contain invalid high or low prices")
+    ema_high = _ema_last([float(value) for value in highs], 4)
+    ema_low = _ema_last([float(value) for value in lows], 4)
+    if ema_high is None or ema_low is None:
+        return None
+    return _position_percent(price, ema_low, ema_high)
+
+
+def _historical_permission_zones(
+    daily_candles: pd.DataFrame,
+    hourly_candles: pd.DataFrame,
+    daily_threshold: float,
+    hourly_threshold: float,
+) -> list[PermissionZone]:
+    if daily_candles.empty or hourly_candles.empty:
+        return []
+
+    daily = daily_candles.sort_values("date").reset_index(drop=True)
+    hourly = hourly_candles.sort_values("date").reset_index(drop=True)
+    daily_dates = pd.to_datetime(daily["date"], utc=True)
+    hourly_dates = pd.to_datetime(hourly["date"], utc=True)
+    daily_highs = pd.to_numeric(daily["high"], errors="coerce")
+    daily_lows = pd.to_numeric(daily["low"], errors="coerce")
+    hourly_highs = pd.to_numeric(hourly["high"], errors="coerce")
+    hourly_lows = pd.to_numeric(hourly["low"], errors="coerce")
+    hourly_closes = pd.to_numeric(hourly["close"], errors="coerce")
+    if daily_highs.isna().any() or daily_lows.isna().any():
+        raise ValueError("Daily candles contain invalid high or low prices")
+    if hourly_highs.isna().any() or hourly_lows.isna().any() or hourly_closes.isna().any():
+        raise ValueError("Hourly candles contain invalid prices")
+
+    positions: list[tuple[pd.Timestamp, str | None]] = []
+    for index, timestamp in enumerate(hourly_dates):
+        completed_daily = daily_dates + pd.Timedelta(days=1) <= timestamp
+        daily_indices = daily.index[completed_daily][-7:]
+        if not len(daily_indices):
             continue
-        pivots.append({
-            "side": side,
-            "timeframe": timeframe,
-            "time": dates.iloc[pivot_index].isoformat(),
-            "confirmedAt": dates.iloc[pivot_index + pivot_length].isoformat(),
-            "emaValue": float(value),
-        })
-
-    return {
-        "timeframe": timeframe,
-        "length": pivot_length,
-        "latest": pivots[-1] if pivots else None,
-        "pivots": pivots,
-    }
-
-
-def analyze_auto_side(
-    h1_candles: pd.DataFrame,
-    h4_candles: pd.DataFrame,
-    h1_length: object = 21,
-    h4_length: object = 21,
-    selected_timeframe: str = "BOTH",
-) -> AutoSideAnalysis:
-    if selected_timeframe != "BOTH":
-        selected_timeframe = validate_pivot_timeframe(selected_timeframe)
-    h1 = analyze_ema_pivots(h1_candles, "H1", h1_length)
-    h4 = analyze_ema_pivots(h4_candles, "H4", h4_length)
-    h1_latest = h1["latest"]
-    h4_latest = h4["latest"]
-    timeframes = {"H1": h1, "H4": h4}
-    if selected_timeframe == "BOTH":
-        approved_side = (
-            h1_latest["side"]
-            if h1_latest is not None
-            and h4_latest is not None
-            and h1_latest["side"] == h4_latest["side"]
+        daily_position = _position_percent(
+            float(hourly_closes.iloc[index]),
+            float(daily_lows.iloc[daily_indices].min()),
+            float(daily_highs.iloc[daily_indices].max()),
+        )
+        start = max(0, index - 29)
+        ema_high = _ema_last(
+            [float(value) for value in hourly_highs.iloc[start:index + 1]],
+            4,
+        )
+        ema_low = _ema_last(
+            [float(value) for value in hourly_lows.iloc[start:index + 1]],
+            4,
+        )
+        hourly_position = (
+            _position_percent(float(hourly_closes.iloc[index]), ema_low, ema_high)
+            if ema_high is not None and ema_low is not None
             else None
         )
-        pivots = [*h1["pivots"], *h4["pivots"]]
-    else:
-        selected = timeframes[selected_timeframe]
-        approved_side = selected["latest"]["side"] if selected["latest"] else None
-        pivots = selected["pivots"]
+        positions.append((
+            timestamp + pd.Timedelta(hours=1),
+            _approved_side(
+                daily_position,
+                hourly_position,
+                daily_threshold,
+                hourly_threshold,
+            ),
+        ))
 
-    events_by_time: dict[str, list[EmaPivot]] = {}
-    for pivot in pivots:
-        events_by_time.setdefault(pivot["confirmedAt"], []).append(pivot)
-
-    permission_zones: list[PermissionZone] = []
+    zones: list[PermissionZone] = []
     active_side: str | None = None
-    active_start: str | None = None
-    latest_by_timeframe: dict[str, str | None] = {"H1": None, "H4": None}
-    for confirmed_at in sorted(events_by_time):
-        if selected_timeframe == "BOTH":
-            for pivot in events_by_time[confirmed_at]:
-                latest_by_timeframe[pivot["timeframe"]] = pivot["side"]
-            current_side = (
-                latest_by_timeframe["H1"]
-                if latest_by_timeframe["H1"] == latest_by_timeframe["H4"]
-                else None
-            )
-        else:
-            current_side = events_by_time[confirmed_at][-1]["side"]
-        if current_side == active_side:
+    active_start: pd.Timestamp | None = None
+    for timestamp, side in positions:
+        if side == active_side:
             continue
         if active_side is not None and active_start is not None:
-            permission_zones.append({
+            zones.append({
                 "side": active_side,
-                "startTime": active_start,
-                "endTime": confirmed_at,
+                "startTime": active_start.isoformat(),
+                "endTime": timestamp.isoformat(),
             })
-        active_side = current_side
-        active_start = confirmed_at if current_side is not None else None
+        active_side = side
+        active_start = timestamp if side is not None else None
+    if active_side is not None and active_start is not None and positions:
+        zones.append({
+            "side": active_side,
+            "startTime": active_start.isoformat(),
+            "endTime": (hourly_dates.iloc[-1] + pd.Timedelta(hours=1)).isoformat(),
+        })
+    return zones
 
-    if active_side is not None and active_start is not None:
-        if selected_timeframe == "BOTH":
-            end_time = min(
-                pd.to_datetime(h1_candles["date"], utc=True).iloc[-1] + pd.Timedelta(hours=1),
-                pd.to_datetime(h4_candles["date"], utc=True).iloc[-1] + pd.Timedelta(hours=4),
-            )
+
+def analyze_volatility_side(
+    daily_candles: pd.DataFrame,
+    hourly_candles: pd.DataFrame,
+    latest_price: float,
+    daily_threshold: object = 10,
+    hourly_threshold: object = 90,
+) -> VolatilitySideAnalysis:
+    daily_limit = validate_volatility_threshold(daily_threshold, "Daily threshold")
+    hourly_limit = validate_volatility_threshold(hourly_threshold, "Hourly threshold")
+    if not math.isfinite(latest_price) or latest_price <= 0:
+        raise ValueError("Live market price must be a positive finite number")
+
+    daily_position = _daily_position(daily_candles, latest_price)
+    hourly_position = _hourly_position(hourly_candles, latest_price)
+    approved_side = _approved_side(
+        daily_position,
+        hourly_position,
+        daily_limit,
+        hourly_limit,
+    )
+    permission_zones = _historical_permission_zones(
+        daily_candles,
+        hourly_candles,
+        daily_limit,
+        hourly_limit,
+    )
+    if approved_side is not None and not hourly_candles.empty:
+        latest_hour = pd.to_datetime(
+            hourly_candles.sort_values("date")["date"].iloc[-1],
+            utc=True,
+        )
+        live_start = latest_hour + pd.Timedelta(hours=1)
+        live_end = max(
+            live_start,
+            pd.Timestamp(datetime.now(UTC) + timedelta(hours=1)),
+        )
+        if permission_zones and permission_zones[-1]["side"] == approved_side:
+            permission_zones[-1]["endTime"] = live_end.isoformat()
         else:
-            selected_candles = h1_candles if selected_timeframe == "H1" else h4_candles
-            hours = 1 if selected_timeframe == "H1" else 4
-            end_time = (
-                pd.to_datetime(selected_candles["date"], utc=True).iloc[-1]
-                + pd.Timedelta(hours=hours)
-            )
-        if end_time >= pd.Timestamp(active_start):
             permission_zones.append({
-                "side": active_side,
-                "startTime": active_start,
-                "endTime": end_time.isoformat(),
+                "side": approved_side,
+                "startTime": live_start.isoformat(),
+                "endTime": live_end.isoformat(),
             })
-
     return {
         "approvedSide": approved_side,
-        "selectedTimeframe": selected_timeframe,
-        "timeframes": timeframes,
-        "pivots": pivots,
+        "dailyPositionPercent": daily_position,
+        "hourlyPositionPercent": hourly_position,
+        "dailyThresholdPercent": daily_limit,
+        "hourlyThresholdPercent": hourly_limit,
         "permissionZones": permission_zones,
     }

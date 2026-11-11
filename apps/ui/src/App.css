@@ -880,7 +880,7 @@
 }
 
 .auto-side-settings-heading,
-.auto-side-timeframes > div {
+.auto-side-metrics > div {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -893,13 +893,13 @@
 }
 
 .auto-side-settings-heading strong,
-.auto-side-timeframes strong {
+.auto-side-metrics strong {
   color: #dbeafe;
   font-size: 0.8rem;
 }
 
 .auto-side-settings-heading small,
-.auto-side-timeframes small {
+.auto-side-metrics small {
   color: #94a3b8;
   font-size: 0.72rem;
 }
@@ -932,52 +932,14 @@
   opacity: 0.55;
 }
 
-.auto-side-lengths,
-.auto-side-timeframes {
+.auto-side-thresholds,
+.auto-side-metrics {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 
-.auto-side-lengths {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.auto-side-timeframe-options,
-.auto-side-chart-timeframes {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.auto-side-timeframe-options button,
-.auto-side-chart-timeframes button {
-  min-width: 48px;
-  padding: 6px 12px;
-  border: 1px solid rgba(96, 165, 250, 0.3);
-  border-radius: 8px;
-  background: rgba(15, 23, 42, 0.55);
-  color: #cbd5e1;
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.76rem;
-  font-weight: 700;
-}
-
-.auto-side-timeframe-options button.selected,
-.auto-side-chart-timeframes button.selected {
-  border-color: #60a5fa;
-  background: rgba(30, 64, 175, 0.3);
-  color: #dbeafe;
-}
-
-.auto-side-timeframe-options button:focus-visible,
-.auto-side-chart-timeframes button:focus-visible {
-  outline: 2px solid #93c5fd;
-  outline-offset: 2px;
-}
-
-.auto-side-lengths input {
+.auto-side-thresholds input {
   width: 100%;
 }
 
@@ -1004,7 +966,7 @@
   outline-offset: 3px;
 }
 
-.auto-side-timeframes > div {
+.auto-side-metrics > div {
   min-width: 0;
   align-items: flex-start;
   flex-direction: column;
@@ -1015,13 +977,13 @@
   background: rgba(2, 6, 23, 0.28);
 }
 
-.auto-side-timeframes > div span {
+.auto-side-metrics > div span {
   color: #e2e8f0;
   font-size: 0.82rem;
   font-weight: 700;
 }
 
-.auto-side-timeframes > div small {
+.auto-side-metrics > div small {
   overflow-wrap: anywhere;
 }
 
@@ -1116,6 +1078,20 @@
   font-size: 0.66rem;
   white-space: nowrap;
 }
+
+.auto-side-chart-slider small {
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.auto-side-chart-decision {
+  color: #94a3b8;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.auto-side-chart-decision.long { color: #6ee7b7; }
+.auto-side-chart-decision.short { color: #fda4af; }
 
 .risk-margin-panel {
   margin-top: 16px;
@@ -9714,7 +9690,7 @@
 .dashboard-risk-stop-banner.armed { color:#4ade80; background:rgba(16,185,129,.08); }.dashboard-risk-stop-banner.stopped { color:#fb7185; background:rgba(190,24,93,.12); border-color:rgba(251,113,133,.25); }
 .dashboard-risk-stop-banner strong { color:#cbd5e1; font-size:.78rem; }
 @media(max-width:760px){ .portfolio-risk-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.portfolio-risk-metric:nth-child(odd){border-left:0}.portfolio-risk-metric:nth-child(n+3){border-top:1px solid rgba(148,163,184,.1)}.portfolio-risk-settings-strip{grid-template-columns:repeat(3,minmax(0,1fr))}.portfolio-risk-global-stop-control{grid-template-columns:repeat(2,minmax(0,1fr))}.portfolio-risk-global-stop-intro{grid-column:1 / -1} }
-@media(max-width:560px){ .portfolio-risk-controls{grid-template-columns:1fr}.portfolio-risk-global-stop-control{grid-template-columns:minmax(0,1fr)}.portfolio-risk-global-stop-intro,.portfolio-risk-global-stop-note{grid-column:auto}.portfolio-risk-stop-banner,.dashboard-risk-stop-banner{flex-direction:column}.auto-side-lengths,.auto-side-timeframes{grid-template-columns:minmax(0,1fr)}.auto-side-settings-heading{align-items:flex-start} }
+@media(max-width:560px){ .portfolio-risk-controls{grid-template-columns:1fr}.portfolio-risk-global-stop-control{grid-template-columns:minmax(0,1fr)}.portfolio-risk-global-stop-intro,.portfolio-risk-global-stop-note{grid-column:auto}.portfolio-risk-stop-banner,.dashboard-risk-stop-banner{flex-direction:column}.auto-side-thresholds,.auto-side-metrics{grid-template-columns:minmax(0,1fr)}.auto-side-settings-heading{align-items:flex-start} }
 
 /* Hyperopt strategy analytics dashboard */
 .hyperopt-dashboard-page {

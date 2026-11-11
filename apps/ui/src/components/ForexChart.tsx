@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 
 const MAX_ZOOM_LEVEL = 9
 
-type ChartCandle = { time: string; open: number; high: number; low: number; close: number; volume?: number }
+type ChartCandle = { time: string; open: number; high: number; low: number; close: number; volume?: number; complete?: boolean }
 type ChartSignalType = 'entry_long' | 'entry_short' | 'exit_long' | 'exit_short'
 type ChartSignal = {
   time: string
@@ -72,10 +72,9 @@ export function ForexChart({
   large = false,
   priceGuides = [],
   approvalZones = [],
-  autoSideLengths,
-  autoSideTimeframe,
-  onAutoSideTimeframeChange,
-  onAutoSideLengthChange,
+  autoSideThresholds,
+  autoSidePositions,
+  onAutoSideThresholdChange,
   activePriceGuide,
   onPriceGuideChange,
   height: chartHeight,
@@ -86,10 +85,13 @@ export function ForexChart({
   large?: boolean
   priceGuides?: PriceGuide[]
   approvalZones?: ChartApprovalZone[]
-  autoSideLengths?: { h1: number; h4: number }
-  autoSideTimeframe?: 'H1' | 'H4'
-  onAutoSideTimeframeChange?: (timeframe: 'H1' | 'H4') => void
-  onAutoSideLengthChange?: (timeframe: 'H1' | 'H4', length: number) => void
+  autoSideThresholds?: { daily: number; hourly: number }
+  autoSidePositions?: {
+    daily: number | null
+    hourly: number | null
+    approvedSide: 'LONG' | 'SHORT' | null
+  }
+  onAutoSideThresholdChange?: (period: 'daily' | 'hourly', threshold: number) => void
   activePriceGuide?: string
   onPriceGuideChange?: (id: string, price: number) => void
   height?: number
@@ -591,38 +593,29 @@ export function ForexChart({
         <button type="button" aria-pressed={visible.sell} className={`legend-toggle${visible.sell ? ' active' : ''}`} onClick={() => toggle('sell')}><i className="legend-dot sell" />Sell</button>
         <button type="button" aria-pressed={visible.exitLong} className={`legend-toggle${visible.exitLong ? ' active' : ''}`} onClick={() => toggle('exitLong')}><i className="legend-exit-long" />Exit long</button>
         <button type="button" aria-pressed={visible.exitShort} className={`legend-toggle${visible.exitShort ? ' active' : ''}`} onClick={() => toggle('exitShort')}><i className="legend-exit-short" />Exit short</button>
-        {autoSideLengths && onAutoSideLengthChange && <div className="auto-side-chart-controls" aria-label="Live Auto side pivot preview">
-          <span className="auto-side-chart-title">EMA 5 confirmation</span>
-          {onAutoSideTimeframeChange && <div className="auto-side-chart-timeframes" role="group" aria-label="Chart EMA 5 confirmation timeframe">
-            {(['H1', 'H4'] as const).map((timeframe) => (
-              <button
-                key={timeframe}
-                type="button"
-                aria-pressed={(autoSideTimeframe ?? 'H1') === timeframe}
-                className={(autoSideTimeframe ?? 'H1') === timeframe ? 'selected' : ''}
-                onClick={() => onAutoSideTimeframeChange(timeframe)}
-              >
-                {timeframe}
-              </button>
-            ))}
-          </div>}
-          {(() => {
-            const timeframe = autoSideTimeframe ?? 'H1'
-            const length = autoSideLengths[timeframe === 'H1' ? 'h1' : 'h4']
-            return <label className="auto-side-chart-slider">
-              <span>{timeframe} pivot <output>{length}</output></span>
+        {autoSideThresholds && onAutoSideThresholdChange && <div className="auto-side-chart-controls" aria-label="Live Auto side volatility thresholds">
+          <span className="auto-side-chart-title">Volatility filter</span>
+          {(['daily', 'hourly'] as const).map((period) => {
+            const label = period === 'daily' ? 'Daily' : 'Hourly'
+            const position = autoSidePositions?.[period] ?? null
+            return <label key={period} className="auto-side-chart-slider">
+              <span>{label} threshold <output>{autoSideThresholds[period]}%</output></span>
               <input
                 type="range"
-                min="3"
-                max="57"
+                min="0"
+                max="100"
                 step="1"
-                value={length}
-                aria-label={`${timeframe} EMA 5 pivot confirmation length`}
-                aria-valuetext={`${length} candles`}
-                onChange={(event) => onAutoSideLengthChange(timeframe, Number(event.target.value))}
+                value={autoSideThresholds[period]}
+                aria-label={`${label} volatility position threshold`}
+                aria-valuetext={`${autoSideThresholds[period]} percent`}
+                onChange={(event) => onAutoSideThresholdChange(period, Number(event.target.value))}
               />
+              <small>{position === null ? '—' : `${position.toFixed(1)}%`}</small>
             </label>
-          })()}
+          })}
+          <strong className={`auto-side-chart-decision${autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
+            {autoSidePositions?.approvedSide ?? 'No side'}
+          </strong>
         </div>}
       </div>
     </div>

@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 
 import pandas as pd
 import pytest
@@ -7,95 +8,97 @@ from fastapi.testclient import TestClient
 import freqtrade.forex.api as forex_api
 from freqtrade.forex.api import create_app
 from freqtrade.forex.auto_side import (
-    analyze_auto_side,
-    analyze_ema_pivots,
-    validate_pivot_length,
-    validate_pivot_timeframe,
+    analyze_volatility_side,
+    validate_volatility_threshold,
 )
+from freqtrade.forex.models import OandaPrice
 
 
-def _candles(closes: list[float]) -> pd.DataFrame:
+def _candles(
+    start: str,
+    frequency: str,
+    count: int,
+    high: float,
+    low: float,
+    close: float,
+) -> pd.DataFrame:
+    dates = pd.date_range(start, periods=count, freq=frequency, tz="UTC")
     return pd.DataFrame({
-        "date": pd.date_range("2026-01-01", periods=len(closes), freq="h", tz="UTC"),
-        "close": closes,
+        "date": dates,
+        "high": [high] * count,
+        "low": [low] * count,
+        "close": [close] * count,
     })
 
 
-def test_ema_pivot_is_reported_only_after_right_confirmation_bars() -> None:
-    candles = _candles([1, 2, 3, 4, 5, 4, 3, 2, 1])
+def test_daily_low_and_hourly_high_positions_approve_long() -> None:
+    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
+    hourly = _candles("2026-01-11", "h", 8, high=1.1, low=1, close=1.05)
 
-    analysis = analyze_ema_pivots(candles, "H1", length=2)
-    reversed_analysis = analyze_ema_pivots(candles.iloc[::-1], "H1", length=2)
+    analysis = analyze_volatility_side(daily, hourly, 1.095, 10, 90)
 
-    assert analysis["latest"] is not None
-    assert analysis["latest"]["side"] == "SHORT"
-    assert analysis["latest"]["time"] == candles.iloc[5]["date"].isoformat()
-    assert analysis["latest"]["confirmedAt"] == candles.iloc[7]["date"].isoformat()
-    assert reversed_analysis["latest"] == analysis["latest"]
+    assert analysis["dailyPositionPercent"] == pytest.approx(9.5)
+    assert analysis["hourlyPositionPercent"] == pytest.approx(95)
+    assert analysis["approvedSide"] == "LONG"
 
 
-def test_latest_pivots_must_agree_across_timeframes() -> None:
-    h1_candles = _candles([1, 2, 3, 4, 5, 4, 3, 2, 1])
-    h4_candles = _candles([5, 4, 3, 2, 1, 2, 3, 4, 5])
+def test_daily_high_and_hourly_low_positions_approve_short() -> None:
+    daily = _candles("2026-01-01", "D", 10, high=1.2, low=1, close=1.1)
+    hourly = _candles("2026-01-11", "h", 8, high=3, low=1, close=2)
 
-    analysis = analyze_auto_side(h1_candles, h4_candles, h1_length=2, h4_length=2)
+    analysis = analyze_volatility_side(daily, hourly, 1.19, 90, 10)
 
-    assert analysis["timeframes"]["H1"]["latest"]["side"] == "SHORT"
-    assert analysis["timeframes"]["H4"]["latest"]["side"] == "LONG"
+    assert analysis["dailyPositionPercent"] == pytest.approx(95)
+    assert analysis["hourlyPositionPercent"] == pytest.approx(9.5)
+    assert analysis["approvedSide"] == "SHORT"
+
+
+def test_threshold_boundaries_do_not_approve_either_direction() -> None:
+    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
+    hourly = _candles("2026-01-11", "h", 8, high=1.1, low=1, close=1.05)
+
+    analysis = analyze_volatility_side(daily, hourly, 1.1, 10, 100)
+
+    assert analysis["dailyPositionPercent"] == pytest.approx(10)
+    assert analysis["hourlyPositionPercent"] == pytest.approx(100)
     assert analysis["approvedSide"] is None
 
 
-def test_selected_timeframe_approves_without_other_timeframe_confirmation() -> None:
-    h1_candles = _candles([1, 2, 3, 4, 5, 4, 3, 2, 1])
-    h4_candles = _candles([5, 4, 3, 2, 1, 2, 3, 4, 5])
-
-    analysis = analyze_auto_side(
-        h1_candles,
-        h4_candles,
-        h1_length=2,
-        h4_length=2,
-        selected_timeframe="H4",
+def test_unavailable_ranges_do_not_approve_a_side() -> None:
+    analysis = analyze_volatility_side(
+        pd.DataFrame(columns=["date", "high", "low", "close"]),
+        pd.DataFrame(columns=["date", "high", "low", "close"]),
+        1.1,
     )
 
-    assert analysis["selectedTimeframe"] == "H4"
-    assert analysis["approvedSide"] == "LONG"
-    assert analysis["pivots"]
-    assert {pivot["timeframe"] for pivot in analysis["pivots"]} == {"H4"}
-    assert analysis["permissionZones"][0]["side"] == "LONG"
+    assert analysis["approvedSide"] is None
+    assert analysis["dailyPositionPercent"] is None
+    assert analysis["hourlyPositionPercent"] is None
+    assert analysis["permissionZones"] == []
 
 
-def test_permission_zone_starts_when_both_timeframes_confirm() -> None:
-    candles = _candles([1, 2, 3, 4, 5, 4, 3, 2, 1])
+def test_chart_permission_zones_follow_volatility_approval_times() -> None:
+    daily = _candles("2026-01-01", "D", 14, high=2, low=1, close=1.5)
+    hourly = _candles("2026-01-15", "h", 8, high=1.1, low=1, close=1.095)
 
-    analysis = analyze_auto_side(candles, candles, h1_length=2, h4_length=2)
+    analysis = analyze_volatility_side(daily, hourly, 1.095, 10, 90)
 
-    assert analysis["approvedSide"] == "SHORT"
-    assert analysis["permissionZones"][0]["startTime"] == candles.iloc[7]["date"].isoformat()
-    latest = analysis["timeframes"]["H1"]["latest"]
-    assert latest is not None
-    assert analysis["permissionZones"][0]["startTime"] != latest["time"]
-
-
-def test_insufficient_completed_bars_cannot_approve_a_side() -> None:
-    analysis = analyze_ema_pivots(_candles([1, 2, 3, 4, 5]), "H1", length=3)
-
-    assert analysis["latest"] is None
-    assert analysis["pivots"] == []
+    assert analysis["permissionZones"][-1]["side"] == "LONG"
+    assert analysis["permissionZones"][-1]["startTime"] == (
+        hourly.iloc[3]["date"] + pd.Timedelta(hours=1)
+    ).isoformat()
+    assert pd.Timestamp(analysis["permissionZones"][-1]["endTime"]) > pd.Timestamp(
+        analysis["permissionZones"][-1]["startTime"]
+    )
 
 
-@pytest.mark.parametrize("value", [0, -1, 251, 2.5, "invalid", True])
-def test_pivot_length_rejects_values_outside_supported_range(value: object) -> None:
-    with pytest.raises(ValueError, match="integer from 1 to 250"):
-        validate_pivot_length(value)
+@pytest.mark.parametrize("value", [-0.1, 100.1, float("nan"), "invalid", True])
+def test_volatility_threshold_rejects_out_of_range_values(value: object) -> None:
+    with pytest.raises(ValueError, match="number from 0 to 100"):
+        validate_volatility_threshold(value, "Daily threshold")
 
 
-@pytest.mark.parametrize("value", ["M15", "", None])
-def test_pivot_timeframe_rejects_values_outside_supported_options(value: object) -> None:
-    with pytest.raises(ValueError, match="must be H1 or H4"):
-        validate_pivot_timeframe(value)
-
-
-def test_auto_side_refresh_reads_saved_per_timeframe_lengths(
+def test_auto_side_preview_uses_saved_thresholds_and_live_quote(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -112,9 +115,11 @@ def test_auto_side_refresh_reads_saved_per_timeframe_lengths(
             "NZD/CHF": {
                 "pair": "NZD/CHF",
                 "side": "AUTO",
+                "autoSideDailyThresholdPercent": 12,
+                "autoSideHourlyThresholdPercent": 88,
                 "autoSideTimeframe": "H4",
-                "autoSideH1Length": 1,
-                "autoSideH4Length": 250,
+                "autoSideH1Length": 21,
+                "autoSideH4Length": 34,
             },
         }),
         encoding="utf-8",
@@ -136,38 +141,41 @@ def test_auto_side_refresh_reads_saved_per_timeframe_lengths(
             candle_requests.append((instrument, granularity, count))
             return []
 
+        async def get_prices(self, instruments: tuple[str, ...]):
+            assert instruments == ("NZD_CHF",)
+            return [OandaPrice(
+                instrument="NZD_CHF",
+                time="2026-01-01T00:00:00Z",
+                bid=Decimal("1.1"),
+                ask=Decimal("1.1002"),
+            )]
+
     monkeypatch.setattr(forex_api, "OandaClient", FakeOandaClient)
 
     with TestClient(create_app(tmp_path / "risk-api.sqlite")) as client:
         response = client.get("/api/v1/account/risk/auto-side?pair=NZD%2FCHF")
         preview = client.get(
-            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&timeframe=H1&h1_length=3&h4_length=57"
+            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF"
+            "&daily_threshold_percent=15&hourly_threshold_percent=85"
         )
         invalid_preview = client.get(
-            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&timeframe=H4&h1_length=2&h4_length=57"
-        )
-        over_limit_preview = client.get(
-            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&timeframe=H4&h1_length=3&h4_length=58"
-        )
-        invalid_timeframe = client.get(
-            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&timeframe=M15"
+            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&daily_threshold_percent=101"
         )
 
     assert response.status_code == 200, response.text
     result = response.json()
-    assert result["timeframes"]["H1"]["length"] == 1
-    assert result["timeframes"]["H4"]["length"] == 250
-    assert result["selectedTimeframe"] == "H4"
+    assert result["dailyThresholdPercent"] == 12
+    assert result["hourlyThresholdPercent"] == 88
     assert result["approvedSide"] is None
+    assert "autoSideTimeframe" not in result
+    assert "autoSideH1Length" not in result
     assert preview.status_code == 200, preview.text
-    preview_result = preview.json()
-    assert preview_result["timeframes"]["H1"]["length"] == 3
-    assert preview_result["timeframes"]["H4"]["length"] == 57
-    assert preview_result["selectedTimeframe"] == "H1"
+    assert preview.json()["dailyThresholdPercent"] == 15
+    assert preview.json()["hourlyThresholdPercent"] == 85
     assert invalid_preview.status_code == 422
-    assert over_limit_preview.status_code == 422
-    assert invalid_timeframe.status_code == 422
     assert candle_requests == [
-        ("NZD_CHF", "H4", 510),
+        ("NZD_CHF", "D", 30),
+        ("NZD_CHF", "H1", 500),
+        ("NZD_CHF", "D", 30),
         ("NZD_CHF", "H1", 500),
     ]

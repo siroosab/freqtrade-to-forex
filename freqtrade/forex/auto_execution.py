@@ -12,9 +12,8 @@ from typing import Any
 import pandas as pd
 
 from freqtrade.forex.auto_side import (
-    analyze_auto_side,
-    validate_pivot_length,
-    validate_pivot_timeframe,
+    analyze_volatility_side,
+    validate_volatility_threshold,
 )
 from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.market_calendar import instrument_schedule
@@ -682,6 +681,7 @@ class OandaAutoStrategyExecutor:
             side,
             risk,
             str(last_candle["close"]),
+            price.midpoint,
         )
         if side_rejection is not None:
             self._mark_processed(instrument, candle_time)
@@ -712,43 +712,42 @@ class OandaAutoStrategyExecutor:
         side: str,
         risk: dict[str, Any],
         signal_price: str,
+        live_price: Decimal,
     ) -> dict[str, object] | None:
         allowed_side = str(risk.get("side", "NONE")).upper()
         if allowed_side == "AUTO":
-            h1_length = validate_pivot_length(risk.get("autoSideH1Length", 21))
-            h4_length = validate_pivot_length(risk.get("autoSideH4Length", 21))
-            selected_timeframe = validate_pivot_timeframe(
-                risk.get("autoSideTimeframe", "H1")
+            daily_threshold = validate_volatility_threshold(
+                risk.get("autoSideDailyThresholdPercent", 10),
+                "Daily threshold",
             )
-            if selected_timeframe == "H1":
-                h1_candles = _candle_frame(
-                    await self.client.get_candles(
-                        instrument, "H1", count=max(500, h1_length * 2 + 10)
-                    )
-                )
-                h4_candles = _candle_frame([])
-            else:
-                h1_candles = _candle_frame([])
-                h4_candles = _candle_frame(
-                    await self.client.get_candles(
-                        instrument, "H4", count=max(500, h4_length * 2 + 10)
-                    )
-                )
-            analysis = analyze_auto_side(
-                h1_candles,
-                h4_candles,
-                h1_length,
-                h4_length,
-                selected_timeframe,
+            hourly_threshold = validate_volatility_threshold(
+                risk.get("autoSideHourlyThresholdPercent", 90),
+                "Hourly threshold",
+            )
+            daily_candles = _candle_frame(
+                await self.client.get_candles(instrument, "D", count=30)
+            )
+            hourly_candles = _candle_frame(
+                await self.client.get_candles(instrument, "H1", count=500)
+            )
+            analysis = analyze_volatility_side(
+                daily_candles,
+                hourly_candles,
+                float(live_price),
+                daily_threshold,
+                hourly_threshold,
             )
             approved_side = analysis["approvedSide"]
             if approved_side == side.upper():
                 return None
-            timeframes = analysis["timeframes"]
-            h1_latest = timeframes["H1"]["latest"]
-            h4_latest = timeframes["H4"]["latest"]
-            h1_side = h1_latest["side"] if h1_latest else "no confirmed pivot"
-            h4_side = h4_latest["side"] if h4_latest else "no confirmed pivot"
+            daily_position = analysis["dailyPositionPercent"]
+            hourly_position = analysis["hourlyPositionPercent"]
+            details = (
+                f"Daily {daily_position:.1f}% vs {daily_threshold:.1f}% and "
+                f"hourly {hourly_position:.1f}% vs {hourly_threshold:.1f}%"
+                if daily_position is not None and hourly_position is not None
+                else "Daily or hourly price position is unavailable"
+            )
             return {
                 "pair": pair,
                 "timeframe": timeframe,
@@ -758,10 +757,13 @@ class OandaAutoStrategyExecutor:
                 "status": "blocked",
                 "autoSideRejected": True,
                 "approvedSide": approved_side,
-                "autoSideTimeframes": {"H1": h1_side, "H4": h4_side},
+                "autoSideDailyPositionPercent": daily_position,
+                "autoSideHourlyPositionPercent": hourly_position,
+                "autoSideDailyThresholdPercent": daily_threshold,
+                "autoSideHourlyThresholdPercent": hourly_threshold,
                 "reason": (
-                    f"{pair} Auto side rejected {side} entry: selected "
-                    f"{selected_timeframe} confirmation is {approved_side or 'unconfirmed'}."
+                    f"{pair} Auto side rejected {side} entry: {details}; "
+                    f"{approved_side or 'neither direction'} is approved."
                 ),
             }
         if allowed_side not in {"BOTH", side.upper()}:

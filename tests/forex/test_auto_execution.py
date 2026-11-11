@@ -1417,7 +1417,7 @@ async def test_none_side_blocks_new_automatic_entries(
 
 
 @pytest.mark.asyncio
-async def test_auto_side_blocks_entry_without_confirmed_selected_timeframe_pivot(
+async def test_auto_side_blocks_entry_when_volatility_positions_are_unavailable(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1431,15 +1431,13 @@ async def test_auto_side_blocks_entry_without_confirmed_selected_timeframe_pivot
     assert results[0]["signal"] == "long"
     assert results[0]["status"] == "blocked"
     assert results[0]["autoSideRejected"] is True
-    assert results[0]["autoSideTimeframes"] == {
-        "H1": "no confirmed pivot",
-        "H4": "no confirmed pivot",
-    }
+    assert results[0]["autoSideDailyPositionPercent"] == 100
+    assert results[0]["autoSideHourlyPositionPercent"] is None
     assert client.orders == []
 
 
 @pytest.mark.asyncio
-async def test_auto_side_submits_entry_when_selected_timeframe_approves_signal(
+async def test_auto_side_submits_entry_when_daily_and_hourly_positions_approve_signal(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1447,16 +1445,40 @@ async def test_auto_side_submits_entry_when_selected_timeframe_approves_signal(
     client = FakeOandaClient(_candles("long"))
     executor = _executor(client)
     executor.risk_configs["EUR/USD"]["side"] = "AUTO"
-    executor.risk_configs["EUR/USD"]["autoSideTimeframe"] = "H4"
-    monkeypatch.setattr(
-        "freqtrade.forex.auto_execution.analyze_auto_side",
-        lambda *_args: {
-            "approvedSide": "LONG",
-            "timeframes": {},
-            "pivots": [],
-            "permissionZones": [],
-        },
-    )
+    daily_candles = [
+        OandaCandle(
+            time=(datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
+            complete=True,
+            open=Decimal("1.5"),
+            high=Decimal("2.1"),
+            low=Decimal(1),
+            close=Decimal("1.5"),
+            volume=0,
+        )
+        for index in range(10)
+    ]
+    hourly_candles = [
+        OandaCandle(
+            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
+            complete=True,
+            open=Decimal("1.05"),
+            high=Decimal("1.1"),
+            low=Decimal(1),
+            close=Decimal("1.05"),
+            volume=0,
+        )
+        for index in range(8)
+    ]
+    strategy_candles = client.candles
+
+    async def candles_by_granularity(instrument, granularity, *, count):
+        client.candle_requests.append((instrument, granularity, count))
+        return {
+            "D": daily_candles,
+            "H1": hourly_candles,
+        }.get(granularity, strategy_candles)
+
+    client.get_candles = candles_by_granularity
 
     results = await executor.run_cycle()
 
@@ -1466,8 +1488,8 @@ async def test_auto_side_submits_entry_when_selected_timeframe_approves_signal(
     assert [
         granularity
         for _, granularity, _ in client.candle_requests
-        if granularity in {"H1", "H4"}
-    ] == ["H4"]
+        if granularity in {"D", "H1"}
+    ] == ["D", "H1"]
 
 
 @pytest.mark.asyncio
@@ -2649,25 +2671,33 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
     )
 
     with TestClient(create_app(tmp_path / "api.sqlite")) as client:
+        headers = _auth_headers(client)
         risk_response = client.post(
             "/api/v1/account/risk/config",
             json={
                 "pair": "EUR/USD",
                 "side": "AUTO",
-                "autoSideTimeframe": "H4",
-                "autoSideH1Length": 13,
-                "autoSideH4Length": 34,
+                "autoSideDailyThresholdPercent": 13,
+                "autoSideHourlyThresholdPercent": 84,
                 "maxExposure": "$10,000",
                 "maxExposureMode": "absolute",
                 "stopLoss": "10",
                 "stopLossMode": "pips",
             },
-            headers=_auth_headers(client),
+            headers=headers,
+        )
+        invalid_threshold = client.post(
+            "/api/v1/account/risk/config",
+            json={
+                "pair": "EUR/USD",
+                "autoSideDailyThresholdPercent": 100.1,
+            },
+            headers=headers,
         )
         enable = client.post(
             "/api/v1/strategy/auto-execution",
             json={"enabled": True},
-            headers=_auth_headers(client),
+            headers=headers,
         )
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline and not executed_instruments:
@@ -2676,14 +2706,15 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
         client.post(
             "/api/v1/strategy/auto-execution",
             json={"enabled": False},
-            headers=_auth_headers(client),
+            headers=headers,
         )
 
     assert risk_response.status_code == 200, risk_response.text
+    assert invalid_threshold.status_code == 400
     assert risk_response.json()["side"] == "AUTO"
-    assert risk_response.json()["autoSideTimeframe"] == "H4"
-    assert risk_response.json()["autoSideH1Length"] == 13
-    assert risk_response.json()["autoSideH4Length"] == 34
+    assert risk_response.json()["autoSideDailyThresholdPercent"] == 13
+    assert risk_response.json()["autoSideHourlyThresholdPercent"] == 84
+    assert "autoSideTimeframe" not in risk_response.json()
     assert enable.status_code == 200, enable.text
     assert executed_instruments
     assert executed_instruments[0] == ("EUR_USD",)
