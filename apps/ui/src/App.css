@@ -3910,6 +3910,22 @@
   text-align: right;
 }
 
+.risk-volatility-range-labels > span {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.risk-volatility-range-labels strong {
+  color: #e2e8f0;
+  font-variant-numeric: tabular-nums;
+}
+
+.risk-volatility-range-labels small {
+  color: inherit;
+  font-size: inherit;
+}
+
 .volatility-range-status {
   display: block;
   margin-top: 8px;

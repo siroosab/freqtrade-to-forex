@@ -1167,7 +1167,7 @@ export function RiskPage() {
                       aria-valuenow={Number.isFinite(latestPrice)
                         ? Math.min(volatilityHigh, Math.max(volatilityLow, latestPrice))
                         : undefined}
-                      aria-valuetext={`${Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}; ${priceRangeStatus}`}
+                      aria-valuetext={`${Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}; ${Number.isFinite(latestPrice) ? `${rangeMarkerPosition.toFixed(1)}% of range` : 'Range position unavailable'}; ${priceRangeStatus}`}
                     >
                       <strong className="volatility-range-price" style={{ left: `${rangeLabelPosition}%` }}>
                         {Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}
@@ -1176,12 +1176,12 @@ export function RiskPage() {
                         <span className="volatility-range-midpoint" />
                         {Number.isFinite(latestPrice) && <span className="volatility-range-marker" style={{ left: `${rangeMarkerPosition}%` }} />}
                       </div>
-                      <div className="volatility-range-labels">
-                        <span>7-day low · {volatilityLow.toFixed(precision)}</span>
-                        <span>7-day high · {volatilityHigh.toFixed(precision)}</span>
+                      <div className="volatility-range-labels risk-volatility-range-labels">
+                        <span><strong>0%</strong><small>7-day low · {volatilityLow.toFixed(precision)}</small></span>
+                        <span><strong>100%</strong><small>7-day high · {volatilityHigh.toFixed(precision)}</small></span>
                       </div>
                       <small className={`volatility-range-status ${pricePositionPercent < 0 || pricePositionPercent > 100 ? 'outside' : ''}`}>
-                        {priceRangeStatus}
+                        {priceRangeStatus} · {Number.isFinite(latestPrice) ? `${rangeMarkerPosition.toFixed(1)}% of range` : 'Range position unavailable'}
                       </small>
                     </div>
                     <div className="risk-summary"><div><span>High-low range</span><strong>{volatilityPercent.toFixed(2)}%</strong></div><div><span>Daily candles</span><strong>{volatilityCandles.length} / 7</strong></div></div>
@@ -1207,7 +1207,7 @@ export function RiskPage() {
                       aria-valuenow={Number.isFinite(latestPrice)
                         ? Math.min(hourlyEmaHigh, Math.max(hourlyEmaLow, latestPrice))
                         : undefined}
-                      aria-valuetext={`${Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}; ${hourlyPriceStatus}`}
+                      aria-valuetext={`${Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}; ${Number.isFinite(latestPrice) ? `${hourlyMarkerPosition.toFixed(1)}% of range` : 'Range position unavailable'}; ${hourlyPriceStatus}`}
                     >
                       <strong className="volatility-range-price" style={{ left: `${hourlyLabelPosition}%` }}>
                         {Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}
@@ -1216,12 +1216,12 @@ export function RiskPage() {
                         <span className="volatility-range-midpoint" />
                         {Number.isFinite(latestPrice) && <span className="volatility-range-marker" style={{ left: `${hourlyMarkerPosition}%` }} />}
                       </div>
-                      <div className="volatility-range-labels">
-                        <span>EMA(4) low · {hourlyEmaLow.toFixed(precision)}</span>
-                        <span>EMA(4) high · {hourlyEmaHigh.toFixed(precision)}</span>
+                      <div className="volatility-range-labels risk-volatility-range-labels">
+                        <span><strong>0%</strong><small>EMA(4) low · {hourlyEmaLow.toFixed(precision)}</small></span>
+                        <span><strong>100%</strong><small>EMA(4) high · {hourlyEmaHigh.toFixed(precision)}</small></span>
                       </div>
                       <small className={`volatility-range-status ${hourlyPositionPercent < 0 || hourlyPositionPercent > 100 ? 'outside' : ''}`}>
-                        {hourlyPriceStatus}
+                        {hourlyPriceStatus} · {Number.isFinite(latestPrice) ? `${hourlyMarkerPosition.toFixed(1)}% of range` : 'Range position unavailable'}
                       </small>
                     </div>
                     <div className="risk-summary">
