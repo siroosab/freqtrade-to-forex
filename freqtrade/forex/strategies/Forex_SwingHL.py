@@ -109,8 +109,8 @@ class ForexSwingHLStrategy(IStrategy):
         primary_short_entry = (
             lower_high & unambiguous & short_stop.gt(close)
         ).fillna(False)
-        dataframe["repeated_long_signal"] = primary_long_entry.shift(3).fillna(False)
-        dataframe["repeated_short_signal"] = primary_short_entry.shift(3).fillna(False)
+        dataframe["repeated_long_signal"] = primary_long_entry.shift(5).fillna(False)
+        dataframe["repeated_short_signal"] = primary_short_entry.shift(5).fillna(False)
 
         long_candidate = primary_long_entry | dataframe["repeated_long_signal"]
         short_candidate = primary_short_entry | dataframe["repeated_short_signal"]
