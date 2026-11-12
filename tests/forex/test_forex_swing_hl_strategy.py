@@ -78,19 +78,27 @@ def test_indicator_prefix_does_not_depend_on_future_candles():
 
 def test_strategy_uses_only_price_action_and_exposes_hyperoptable_bar_counts():
     strategy = load_strategy("ForexSwingHLStrategy", "15m", "EUR/USD")
-    candles = _candles([10, 11, 12, 13, 12, 11], [8, 7, 6, 3, 5, 6])
+    candles = _candles(
+        [10, 11, 12, 13, 12, 11, 10, 11, 12, 11, 10, 11, 12],
+        [8, 7, 6, 3, 5, 6, 7, 4, 6, 7, 8, 7, 6],
+    )
 
     result = strategy.populate_indicators(candles, {"pair": "EUR/USD"})
+    entries = strategy.populate_entry_trend(result, {"pair": "EUR/USD"})
 
-    assert strategy.swing_left_bars.value == 8
-    assert strategy.swing_right_bars.value == 5
+    assert strategy.swing_left_bars.value == 2
+    assert strategy.swing_right_bars.value == 1
     assert strategy.hyperopt_search_bounds == {
         "swing_left_bars": (2, 50),
-        "swing_right_bars": (1, 20),
+        "swing_right_bars": (1, 5),
     }
     assert 35 in range(*strategy.hyperopt_search_bounds["swing_left_bars"], 1)
     assert strategy.swing_left_bars.optimize
     assert strategy.swing_right_bars.optimize
+    assert result["lower_high_signal"].any()
+    assert result["higher_low_signal"].any()
+    assert entries["enter_long"].any()
+    assert entries["enter_short"].any()
     assert not {"atr", "rsi", "ema", "adx"}.intersection(result.columns)
     assert np.isfinite(result["confirmed_swing_high"].dropna()).all()
     assert np.isfinite(result["confirmed_swing_low"].dropna()).all()

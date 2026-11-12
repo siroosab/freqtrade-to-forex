@@ -25,11 +25,11 @@ class ForexSwingHLStrategy(IStrategy):
     minimal_roi: dict[str, float] = {}
     stoploss = -0.08
 
-    swing_left_bars = IntParameter(3, 50, default=5, space="buy")
-    swing_right_bars = IntParameter(1, 5, default=3, space="buy")
+    swing_left_bars = IntParameter(2, 50, default=2, space="buy")
+    swing_right_bars = IntParameter(1, 5, default=1, space="buy")
 
     hyperopt_search_bounds = {
-        "swing_left_bars": (3, 50),
+        "swing_left_bars": (2, 50),
         "swing_right_bars": (1, 5),
     }
 
