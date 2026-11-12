@@ -61,10 +61,10 @@ def _approved_side(
     if daily_position is None or hourly_position is None:
         return None
     long_approved = (
-        daily_position < daily_threshold and hourly_position > hourly_threshold
+        daily_position > daily_threshold and hourly_position > hourly_threshold
     )
     short_approved = (
-        daily_position > 100 - daily_threshold
+        daily_position < 100 - daily_threshold
         and hourly_position < 100 - hourly_threshold
     )
     if long_approved == short_approved:

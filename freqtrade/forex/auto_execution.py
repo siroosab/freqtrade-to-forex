@@ -748,9 +748,10 @@ class OandaAutoStrategyExecutor:
             hourly_limit = (
                 hourly_threshold if side == "long" else 100 - hourly_threshold
             )
+            comparison = ">" if side == "long" else "<"
             details = (
-                f"Daily {daily_position:.1f}% vs {daily_limit:.1f}% and "
-                f"hourly {hourly_position:.1f}% vs {hourly_limit:.1f}%"
+                f"Daily {daily_position:.1f}% must be {comparison} {daily_limit:.1f}% "
+                f"and hourly {hourly_position:.1f}% must be {comparison} {hourly_limit:.1f}%"
                 if daily_position is not None and hourly_position is not None
                 else "Daily or hourly price position is unavailable"
             )

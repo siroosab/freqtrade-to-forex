@@ -1110,7 +1110,7 @@ export function RiskPage() {
                       aria-label="Daily volatility position threshold"
                       aria-valuetext={`${autoSideDailyThreshold} percent`}
                       onChange={(event) => updateAutoSideThreshold('daily', Number(event.target.value))} />
-                    <small>LONG &lt; {autoSideDailyThreshold}% · SHORT &gt; {100 - autoSideDailyThreshold}%</small>
+                    <small>LONG &gt; {autoSideDailyThreshold}% · SHORT &lt; {100 - autoSideDailyThreshold}%</small>
                   </label>
                   <label className="field-block auto-side-range-field">
                     <span>Hourly position threshold <output>{autoSideHourlyThreshold}%</output></span>
@@ -1139,7 +1139,7 @@ export function RiskPage() {
                     <strong>Daily position</strong>
                     <span>{autoSideQuery.data.dailyPositionPercent === null
                       ? 'Unavailable'
-                      : `${autoSideQuery.data.dailyPositionPercent.toFixed(1)}% · LONG < ${autoSideDailyThreshold}% / SHORT > ${100 - autoSideDailyThreshold}%`}</span>
+                      : `${autoSideQuery.data.dailyPositionPercent.toFixed(1)}% · LONG > ${autoSideDailyThreshold}% / SHORT < ${100 - autoSideDailyThreshold}%`}</span>
                     <small>Live midpoint inside the latest 7-day D1 high-low range.</small>
                   </div>
                   <div>

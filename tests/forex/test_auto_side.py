@@ -31,36 +31,47 @@ def _candles(
     })
 
 
-def test_daily_low_and_hourly_high_positions_approve_long() -> None:
+def test_daily_and_hourly_high_positions_approve_long() -> None:
     daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
-    hourly = _candles("2026-01-11", "h", 8, high=1.1, low=1, close=1.05)
+    hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
 
-    analysis = analyze_volatility_side(daily, hourly, 1.095, 10, 90)
+    analysis = analyze_volatility_side(daily, hourly, 1.98, 97, 56)
 
-    assert analysis["dailyPositionPercent"] == pytest.approx(9.5)
-    assert analysis["hourlyPositionPercent"] == pytest.approx(95)
+    assert analysis["dailyPositionPercent"] == pytest.approx(98)
+    assert analysis["hourlyPositionPercent"] == pytest.approx(98)
     assert analysis["approvedSide"] == "LONG"
 
 
-def test_daily_high_and_hourly_low_positions_approve_short() -> None:
-    daily = _candles("2026-01-01", "D", 10, high=1.2, low=1, close=1.1)
-    hourly = _candles("2026-01-11", "h", 8, high=3, low=1, close=2)
+def test_daily_and_hourly_low_positions_approve_short() -> None:
+    daily = _candles("2026-01-01", "D", 10, high=22.5, low=1, close=10)
+    hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
 
-    analysis = analyze_volatility_side(daily, hourly, 1.19, 10, 90)
+    analysis = analyze_volatility_side(daily, hourly, 1.43, 97, 56)
 
-    assert analysis["dailyPositionPercent"] == pytest.approx(95)
-    assert analysis["hourlyPositionPercent"] == pytest.approx(9.5)
+    assert analysis["dailyPositionPercent"] == pytest.approx(2)
+    assert analysis["hourlyPositionPercent"] == pytest.approx(43)
     assert analysis["approvedSide"] == "SHORT"
 
 
-def test_short_does_not_use_the_long_thresholds_without_complementing() -> None:
+def test_daily_short_position_must_be_below_the_complementary_threshold() -> None:
     daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
-    hourly = _candles("2026-01-11", "h", 8, high=1.1, low=1, close=1.05)
+    hourly = _candles("2026-01-11", "h", 8, high=20, low=1, close=10)
 
-    analysis = analyze_volatility_side(daily, hourly, 1.11, 10, 90)
+    analysis = analyze_volatility_side(daily, hourly, 1.95, 10, 90)
 
-    assert analysis["dailyPositionPercent"] == pytest.approx(11)
-    assert analysis["hourlyPositionPercent"] == pytest.approx(100)
+    assert analysis["dailyPositionPercent"] == pytest.approx(95)
+    assert analysis["hourlyPositionPercent"] == pytest.approx(5)
+    assert analysis["approvedSide"] is None
+
+
+def test_daily_short_complement_boundary_is_exclusive() -> None:
+    daily = _candles("2026-01-01", "D", 10, high=26, low=1, close=10)
+    hourly = _candles("2026-01-11", "h", 8, high=2.875, low=1, close=1.5)
+
+    analysis = analyze_volatility_side(daily, hourly, 1.75, 97, 56)
+
+    assert analysis["dailyPositionPercent"] == pytest.approx(3)
+    assert analysis["hourlyPositionPercent"] == pytest.approx(40)
     assert analysis["approvedSide"] is None
 
 
@@ -68,7 +79,7 @@ def test_overlapping_long_and_short_conditions_do_not_approve_two_sides() -> Non
     daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
     hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
 
-    analysis = analyze_volatility_side(daily, hourly, 1.5, 70, 30)
+    analysis = analyze_volatility_side(daily, hourly, 1.5, 30, 30)
 
     assert analysis["dailyPositionPercent"] == pytest.approx(50)
     assert analysis["hourlyPositionPercent"] == pytest.approx(50)
@@ -76,17 +87,14 @@ def test_overlapping_long_and_short_conditions_do_not_approve_two_sides() -> Non
 
 
 def test_threshold_boundaries_do_not_approve_either_direction() -> None:
-    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
-    hourly = _candles("2026-01-11", "h", 8, high=1.1, low=1, close=1.05)
+    daily = _candles("2026-01-01", "D", 10, high=3, low=1, close=2)
+    hourly = _candles("2026-01-11", "h", 8, high=3, low=1, close=2)
 
-    analysis = analyze_volatility_side(daily, hourly, 1.09, 10, 90)
-    daily_boundary = analyze_volatility_side(daily, hourly, 1.1, 10, 90)
+    analysis = analyze_volatility_side(daily, hourly, 2, 50, 50)
 
-    assert analysis["dailyPositionPercent"] == pytest.approx(9)
-    assert analysis["hourlyPositionPercent"] == pytest.approx(90)
+    assert analysis["dailyPositionPercent"] == pytest.approx(50)
+    assert analysis["hourlyPositionPercent"] == pytest.approx(50)
     assert analysis["approvedSide"] is None
-    assert daily_boundary["dailyPositionPercent"] == pytest.approx(10)
-    assert daily_boundary["approvedSide"] is None
 
 
 def test_unavailable_ranges_do_not_approve_a_side() -> None:
@@ -103,7 +111,7 @@ def test_unavailable_ranges_do_not_approve_a_side() -> None:
 
 
 def test_chart_permission_zones_follow_volatility_approval_times() -> None:
-    daily = _candles("2026-01-01", "D", 14, high=2, low=1, close=1.5)
+    daily = _candles("2026-01-01", "D", 14, high=1.1, low=1, close=1.05)
     hourly = _candles("2026-01-15", "h", 8, high=1.1, low=1, close=1.095)
 
     analysis = analyze_volatility_side(daily, hourly, 1.095, 10, 90)

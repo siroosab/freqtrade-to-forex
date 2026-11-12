@@ -1450,7 +1450,7 @@ async def test_auto_side_submits_entry_when_daily_and_hourly_positions_approve_s
             time=(datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
             complete=True,
             open=Decimal("1.5"),
-            high=Decimal("2.1"),
+            high=Decimal("1.2"),
             low=Decimal(1),
             close=Decimal("1.5"),
             volume=0,

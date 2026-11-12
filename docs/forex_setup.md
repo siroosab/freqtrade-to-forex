@@ -112,11 +112,11 @@ The Risk page's **Auto side** policy compares the live OANDA midpoint with two
 0–100% range positions: its location inside the latest seven completed D1
 candles' high-low range, and its location inside the H1 EMA(4) high-low band.
 Each pair has one daily threshold (default 10%) and one hourly threshold
-(default 90%). A LONG is approved only when the daily position is below its
+(default 90%). A LONG is approved only when the daily position is above its
 threshold and the hourly position is above its threshold. SHORT uses the
-complementary levels: daily position above `100% - daily threshold`, and hourly
+complementary levels: daily position below `100% - daily threshold`, and hourly
 position below `100% - hourly threshold`. For the defaults, LONG requires daily
-below 10% and hourly above 90%; SHORT requires daily above 90% and hourly below
+above 10% and hourly above 90%; SHORT requires daily below 90% and hourly below
 10%. Equality, unavailable prices, or settings where both directions qualify
 approve no side. The two thresholds can be adjusted in the per-pair Risk policy
 or directly below the chart; both controls stay synchronized.
