@@ -272,16 +272,16 @@ export function RiskPage() {
   const form = rawForm?.side === 'AUTO'
     ? {
       ...rawForm,
-      autoSideDailyThresholdPercent: Math.max(0, Math.min(100, rawForm.autoSideDailyThresholdPercent ?? 10)),
-      autoSideHourlyThresholdPercent: Math.max(0, Math.min(100, rawForm.autoSideHourlyThresholdPercent ?? 90)),
+      autoSideDailyThresholdPercent: Math.max(0, Math.min(100, rawForm.autoSideDailyThresholdPercent ?? 0)),
+      autoSideHourlyThresholdPercent: Math.max(0, Math.min(100, rawForm.autoSideHourlyThresholdPercent ?? 100)),
     }
     : rawForm
-  const autoSideDailyThreshold = form?.autoSideDailyThresholdPercent ?? 10
-  const autoSideHourlyThreshold = form?.autoSideHourlyThresholdPercent ?? 90
+  const autoSideDailyThreshold = form?.autoSideDailyThresholdPercent ?? 0
+  const autoSideHourlyThreshold = form?.autoSideHourlyThresholdPercent ?? 100
   const [analysisThresholds, setAnalysisThresholds] = useState({
     pair: '',
-    daily: 10,
-    hourly: 90,
+    daily: 0,
+    hourly: 100,
   })
   useEffect(() => {
     if (form?.side !== 'AUTO') return
@@ -1130,6 +1130,8 @@ export function RiskPage() {
                     <small>Each +1% raises daily and lowers hourly by 1%; moving left reverses both.</small>
                   </label>
                 </div>
+                {autoSideDailyThreshold === 0 && autoSideHourlyThreshold === 100
+                  && <p className="auto-side-status" role="note">At these default thresholds, no side can pass the hourly filter. Adjust the thresholds to allow Auto side entries.</p>}
                 {autoSideThresholdsUnsaved && <p className="auto-side-status" role="status">Previewing these thresholds; save the policy to use them for new trades.</p>}
                 {!autoSideAnalysisMatchesDraft && !autoSideQuery.isError && <p className="auto-side-status" role="status">Updating the live volatility preview…</p>}
                 {autoSideQuery.isLoading && <p className="auto-side-status" role="status">Reading completed D1/H1 candles and the current OANDA quote…</p>}

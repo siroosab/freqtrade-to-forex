@@ -717,11 +717,11 @@ class OandaAutoStrategyExecutor:
         allowed_side = str(risk.get("side", "NONE")).upper()
         if allowed_side == "AUTO":
             daily_threshold = validate_volatility_threshold(
-                risk.get("autoSideDailyThresholdPercent", 10),
+                risk.get("autoSideDailyThresholdPercent", 0),
                 "Daily threshold",
             )
             hourly_threshold = validate_volatility_threshold(
-                risk.get("autoSideHourlyThresholdPercent", 90),
+                risk.get("autoSideHourlyThresholdPercent", 100),
                 "Hourly threshold",
             )
             daily_candles = _candle_frame(

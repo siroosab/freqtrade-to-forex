@@ -1427,6 +1427,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 for saved_pair, config in saved_configs.items():
                     normalized_saved_pair = str(saved_pair).replace("_", "/").upper()
                     saved_config = dict(config)
+                    if saved_config.get("source") == "default-policy":
+                        saved_config["autoSideDailyThresholdPercent"] = 0
+                        saved_config["autoSideHourlyThresholdPercent"] = 100
                     if (
                         saved_config.get("source") == "default-policy"
                         and str(saved_config.get("side", "")).upper() == "NONE"
@@ -1441,8 +1444,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxExposure": "10",
             "maxExposureMode": "margin_percent",
             "side": "BOTH",
-            "autoSideDailyThresholdPercent": 10,
-            "autoSideHourlyThresholdPercent": 90,
+            "autoSideDailyThresholdPercent": 0,
+            "autoSideHourlyThresholdPercent": 100,
             "stopLoss": None,
             "stopLossMode": "price",
             "trailingProfitBufferPips": "3",
@@ -3561,13 +3564,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             daily_threshold = validate_volatility_threshold(
                 daily_threshold_percent
                 if daily_threshold_percent is not None
-                else risk.get("autoSideDailyThresholdPercent", 10),
+                else risk.get("autoSideDailyThresholdPercent", 0),
                 "Daily threshold",
             )
             hourly_threshold = validate_volatility_threshold(
                 hourly_threshold_percent
                 if hourly_threshold_percent is not None
-                else risk.get("autoSideHourlyThresholdPercent", 90),
+                else risk.get("autoSideHourlyThresholdPercent", 100),
                 "Hourly threshold",
             )
         except ValueError as exc:

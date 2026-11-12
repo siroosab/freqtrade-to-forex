@@ -187,8 +187,8 @@ def analyze_volatility_side(
     daily_candles: pd.DataFrame,
     hourly_candles: pd.DataFrame,
     latest_price: float,
-    daily_threshold: object = 10,
-    hourly_threshold: object = 90,
+    daily_threshold: object = 0,
+    hourly_threshold: object = 100,
 ) -> VolatilitySideAnalysis:
     daily_limit = validate_volatility_threshold(daily_threshold, "Daily threshold")
     hourly_limit = validate_volatility_threshold(hourly_threshold, "Hourly threshold")

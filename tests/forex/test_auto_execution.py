@@ -2417,6 +2417,8 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
     assert status.json()["preCloseProtectionEnabled"] is False
     assert default_risk.status_code == 200
     assert default_risk.json()["side"] == "BOTH"
+    assert default_risk.json()["autoSideDailyThresholdPercent"] == 0
+    assert default_risk.json()["autoSideHourlyThresholdPercent"] == 100
     assert default_risk.json()["trailingProfitBufferPips"] == "3"
     assert "riskBudget" not in default_risk.json()
     assert "riskBudgetMode" not in default_risk.json()
@@ -2456,6 +2458,46 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
     assert active_status.json()["lastCycleAt"] == "2026-10-15T10:00:00Z"
     assert active_status.json()["workerRunning"] is False
     assert "worker is not running" in active_status.json()["lastError"]
+
+
+def test_default_policy_thresholds_migrate_without_changing_saved_pair_values(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    risk_config_path = tmp_path / "risk-config.json"
+    risk_config_path.write_text(
+        json.dumps({
+            "EUR/USD": {
+                "pair": "EUR/USD",
+                "side": "AUTO",
+                "source": "default-policy",
+                "autoSideDailyThresholdPercent": 10,
+                "autoSideHourlyThresholdPercent": 90,
+            },
+            "GBP/USD": {
+                "pair": "GBP/USD",
+                "side": "AUTO",
+                "source": "operator-config",
+                "autoSideDailyThresholdPercent": 10,
+                "autoSideHourlyThresholdPercent": 90,
+            },
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_config_path))
+
+    with TestClient(create_app(tmp_path / "risk-config.sqlite")) as client:
+        migrated_defaults = client.get(
+            "/api/v1/account/risk/config?pair=EUR%2FUSD"
+        )
+        saved_values = client.get(
+            "/api/v1/account/risk/config?pair=GBP%2FUSD"
+        )
+
+    assert migrated_defaults.json()["autoSideDailyThresholdPercent"] == 0
+    assert migrated_defaults.json()["autoSideHourlyThresholdPercent"] == 100
+    assert saved_values.json()["autoSideDailyThresholdPercent"] == 10
+    assert saved_values.json()["autoSideHourlyThresholdPercent"] == 90
 
 
 def test_broker_positions_show_the_live_trailing_stop_price(tmp_path, monkeypatch) -> None:

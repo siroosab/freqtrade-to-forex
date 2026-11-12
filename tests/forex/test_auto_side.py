@@ -110,6 +110,17 @@ def test_unavailable_ranges_do_not_approve_a_side() -> None:
     assert analysis["permissionZones"] == []
 
 
+def test_default_thresholds_are_daily_zero_and_hourly_one_hundred() -> None:
+    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
+    hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
+
+    analysis = analyze_volatility_side(daily, hourly, 1.5)
+
+    assert analysis["dailyThresholdPercent"] == 0
+    assert analysis["hourlyThresholdPercent"] == 100
+    assert analysis["approvedSide"] is None
+
+
 def test_chart_permission_zones_follow_volatility_approval_times() -> None:
     daily = _candles("2026-01-01", "D", 14, high=1.1, low=1, close=1.05)
     hourly = _candles("2026-01-15", "h", 8, high=1.1, low=1, close=1.095)
