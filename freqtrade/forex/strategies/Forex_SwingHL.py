@@ -103,12 +103,20 @@ class ForexSwingHLStrategy(IStrategy):
 
         dataframe["primary_long_signal"] = higher_low
         dataframe["primary_short_signal"] = lower_high
-        dataframe["enter_long"] = (
+        primary_long_entry = (
             higher_low & unambiguous & long_stop.lt(close)
         ).fillna(False)
-        dataframe["enter_short"] = (
+        primary_short_entry = (
             lower_high & unambiguous & short_stop.gt(close)
         ).fillna(False)
+        dataframe["repeated_long_signal"] = primary_long_entry.shift(3).fillna(False)
+        dataframe["repeated_short_signal"] = primary_short_entry.shift(3).fillna(False)
+
+        long_candidate = primary_long_entry | dataframe["repeated_long_signal"]
+        short_candidate = primary_short_entry | dataframe["repeated_short_signal"]
+        no_conflicting_entries = ~(long_candidate & short_candidate)
+        dataframe["enter_long"] = long_candidate & unambiguous & no_conflicting_entries
+        dataframe["enter_short"] = short_candidate & unambiguous & no_conflicting_entries
         dataframe.loc[dataframe["enter_long"], "enter_tag"] = "higher_low_long"
         dataframe.loc[dataframe["enter_short"], "enter_tag"] = "lower_high_short"
         return dataframe

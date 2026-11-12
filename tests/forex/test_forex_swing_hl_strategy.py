@@ -102,3 +102,31 @@ def test_strategy_uses_only_price_action_and_exposes_hyperoptable_bar_counts():
     assert not {"atr", "rsi", "ema", "adx"}.intersection(result.columns)
     assert np.isfinite(result["confirmed_swing_high"].dropna()).all()
     assert np.isfinite(result["confirmed_swing_low"].dropna()).all()
+
+
+def test_entry_signals_repeat_exactly_three_candles_after_valid_primary_signals():
+    strategy = load_strategy("ForexSwingHLStrategy", "15m", "EUR/USD")
+    dataframe = pd.DataFrame(
+        {
+            "close": [10.0] * 10,
+            "lower_high_signal": [False, False, False, False, False, False, True, False, False, False],
+            "higher_low_signal": [False, True, False, False, False, False, False, False, False, False],
+            "long_entry_stop": [9.0] * 10,
+            "short_entry_stop": [11.0] * 10,
+        }
+    )
+
+    result = strategy.populate_entry_trend(dataframe, {"pair": "EUR/USD"})
+
+    assert result["enter_long"].tolist() == [
+        False, True, False, False, True, False, False, False, False, False
+    ]
+    assert result["enter_short"].tolist() == [
+        False, False, False, False, False, False, True, False, False, True
+    ]
+    assert result["repeated_long_signal"].tolist() == [
+        False, False, False, False, True, False, False, False, False, False
+    ]
+    assert result["repeated_short_signal"].tolist() == [
+        False, False, False, False, False, False, False, False, False, True
+    ]
