@@ -20,21 +20,20 @@ class ForexSwingHLStrategy(IStrategy):
     startup_candle_count = 100
     precompute_backtest_indicators = True
     process_only_new_candles = True
-    use_exit_signal = True
+    use_exit_signal = False
     use_custom_stoploss = True
     minimal_roi: dict[str, float] = {}
     stoploss = -0.08
 
-    swing_left_bars = IntParameter(2, 50, default=8, space="buy")
-    swing_right_bars = IntParameter(1, 20, default=5, space="buy")
+    swing_left_bars = IntParameter(3, 50, default=5, space="buy")
+    swing_right_bars = IntParameter(1, 5, default=3, space="buy")
 
     hyperopt_search_bounds = {
-        "swing_left_bars": (2, 50),
-        "swing_right_bars": (1, 20),
+        "swing_left_bars": (3, 50),
+        "swing_right_bars": (1, 5),
     }
 
     risk_per_trade_pct = 0.5
-    max_leverage = 3.0
 
     plot_config = {
         "main_plot": {
@@ -116,11 +115,13 @@ class ForexSwingHLStrategy(IStrategy):
 
     def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         """Exit long trades on a lower high and short trades on a higher low."""
-        lower_high = dataframe["lower_high_signal"].fillna(False).astype(bool)
-        higher_low = dataframe["higher_low_signal"].fillna(False).astype(bool)
-        both_signals = lower_high & higher_low
-        dataframe["exit_long"] = lower_high & ~both_signals
-        dataframe["exit_short"] = higher_low & ~both_signals
+        #lower_high = dataframe["lower_high_signal"].fillna(False).astype(bool)
+        #higher_low = dataframe["higher_low_signal"].fillna(False).astype(bool)
+        #both_signals = lower_high & higher_low
+        #dataframe["exit_long"] = lower_high & ~both_signals
+        #dataframe["exit_short"] = higher_low & ~both_signals
+        dataframe["exit_long"] = False
+        dataframe["exit_short"] = False
         dataframe.loc[dataframe["exit_long"], "exit_tag"] = "lower_high_reversal"
         dataframe.loc[dataframe["exit_short"], "exit_tag"] = "higher_low_reversal"
         return dataframe
@@ -140,76 +141,7 @@ class ForexSwingHLStrategy(IStrategy):
             raise RuntimeError(f"No analyzed candle at or before {cutoff} is available for {pair}")
         return eligible.iloc[-1]
 
-    def custom_stake_amount(
-        self,
-        pair: str,
-        current_time: datetime,
-        current_rate: float,
-        proposed_stake: float,
-        min_stake: float | None,
-        max_stake: float,
-        leverage: float,
-        entry_tag: str | None,
-        side: str,
-        **kwargs,
-    ) -> float:
-        """Size trades to risk at most 0.5% of account equity at the swing stop."""
-        if self.wallets is None:
-            raise RuntimeError("Wallets are required for swing-structure risk sizing")
-        if not math.isfinite(current_rate) or current_rate <= 0 or leverage <= 0:
-            return 0.0
+    
 
-        candle = self._candle_at_or_before(pair, current_time)
-        stop_column = "short_entry_stop" if side == "short" else "long_entry_stop"
-        stop_rate = float(candle[stop_column])
-        if not math.isfinite(stop_rate) or stop_rate <= 0:
-            return 0.0
-        if (side == "long" and stop_rate >= current_rate) or (
-            side == "short" and stop_rate <= current_rate
-        ):
-            return 0.0
 
-        equity = float(self.wallets.get_total_stake_amount())
-        stop_distance = abs(current_rate - stop_rate)
-        risk_amount = equity * self.risk_per_trade_pct / 100.0
-        risk_sized_stake = risk_amount * current_rate / (stop_distance * leverage)
-        stake = min(risk_sized_stake, max_stake)
-        if not math.isfinite(stake) or stake <= 0 or (min_stake is not None and stake < min_stake):
-            return 0.0
-        return stake
-
-    def custom_stoploss(
-        self,
-        pair: str,
-        trade: Trade,
-        current_time: datetime,
-        current_rate: float,
-        current_profit: float,
-        after_fill: bool,
-        **kwargs,
-    ) -> float:
-        """Keep the structural swing stop recorded on the entry candle."""
-        candle = self._candle_at_or_before(pair, trade.open_date_utc)
-        stop_column = "short_entry_stop" if trade.is_short else "long_entry_stop"
-        stop_rate = float(candle[stop_column])
-        if not math.isfinite(stop_rate) or stop_rate <= 0:
-            raise ValueError(f"Unable to calculate a valid swing stop for {pair}")
-        return stoploss_from_absolute(
-            stop_rate,
-            current_rate,
-            is_short=trade.is_short,
-            leverage=trade.leverage,
-        )
-
-    def leverage(
-        self,
-        pair: str,
-        current_time: datetime,
-        current_rate: float,
-        proposed_leverage: float,
-        max_leverage: float,
-        entry_tag: str | None,
-        side: str,
-        **kwargs,
-    ) -> float:
-        return min(self.max_leverage, max_leverage)
+    
