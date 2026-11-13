@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 
 const MAX_ZOOM_LEVEL = 9
 
@@ -110,6 +110,7 @@ export function ForexChart({
   const plotRight = width - 78
   const plotWidth = plotRight - padding
   const [visible, setVisible] = useState({ candles: true, close: false, ema20: false, ema50: false, ema100: false, buy: false, sell: false, exitLong: false, exitShort: false, trades: false })
+  const autoSideControlId = useId()
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
   const [zoomLevel, setZoomLevel] = useState(0)
   const [panOffset, setPanOffset] = useState(0)
@@ -327,9 +328,9 @@ export function ForexChart({
   }
   const conditionTracks = [
     { label: 'Hourly LONG', zones: hourlyPermissionZones.filter((zone) => zone.side === 'LONG'), y: 3, color: '#34d399', opacity: 0.78 },
-    { label: 'Hourly SHORT', zones: hourlyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: 9, color: '#fb7185', opacity: 0.78 },
-    { label: 'Daily LONG', zones: dailyPermissionZones.filter((zone) => zone.side === 'LONG'), y: 15, color: '#10b981', opacity: 0.95 },
-    { label: 'Daily SHORT', zones: dailyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: 21, color: '#f43f5e', opacity: 0.95 },
+    { label: 'Daily LONG', zones: dailyPermissionZones.filter((zone) => zone.side === 'LONG'), y: 13, color: '#10b981', opacity: 0.95 },
+    { label: 'Hourly SHORT', zones: hourlyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 23, color: '#fb7185', opacity: 0.78 },
+    { label: 'Daily SHORT', zones: dailyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 13, color: '#f43f5e', opacity: 0.95 },
   ]
 
   return (
@@ -346,7 +347,7 @@ export function ForexChart({
         </div>
       </div>
       <div className="forex-chart-stage">
-        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${approvalZones.length ? ` and ${approvalZones.length} approved Auto side regions` : ''}${dailyPermissionZones.length || hourlyPermissionZones.length ? '. Four daily and hourly LONG/SHORT condition bands are shown above the plot; green is LONG and red is SHORT.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
+        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${approvalZones.length ? ` and ${approvalZones.length} approved Auto side regions` : ''}${dailyPermissionZones.length || hourlyPermissionZones.length ? '. LONG condition bands are above the plot and SHORT condition bands are below it; green is LONG and red is SHORT.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
           if (event.button !== 0 || isReferenceDragging.current) return
           suppressClick.current = false
           const position = pointerPosition(event.currentTarget, event.clientX, event.clientY)
@@ -419,7 +420,7 @@ export function ForexChart({
                 x={bounds.x}
                 y={track.y}
                 width={bounds.width}
-                height="4"
+                height="6"
                 rx="1"
                 fill={track.color}
                 fillOpacity={track.opacity}
@@ -635,37 +636,73 @@ export function ForexChart({
           {(['daily', 'hourly'] as const).map((period) => {
             const label = period === 'daily' ? 'Daily' : 'Hourly'
             const position = autoSidePositions?.[period] ?? null
-            return <label key={period} className="auto-side-chart-slider">
-              <span>{label} <output>{period === 'daily'
+            const inputId = `${autoSideControlId}-${period}-threshold`
+            const value = autoSideThresholds[period]
+            return <div key={period} className="auto-side-chart-slider">
+              <label htmlFor={inputId}>
+                <span>{label} <output>{period === 'daily'
                 ? `L > ${autoSideThresholds.daily}% · S < ${100 - autoSideThresholds.daily}%`
                 : `L > ${autoSideThresholds.hourly}% · S < ${100 - autoSideThresholds.hourly}%`}</output></span>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="1"
-                value={autoSideThresholds[period]}
-                aria-label={`${label} volatility position threshold`}
-                aria-valuetext={`${autoSideThresholds[period]} percent`}
-                onChange={(event) => onAutoSideThresholdChange(period, Number(event.target.value))}
-              />
+              </label>
+              <div className="auto-side-chart-stepper">
+                <button
+                  type="button"
+                  aria-label={`Decrease ${label} threshold`}
+                  disabled={value <= 0}
+                  onClick={() => onAutoSideThresholdChange(period, value - 1)}
+                >−</button>
+                <input
+                  id={inputId}
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value={value}
+                  aria-label={`${label} volatility position threshold`}
+                  aria-valuetext={`${value} percent`}
+                  onChange={(event) => onAutoSideThresholdChange(period, Number(event.target.value))}
+                />
+                <button
+                  type="button"
+                  aria-label={`Increase ${label} threshold`}
+                  disabled={value >= 100}
+                  onClick={() => onAutoSideThresholdChange(period, value + 1)}
+                >+</button>
+              </div>
               <small>{position === null ? '—' : `${position.toFixed(1)}%`}</small>
-            </label>
+            </div>
           })}
-          {autoSideBalance && onAutoSideBalanceChange && <label className="auto-side-chart-slider auto-side-chart-balance">
-            <span>Balance <output>{autoSideBalance.value > 0 ? '+' : ''}{autoSideBalance.value}%</output></span>
-            <input
-              type="range"
-              min={autoSideBalance.min}
-              max={autoSideBalance.max}
-              step="1"
-              value={autoSideBalance.value}
-              aria-label="Balance daily and hourly volatility thresholds"
-              aria-valuetext={`${autoSideBalance.value}% offset; daily and hourly thresholds move in opposite directions`}
-              onChange={(event) => onAutoSideBalanceChange(Number(event.target.value))}
-            />
+          {autoSideBalance && onAutoSideBalanceChange && <div className="auto-side-chart-slider auto-side-chart-balance">
+            <label htmlFor={`${autoSideControlId}-balance`}>
+              <span>Balance <output>{autoSideBalance.value > 0 ? '+' : ''}{autoSideBalance.value}%</output></span>
+            </label>
+            <div className="auto-side-chart-stepper">
+              <button
+                type="button"
+                aria-label="Decrease volatility filter balance"
+                disabled={autoSideBalance.value <= autoSideBalance.min}
+                onClick={() => onAutoSideBalanceChange(autoSideBalance.value - 1)}
+              >−</button>
+              <input
+                id={`${autoSideControlId}-balance`}
+                type="range"
+                min={autoSideBalance.min}
+                max={autoSideBalance.max}
+                step="1"
+                value={autoSideBalance.value}
+                aria-label="Balance daily and hourly volatility thresholds"
+                aria-valuetext={`${autoSideBalance.value}% offset; daily and hourly thresholds move in opposite directions`}
+                onChange={(event) => onAutoSideBalanceChange(Number(event.target.value))}
+              />
+              <button
+                type="button"
+                aria-label="Increase volatility filter balance"
+                disabled={autoSideBalance.value >= autoSideBalance.max}
+                onClick={() => onAutoSideBalanceChange(autoSideBalance.value + 1)}
+              >+</button>
+            </div>
             <small>Daily {autoSideThresholds.daily}% · Hourly {autoSideThresholds.hourly}%</small>
-          </label>}
+          </div>}
           <strong className={`auto-side-chart-decision${autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
             {autoSidePositions?.approvedSide ?? 'No side'}
           </strong>
