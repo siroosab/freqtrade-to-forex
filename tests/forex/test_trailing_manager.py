@@ -1,0 +1,254 @@
+from decimal import Decimal
+
+import pandas as pd
+import pytest
+
+from freqtrade.forex.models import OandaInstrument, OandaPrice
+from freqtrade.forex.trailing_manager import (
+    cycle_close_reason,
+    favorable_profit_pips,
+    position_protection_update,
+    trailing_profile,
+    trailing_time_multiplier,
+)
+
+
+@pytest.fixture
+def instrument() -> OandaInstrument:
+    return OandaInstrument(
+        name="EUR_USD",
+        display_name="EUR/USD",
+        pip_location=-4,
+        display_precision=5,
+        trade_units_precision=0,
+        minimum_trade_size=Decimal(1),
+        minimum_trailing_stop_distance=Decimal("0.0002"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("elapsed_seconds", "expected_multiplier"),
+    [
+        (0, "1"),
+        (900, "1"),
+        (1350, "1.5"),
+        (1800, "2"),
+        (2250, "1.5"),
+        (2700, "1"),
+        (5400, "1"),
+    ],
+)
+def test_45_minute_cycle_multiplier_has_three_expected_phases(
+    elapsed_seconds: int,
+    expected_multiplier: str,
+) -> None:
+    assert trailing_time_multiplier(elapsed_seconds, 45) == Decimal(expected_multiplier)
+
+
+def test_cycle_multiplier_rejects_non_positive_duration() -> None:
+    with pytest.raises(ValueError, match="must be positive"):
+        trailing_time_multiplier(0, 0)
+
+
+def test_trailing_profile_scales_activation_offset_and_gap_together() -> None:
+    profile = trailing_profile(1800, 45, Decimal("2"), Decimal("2"))
+
+    assert profile.time_multiplier == Decimal("2")
+    assert profile.activation_offset_pips == Decimal("4")
+    assert profile.gap_pips == Decimal("4")
+
+
+@pytest.mark.parametrize(
+    ("units", "bid", "ask", "expected_profit_pips"),
+    [
+        ("1000", "1.1010", "1.1012", "10"),
+        ("-1000", "1.0990", "1.0992", "8"),
+    ],
+)
+def test_profit_uses_executable_side_of_quote(
+    instrument: OandaInstrument,
+    units: str,
+    bid: str,
+    ask: str,
+    expected_profit_pips: str,
+) -> None:
+    entry = "1.1000" if units == "1000" else "1.1000"
+    quote = OandaPrice(
+        instrument="EUR_USD",
+        time="2026-10-13T12:00:00Z",
+        bid=Decimal(bid),
+        ask=Decimal(ask),
+    )
+
+    assert favorable_profit_pips(
+        {"currentUnits": units, "price": entry},
+        quote,
+        instrument,
+    ) == Decimal(expected_profit_pips)
+
+
+@pytest.mark.parametrize(
+    ("units", "bid", "ask", "expected_stop"),
+    [
+        ("1000", "1.1000", "1.1002", "1.0994"),
+        ("-1000", "1.0998", "1.1000", "1.1006"),
+    ],
+)
+def test_unprotected_trade_gets_emergency_fixed_stop(
+    instrument: OandaInstrument,
+    units: str,
+    bid: str,
+    ask: str,
+    expected_stop: str,
+) -> None:
+    update = position_protection_update(
+        {"currentUnits": units, "price": "1.1000"},
+        OandaPrice(
+            instrument="EUR_USD",
+            time="2026-10-13T12:00:00Z",
+            bid=Decimal(bid),
+            ask=Decimal(ask),
+        ),
+        instrument,
+        None,
+        profile=trailing_profile(0, 45, Decimal("2"), Decimal("2")),
+    )
+
+    assert update is not None
+    assert update.kind == "fixed"
+    assert Decimal(update.value) == Decimal(expected_stop)
+
+
+def test_existing_fixed_stop_is_preserved_before_trailing_activation(
+    instrument: OandaInstrument,
+) -> None:
+    update = position_protection_update(
+        {
+            "currentUnits": "1000",
+            "price": "1.1000",
+            "stopLossOrder": {"price": "1.0950"},
+        },
+        OandaPrice(
+            instrument="EUR_USD",
+            time="2026-10-13T12:00:00Z",
+            bid=Decimal("1.1000"),
+            ask=Decimal("1.1002"),
+        ),
+        instrument,
+        None,
+        profile=trailing_profile(0, 45, Decimal("2"), Decimal("2")),
+    )
+
+    assert update is None
+
+
+@pytest.mark.parametrize(
+    ("units", "bid", "ask", "previous_stop", "expect_update"),
+    [
+        ("1000", "1.1010", "1.1012", "1.1008", False),
+        ("1000", "1.1010", "1.1012", "1.1007", True),
+        ("-1000", "1.0988", "1.0990", "1.0992", False),
+        ("-1000", "1.0988", "1.0990", "1.0993", True),
+    ],
+)
+def test_active_trailing_stop_only_moves_toward_profit(
+    instrument: OandaInstrument,
+    units: str,
+    bid: str,
+    ask: str,
+    previous_stop: str,
+    expect_update: bool,
+) -> None:
+    candles = pd.DataFrame(
+        [
+            {"high": 1.1002, "low": 1.1000, "close": 1.1001},
+            {"high": 1.1003, "low": 1.1001, "close": 1.1002},
+        ]
+    )
+    quote = OandaPrice(
+        instrument="EUR_USD",
+        time="2026-10-13T12:00:00Z",
+        bid=Decimal(bid),
+        ask=Decimal(ask),
+    )
+    update = position_protection_update(
+        {
+            "currentUnits": units,
+            "price": "1.1000",
+            "trailingStopLossOrder": {
+                "distance": "0.0002",
+                "trailingStopValue": previous_stop,
+            },
+        },
+        quote,
+        instrument,
+        candles,
+        profile=trailing_profile(0, 45, Decimal("2"), Decimal("8")),
+    )
+
+    assert (update is not None) is expect_update
+
+
+@pytest.mark.parametrize(
+    "extensions",
+    [
+        {"id": "manual-ui-test"},
+        {"id": "auto-test", "tag": "auto"},
+        {"id": "external-trade"},
+    ],
+)
+def test_trailing_activation_is_independent_of_trade_origin(
+    instrument: OandaInstrument,
+    extensions: dict[str, str],
+) -> None:
+    candles = pd.DataFrame(
+        [
+            {"high": 1.1002, "low": 1.0998, "close": 1.1000},
+            {"high": 1.1003, "low": 1.0999, "close": 1.1001},
+        ]
+    )
+    update = position_protection_update(
+        {
+            "currentUnits": "1000",
+            "price": "1.1000",
+            "clientExtensions": extensions,
+        },
+        OandaPrice(
+            instrument="EUR_USD",
+            time="2026-10-13T12:00:00Z",
+            bid=Decimal("1.1003"),
+            ask=Decimal("1.1005"),
+        ),
+        instrument,
+        candles,
+        profile=trailing_profile(0, 45, Decimal("2"), Decimal("2")),
+    )
+
+    assert update is not None
+    assert update.kind == "trailing"
+    assert Decimal(update.value) >= instrument.minimum_trailing_stop_distance
+
+
+@pytest.mark.parametrize(
+    ("elapsed_seconds", "unrealized_pl", "profit_pips", "expected_reason"),
+    [
+        (2700, Decimal("0"), Decimal("0"), "cycle_profit"),
+        (2700, Decimal("1"), Decimal("3"), "cycle_profit"),
+        (5401, Decimal("-1"), Decimal("-1.9"), "near_breakeven_after_two_cycles"),
+        (5400, Decimal("-1"), Decimal("-1"), None),
+        (5401, Decimal("-1"), Decimal("-2"), None),
+        (5401, Decimal("-1"), Decimal("-5"), None),
+    ],
+)
+def test_cycle_close_rules(
+    elapsed_seconds: int,
+    unrealized_pl: Decimal,
+    profit_pips: Decimal,
+    expected_reason: str | None,
+) -> None:
+    assert cycle_close_reason(
+        elapsed_seconds,
+        45,
+        unrealized_pl=unrealized_pl,
+        profit_pips=profit_pips,
+    ) == expected_reason

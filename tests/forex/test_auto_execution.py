@@ -15,7 +15,6 @@ from freqtrade.forex.api import create_app
 from freqtrade.forex.auto_execution import (
     AutoExecutionError,
     OandaAutoStrategyExecutor,
-    _adaptive_trailing_distance,
     _candle_frame,
     _configured_entry_price,
     prepare_for_market_close,
@@ -33,6 +32,7 @@ from freqtrade.forex.models import (
 from freqtrade.forex.oanda import OandaAPIError, OandaClient
 from freqtrade.forex.state import OandaAccountState, OandaPosition
 from freqtrade.forex.strategy_loop import Signal
+from freqtrade.forex.trailing_manager import adaptive_trailing_distance, trailing_profile
 
 
 @pytest.fixture(autouse=True)
@@ -134,7 +134,7 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         assert initial.status_code == 200
         assert initial.json()["entryPriceSource"] == "order_book"
         assert initial.json()["orderBookLevel"] == 1
-        assert initial.json()["trailingProfitBufferPips"] == "3"
+        assert initial.json()["trailingProfitBufferPips"] == "2"
         assert initial.json()["globalStopLossEnabled"] is False
         assert initial.json()["globalStopLossPips"] == "50"
 
@@ -668,7 +668,7 @@ async def test_auto_executor_blocks_entry_at_the_order_submission_boundary(
 
     async def protected_order_size(*args, **kwargs):
         del args, kwargs
-        return Decimal("1.09"), None, 100, {}
+        return Decimal("1.09"), None, 100
 
     monkeypatch.setattr("freqtrade.forex.auto_execution.datetime", FrozenDateTime)
     monkeypatch.setattr(executor, "_protected_order_size", protected_order_size)
@@ -685,9 +685,7 @@ async def test_auto_executor_blocks_entry_at_the_order_submission_boundary(
         {},
         account,
         price,
-        {},
         signal_price="1.1",
-        trailing_stop_loss=False,
     )
 
     assert result["status"] == "blocked"
@@ -1146,7 +1144,7 @@ async def test_short_order_protection_uses_bid_book_vwap(
 
 
 @pytest.mark.asyncio
-async def test_trailing_stop_is_rounded_up_to_oanda_precision_and_minimum(
+async def test_hyperopt_trailing_stop_does_not_manage_existing_open_trade(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1191,18 +1189,13 @@ async def test_trailing_stop_is_rounded_up_to_oanda_precision_and_minimum(
 
     result = await executor.run_cycle()
 
-    assert result[0]["status"] == "trailing_activated"
-    assert client.order_modifications == [
-        (
-            "auto-trailing",
-            {"trailing_stop_loss_distance": "0.00061", "instrument": "EUR_USD"},
-        )
-    ]
+    assert result[0]["status"] == "blocked"
+    assert client.order_modifications == []
     assert client.orders == []
 
 
 @pytest.mark.asyncio
-async def test_oanda_trailing_stop_requires_pips(
+async def test_hyperopt_trailing_stop_setting_does_not_block_non_pip_stop_configuration(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1217,9 +1210,8 @@ async def test_oanda_trailing_stop_requires_pips(
 
     result = await executor.run_cycle()
 
-    assert result[0]["status"] == "blocked"
-    assert result[0]["reason"] == "OANDA trailing stops must be configured in pips"
-    assert client.orders == []
+    assert result[0]["status"] == "filled"
+    assert client.orders[0][1]["trailing_stop_loss_distance"] is None
 
 
 @pytest.mark.asyncio
@@ -1562,7 +1554,7 @@ async def test_approved_optimized_stop_distance_overrides_risk_config(
 
 
 @pytest.mark.asyncio
-async def test_trailing_stop_stays_unmodified_until_profit_covers_minimum_distance_and_buffer(
+async def test_auto_executor_leaves_open_trade_trailing_to_account_manager(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1592,20 +1584,19 @@ async def test_trailing_stop_stays_unmodified_until_profit_covers_minimum_distan
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("profit_buffer_pips", "entry_price", "expected_status"),
+    ("profit_buffer_pips", "entry_price"),
     [
-        ("1", "1.09971", "not_activated"),
-        ("1", "1.09970", "trailing_activated"),
-        ("4", "1.09941", "not_activated"),
-        ("4", "1.09940", "trailing_activated"),
+        ("1", "1.09971"),
+        ("1", "1.09970"),
+        ("4", "1.09941"),
+        ("4", "1.09940"),
     ],
 )
-async def test_trailing_stop_activates_at_broker_minimum_plus_configured_profit_buffer(
+async def test_hyperopt_does_not_activate_open_trade_trailing_stop(
     tmp_path,
     monkeypatch,
     profit_buffer_pips,
     entry_price,
-    expected_status,
 ) -> None:
     _strategy_directory(tmp_path, monkeypatch)
     client = FakeOandaClient(
@@ -1630,20 +1621,12 @@ async def test_trailing_stop_activates_at_broker_minimum_plus_configured_profit_
 
     results = await executor.run_cycle()
 
-    if expected_status == "not_activated":
-        assert client.order_modifications == []
-    else:
-        assert results[0]["status"] == "trailing_activated"
-        assert client.order_modifications == [
-            (
-                "auto-early-trailing",
-                {"trailing_stop_loss_distance": "0.0002", "instrument": "EUR_USD"},
-            )
-        ]
+    assert results[0]["status"] == "blocked"
+    assert client.order_modifications == []
 
 
 @pytest.mark.asyncio
-async def test_short_trailing_stop_activates_using_ask_after_profitable_move(
+async def test_hyperopt_does_not_activate_short_open_trade_trailing_stop(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1666,17 +1649,12 @@ async def test_short_trailing_stop_activates_using_ask_after_profitable_move(
 
     results = await executor.run_cycle()
 
-    assert results[0]["status"] == "trailing_activated"
-    assert client.order_modifications == [
-        (
-            "auto-short-trailing",
-            {"trailing_stop_loss_distance": "0.00019", "instrument": "EUR_USD"},
-        )
-    ]
+    assert results[0]["status"] == "blocked"
+    assert client.order_modifications == []
 
 
 @pytest.mark.asyncio
-async def test_existing_trailing_stop_updates_to_adaptive_distance(
+async def test_hyperopt_does_not_update_existing_trailing_stop(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1704,15 +1682,8 @@ async def test_existing_trailing_stop_updates_to_adaptive_distance(
 
     results = await executor.run_cycle()
 
-    assert results[0]["status"] == "trailing_updated", (
-        results[0].get("reason"),
-        client.order_modifications,
-    )
-    assert len(client.order_modifications) == 1
-    assert client.order_modifications[0][0] == "auto-trailing"
-    assert Decimal(
-        client.order_modifications[0][1]["trailing_stop_loss_distance"]
-    ) < Decimal("0.002")
+    assert results[0]["status"] == "blocked"
+    assert client.order_modifications == []
 
 
 @pytest.mark.asyncio
@@ -1747,80 +1718,21 @@ async def test_adaptive_distance_never_moves_existing_stop_backwards(
     assert client.order_modifications == []
 
 
-def test_adaptive_trailing_distance_expands_then_contracts_with_profit_and_time() -> None:
-    instrument = OandaInstrument(
-        name="EUR_USD",
-        display_name="EUR/USD",
-        pip_location=-4,
-        display_precision=5,
-        trade_units_precision=0,
-        minimum_trade_size=Decimal(1),
-    )
-    candles = _candle_frame(_candles("long"))
-    base_distance = Decimal("0.0005")
+def test_trailing_profile_expands_and_contracts_activation_and_gap_together() -> None:
+    opening = trailing_profile(0, 45, Decimal("2"), Decimal("2"))
+    middle_peak = trailing_profile(1800, 45, Decimal("2"), Decimal("2"))
+    cycle_end = trailing_profile(2700, 45, Decimal("2"), Decimal("2"))
 
-    initial_distance = _adaptive_trailing_distance(
-        base_distance,
-        candles,
-        instrument,
-        profit_pips=Decimal(10),
-        age_hours=Decimal(0),
-    )
-    profit_expanded_distance = _adaptive_trailing_distance(
-        base_distance,
-        candles,
-        instrument,
-        profit_pips=Decimal(40),
-        age_hours=Decimal(0),
-    )
-    peak_distance = _adaptive_trailing_distance(
-        base_distance,
-        candles,
-        instrument,
-        profit_pips=Decimal(10),
-        age_hours=Decimal(12),
-    )
-    contracted_distance = _adaptive_trailing_distance(
-        base_distance,
-        candles,
-        instrument,
-        profit_pips=Decimal(40),
-        age_hours=Decimal(24),
-    )
-    long_lived_distance = _adaptive_trailing_distance(
-        base_distance,
-        candles,
-        instrument,
-        profit_pips=Decimal(10),
-        age_hours=Decimal(48),
-    )
-    extended_cycle_peak_distance = _adaptive_trailing_distance(
-        base_distance,
-        candles,
-        instrument,
-        profit_pips=Decimal(10),
-        age_hours=Decimal(24),
-        time_cycle_hours=Decimal(48),
-    )
-    extended_cycle_end_distance = _adaptive_trailing_distance(
-        base_distance,
-        candles,
-        instrument,
-        profit_pips=Decimal(10),
-        age_hours=Decimal(48),
-        time_cycle_hours=Decimal(48),
-    )
-
-    assert initial_distance < profit_expanded_distance < base_distance
-    assert initial_distance < peak_distance
-    assert extended_cycle_peak_distance == peak_distance
-    assert contracted_distance < peak_distance
-    assert long_lived_distance == initial_distance
-    assert extended_cycle_end_distance == initial_distance
+    assert opening.activation_offset_pips == Decimal("2")
+    assert opening.gap_pips == Decimal("2")
+    assert middle_peak.activation_offset_pips == Decimal("4")
+    assert middle_peak.gap_pips == Decimal("4")
+    assert cycle_end.activation_offset_pips == Decimal("2")
+    assert cycle_end.gap_pips == Decimal("2")
 
 
 @pytest.mark.asyncio
-async def test_trailing_stop_can_widen_gap_only_while_stop_moves_forward(
+async def test_hyperopt_does_not_change_existing_trailing_gap(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1846,14 +1758,10 @@ async def test_trailing_stop_can_widen_gap_only_while_stop_moves_forward(
         "trailingStopLoss": True,
     }
 
-    await executor.run_cycle()
+    results = await executor.run_cycle()
 
-    assert len(client.order_modifications) == 1
-    distance = Decimal(
-        client.order_modifications[0][1]["trailing_stop_loss_distance"]
-    )
-    assert distance > Decimal("0.0002")
-    assert Decimal("1.1000") - distance > Decimal("1.0988")
+    assert results[0]["status"] == "blocked"
+    assert client.order_modifications == []
 
 
 def test_adaptive_trailing_distance_responds_to_pair_volatility() -> None:
@@ -1885,23 +1793,23 @@ def test_adaptive_trailing_distance_responds_to_pair_volatility() -> None:
         ]
         return _candle_frame(candles)
 
-    base_distance = Decimal("0.002")
-    quiet_market_distance = _adaptive_trailing_distance(
-        base_distance,
+    gap_pips = Decimal("20")
+    quiet_market_distance = adaptive_trailing_distance(
         candle_frame("0.0001"),
         instrument,
-        profit_pips=Decimal(0),
-        age_hours=Decimal(0),
+        gap_pips=gap_pips,
+        profit_pips=Decimal(40),
+        activation_offset_pips=Decimal(2),
     )
-    volatile_market_distance = _adaptive_trailing_distance(
-        base_distance,
+    volatile_market_distance = adaptive_trailing_distance(
         candle_frame("0.001"),
         instrument,
-        profit_pips=Decimal(0),
-        age_hours=Decimal(0),
+        gap_pips=gap_pips,
+        profit_pips=Decimal(40),
+        activation_offset_pips=Decimal(2),
     )
 
-    assert quiet_market_distance < volatile_market_distance <= base_distance
+    assert quiet_market_distance < volatile_market_distance <= gap_pips * instrument.pip_size
 
 
 @pytest.mark.asyncio
@@ -2419,11 +2327,11 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
     assert default_risk.json()["side"] == "BOTH"
     assert default_risk.json()["autoSideDailyThresholdPercent"] == 0
     assert default_risk.json()["autoSideHourlyThresholdPercent"] == 100
-    assert default_risk.json()["trailingProfitBufferPips"] == "3"
+    assert default_risk.json()["trailingProfitBufferPips"] == "2"
     assert "riskBudget" not in default_risk.json()
     assert "riskBudgetMode" not in default_risk.json()
     assert saved_risk.status_code == 200
-    assert saved_risk.json()["trailingProfitBufferPips"] == "3"
+    assert saved_risk.json()["trailingProfitBufferPips"] == "2"
     assert "riskBudget" not in saved_risk.json()
     assert "riskBudgetMode" not in saved_risk.json()
     assert "units" not in saved_risk.json()
@@ -2431,16 +2339,16 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
     assert "units" not in saved_other_pair.json()
     assert "units" not in eur_after_gbp_save.json()
     assert eur_after_gbp_save.json()["side"] == "BOTH"
-    assert eur_after_gbp_save.json()["trailingProfitBufferPips"] == "3"
+    assert eur_after_gbp_save.json()["trailingProfitBufferPips"] == "2"
     assert "units" not in gbp_after_save.json()
     assert gbp_after_save.json()["side"] == "SHORT"
-    assert gbp_after_save.json()["trailingProfitBufferPips"] == "3"
+    assert gbp_after_save.json()["trailingProfitBufferPips"] == "2"
     assert restored_risk.status_code == 200
     assert restored_risk.json()["side"] == "BOTH"
-    assert restored_risk.json()["trailingProfitBufferPips"] == "3"
+    assert restored_risk.json()["trailingProfitBufferPips"] == "2"
     assert "units" not in restored_risk.json()
     assert restored_other_pair.json()["side"] == "SHORT"
-    assert restored_other_pair.json()["trailingProfitBufferPips"] == "3"
+    assert restored_other_pair.json()["trailingProfitBufferPips"] == "2"
     assert "units" not in restored_other_pair.json()
     assert enable.status_code == 409
     assert "approved strategy revision" in enable.json()["detail"]
@@ -2547,13 +2455,27 @@ def test_broker_positions_show_the_live_trailing_stop_price(tmp_path, monkeypatc
             return []
 
         async def get_prices(self, instruments):
-            assert instruments == ["GBP_USD"]
+            assert tuple(instruments) == ("GBP_USD",)
             return [
                 OandaPrice(
                     instrument="GBP_USD",
                     time="2026-10-19T09:30:00Z",
                     bid=Decimal("1.33265"),
                     ask=Decimal("1.33267"),
+                    tradeable=False,
+                )
+            ]
+
+        async def get_instruments(self, instruments):
+            return [
+                OandaInstrument.from_payload(
+                    {
+                        "name": "GBP_USD",
+                        "pipLocation": -4,
+                        "displayPrecision": 5,
+                        "tradeUnitsPrecision": 0,
+                        "minimumTradeSize": "1",
+                    }
                 )
             ]
 

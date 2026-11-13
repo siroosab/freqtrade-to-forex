@@ -1,0 +1,236 @@
+"""Account-wide trailing-stop calculations for open OANDA trades."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, Decimal, InvalidOperation
+from typing import Any
+
+import pandas as pd
+
+from freqtrade.forex.models import OandaInstrument, OandaPrice
+
+
+@dataclass(frozen=True)
+class TrailingProfile:
+    activation_offset_pips: Decimal
+    gap_pips: Decimal
+    time_multiplier: Decimal
+
+
+@dataclass(frozen=True)
+class ProtectionUpdate:
+    kind: str
+    value: str
+
+
+def trailing_time_multiplier(elapsed_seconds: float, cycle_minutes: int) -> Decimal:
+    if cycle_minutes <= 0:
+        raise ValueError("Trailing time cycle must be positive")
+    cycle_seconds = Decimal(cycle_minutes * 60)
+    elapsed = max(Decimal(0), Decimal(str(elapsed_seconds)))
+    first_phase = cycle_seconds / Decimal(3)
+    second_phase = first_phase * Decimal(2)
+    if elapsed <= first_phase:
+        return Decimal(1)
+    if elapsed <= second_phase:
+        return Decimal(1) + (elapsed - first_phase) / first_phase
+    if elapsed <= cycle_seconds:
+        return Decimal(2) - (elapsed - second_phase) / first_phase
+    return Decimal(1)
+
+
+def trailing_profile(
+    elapsed_seconds: float,
+    cycle_minutes: int,
+    activation_offset_pips: Decimal,
+    gap_pips: Decimal,
+) -> TrailingProfile:
+    multiplier = trailing_time_multiplier(elapsed_seconds, cycle_minutes)
+    return TrailingProfile(
+        activation_offset_pips=activation_offset_pips * multiplier,
+        gap_pips=gap_pips * multiplier,
+        time_multiplier=multiplier,
+    )
+
+
+def favorable_profit_pips(
+    trade: dict[str, Any],
+    quote: OandaPrice,
+    instrument: OandaInstrument,
+) -> Decimal:
+    units = Decimal(str(trade.get("currentUnits", "0")))
+    entry = Decimal(str(trade.get("price", "")))
+    if not units or not entry.is_finite() or entry <= 0:
+        raise ValueError("OANDA returned invalid trade units or entry price")
+    executable_price = quote.bid if units > 0 else quote.ask
+    signed_move = executable_price - entry if units > 0 else entry - executable_price
+    return signed_move / instrument.pip_size
+
+
+def adaptive_trailing_distance(
+    candles: pd.DataFrame,
+    instrument: OandaInstrument,
+    *,
+    gap_pips: Decimal,
+    profit_pips: Decimal,
+    activation_offset_pips: Decimal,
+) -> Decimal:
+    if len(candles) < 2:
+        raise ValueError("At least two completed candles are required for trailing-stop ATR")
+    high = candles["high"].astype(float)
+    low = candles["low"].astype(float)
+    close = candles["close"].astype(float)
+    true_range = pd.concat(
+        (
+            high - low,
+            (high - close.shift()).abs(),
+            (low - close.shift()).abs(),
+        ),
+        axis=1,
+    ).max(axis=1)
+    atr = true_range.ewm(alpha=1 / 14, adjust=False, min_periods=2).mean().iloc[-1]
+    if not math.isfinite(atr) or atr <= 0:
+        raise ValueError("A valid ATR could not be calculated for the trailing stop")
+
+    precision_step = Decimal(1).scaleb(-instrument.display_precision)
+    minimum_distance = instrument.round_trailing_stop_distance(
+        max(
+            precision_step,
+            instrument.minimum_trailing_stop_distance or Decimal(0),
+        )
+    )
+    configured_distance = gap_pips * instrument.pip_size
+    volatility_distance = min(configured_distance, Decimal(str(atr)) * 2)
+    profit_progress = min(
+        max(Decimal(0), profit_pips) / (gap_pips * 4),
+        Decimal(1),
+    )
+    profit_factor = Decimal("0.5") + Decimal("0.5") * profit_progress
+    profit_cap = (
+        max(Decimal(0), profit_pips - activation_offset_pips)
+        * instrument.pip_size
+        / precision_step
+    ).to_integral_value(rounding=ROUND_DOWN) * precision_step
+    adjusted_distance = max(
+        minimum_distance,
+        min(volatility_distance * profit_factor, profit_cap),
+    )
+    return instrument.round_trailing_stop_distance(adjusted_distance)
+
+
+def position_protection_update(
+    trade: dict[str, Any],
+    quote: OandaPrice,
+    instrument: OandaInstrument,
+    candles: pd.DataFrame | None,
+    *,
+    profile: TrailingProfile,
+) -> ProtectionUpdate | None:
+    units = Decimal(str(trade.get("currentUnits", "0")))
+    if not units:
+        return None
+    profit_pips = favorable_profit_pips(trade, quote, instrument)
+    minimum_distance = instrument.round_trailing_stop_distance(
+        max(
+            Decimal(1).scaleb(-instrument.display_precision),
+            instrument.minimum_trailing_stop_distance or Decimal(0),
+        )
+    )
+    activation_offset = max(
+        profile.activation_offset_pips,
+        minimum_distance / instrument.pip_size,
+    )
+    trailing_order = trade.get("trailingStopLossOrder")
+    if trailing_order:
+        if not isinstance(trailing_order, dict):
+            raise ValueError("OANDA returned invalid trailing-stop data")
+        previous_distance = Decimal(str(trailing_order.get("distance", "")))
+        if not previous_distance.is_finite() or previous_distance <= 0:
+            raise ValueError("OANDA returned an invalid trailing-stop distance")
+        try:
+            previous_stop = Decimal(str(trailing_order["trailingStopValue"]))
+        except (KeyError, InvalidOperation, TypeError, ValueError) as exc:
+            raise ValueError("OANDA returned an invalid trailing-stop price") from exc
+        if not previous_stop.is_finite() or previous_stop <= 0:
+            raise ValueError("OANDA returned an invalid trailing-stop price")
+        if candles is None:
+            raise ValueError("Candles are required to update an active trailing stop")
+        distance = adaptive_trailing_distance(
+            candles,
+            instrument,
+            gap_pips=profile.gap_pips,
+            profit_pips=profit_pips,
+            activation_offset_pips=activation_offset,
+        )
+        if distance == previous_distance:
+            return None
+        precision_step = Decimal(1).scaleb(-instrument.display_precision)
+        executable_price = quote.bid if units > 0 else quote.ask
+        candidate_stop = executable_price - distance if units > 0 else executable_price + distance
+        candidate_stop = candidate_stop.quantize(
+            precision_step,
+            rounding=ROUND_FLOOR if units > 0 else ROUND_CEILING,
+        )
+        if (units > 0 and candidate_stop <= previous_stop) or (
+            units < 0 and candidate_stop >= previous_stop
+        ):
+            return None
+        return ProtectionUpdate("trailing", instrument.format_trailing_stop_distance(distance))
+
+    if profit_pips >= activation_offset:
+        if candles is None:
+            raise ValueError("Candles are required to activate a trailing stop")
+        distance = adaptive_trailing_distance(
+            candles,
+            instrument,
+            gap_pips=profile.gap_pips,
+            profit_pips=profit_pips,
+            activation_offset_pips=activation_offset,
+        )
+        return ProtectionUpdate("trailing", instrument.format_trailing_stop_distance(distance))
+
+    if trade.get("stopLossOrder"):
+        return None
+
+    precision_step = Decimal(1).scaleb(-instrument.display_precision)
+    emergency_distance = max(
+        profile.gap_pips * instrument.pip_size,
+        instrument.pip_size,
+        instrument.minimum_trailing_stop_distance or Decimal(0),
+        quote.spread * Decimal(3),
+    )
+    emergency_distance = emergency_distance.quantize(
+        precision_step,
+        rounding=ROUND_CEILING,
+    )
+    executable_price = quote.bid if units > 0 else quote.ask
+    stop_price = (
+        executable_price - emergency_distance
+        if units > 0
+        else executable_price + emergency_distance
+    )
+    stop_rounding = ROUND_FLOOR if units > 0 else ROUND_CEILING
+    stop_price = stop_price.quantize(precision_step, rounding=stop_rounding)
+    return ProtectionUpdate("fixed", format(stop_price, f".{instrument.display_precision}f"))
+
+
+def cycle_close_reason(
+    elapsed_seconds: float,
+    cycle_minutes: int,
+    *,
+    unrealized_pl: Decimal | None,
+    profit_pips: Decimal,
+) -> str | None:
+    cycle_seconds = cycle_minutes * 60
+    if unrealized_pl is not None and unrealized_pl >= 0 and elapsed_seconds >= cycle_seconds:
+        return "cycle_profit"
+    if (
+        unrealized_pl is not None
+        and unrealized_pl < 0
+        and elapsed_seconds > cycle_seconds * 2
+        and abs(profit_pips) < Decimal(2)
+    ):
+        return "near_breakeven_after_two_cycles"
+    return None

@@ -109,6 +109,12 @@ from freqtrade.forex.strategy_hyperopt import (
     hyperopt_worker_limit,
     run_strategy_hyperopt,
 )
+from freqtrade.forex.trailing_manager import (
+    cycle_close_reason,
+    favorable_profit_pips,
+    position_protection_update,
+    trailing_profile,
+)
 from freqtrade.timeframe import timeframe_to_seconds
 
 
@@ -118,55 +124,9 @@ logger = logging.getLogger(__name__)
 SYSTEMD_SERVICE_NAME = "freqtrade-forex"
 STRATEGY_EXECUTION_PENDING_CHECK_INTERVAL = 15
 EMAIL_TRADE_CLOSE_MONITOR_INTERVAL_SECONDS = 15
-TRAILING_RECOVERY_DECISION_SECONDS = 600
-TRAILING_RECOVERY_MAX_SECONDS = 900
-TRAILING_RECOVERY_SAMPLE_INTERVAL_SECONDS = 3
+OPEN_TRADE_TRAILING_INTERVAL_SECONDS = 15
 AVERAGE_ORDER_CLEANUP_INTERVAL_SECONDS = 5
 FAST_TRADE_INTERVAL_SECONDS = 15
-
-
-def _is_trailing_recovery_improving(
-    initial_pnl: Decimal,
-    current_pnl: Decimal,
-    minute_ago_pnl: Decimal,
-) -> bool:
-    return current_pnl > initial_pnl and current_pnl > minute_ago_pnl
-
-
-def _trailing_recovery_should_close_at_decision(
-    current_pnl: Decimal,
-    clearly_improving: bool,
-) -> bool:
-    return current_pnl > 0 or not clearly_improving
-
-
-def _trailing_recovery_next_distance(
-    side: str,
-    entry_price: Decimal,
-    current_price: Decimal,
-    current_pnl: Decimal,
-    current_distance: Decimal,
-    minimum_distance: Decimal,
-    pip_size: Decimal,
-) -> Decimal:
-    price_distance = abs(entry_price - current_price)
-    next_distance = max(
-        minimum_distance,
-        min(current_distance, max(pip_size, price_distance)),
-    )
-
-    favorable_move = (
-        current_price - entry_price
-        if side == "BUY"
-        else entry_price - current_price
-    )
-    profit_lock_distance = max(minimum_distance, pip_size)
-    if current_pnl > 0:
-        if favorable_move < profit_lock_distance + pip_size:
-            return current_distance
-        next_distance = min(next_distance, profit_lock_distance)
-
-    return next_distance
 
 
 def _trailing_recovery_price_result(
@@ -669,7 +629,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     )
     app = FastAPI(title="Forex Dry-Run API", version="0.1.0")
     app.state.strategy_execution_task = None
-    app.state.trailing_recovery_tasks = {}
     app.state.trailing_recovery_status = {}
     app.state.email_notification_tasks = set()
     app.state.email_notification_sent_at = {}
@@ -1475,7 +1434,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     def effective_risk_config_for_pair(pair: str) -> dict[str, object]:
         risk = dict(risk_config_for_pair(pair))
         portfolio_risk = load_portfolio_risk_state()
-        risk["trailingProfitBufferPips"] = portfolio_risk["trailingProfitBufferPips"]
+        risk["trailingActivationOffsetPips"] = portfolio_risk[
+            "trailingActivationOffsetPips"
+        ]
+        risk["trailingGapPips"] = portfolio_risk["trailingGapPips"]
+        risk["trailingTimeCycleMinutes"] = portfolio_risk[
+            "trailingTimeCycleMinutes"
+        ]
+        risk["trailingProfitBufferPips"] = portfolio_risk[
+            "trailingActivationOffsetPips"
+        ]
         risk["trailingTimeCycleHours"] = portfolio_risk["trailingTimeCycleHours"]
         if portfolio_risk["globalStopLossEnabled"]:
             risk["stopLoss"] = portfolio_risk["globalStopLossPips"]
@@ -3210,7 +3178,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "stopped": False,
             "stopReason": None,
             "emailSummaryEnabled": True,
-            "trailingProfitBufferPips": "3",
+            "trailingActivationOffsetPips": "2",
+            "trailingGapPips": "2",
+            "trailingTimeCycleMinutes": 1440,
+            "trailingProfitBufferPips": "2",
             "trailingTimeCycleHours": 24,
             "globalStopLossEnabled": False,
             "globalStopLossPips": "50",
@@ -3229,6 +3200,20 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     raise HTTPException(status_code=500, detail="Portfolio risk configuration is unavailable") from exc
             if not isinstance(loaded, dict):
                 loaded = {}
+            if "trailingActivationOffsetPips" not in loaded:
+                loaded["trailingActivationOffsetPips"] = loaded.get(
+                    "trailingProfitBufferPips", defaults["trailingActivationOffsetPips"]
+                )
+            if "trailingGapPips" not in loaded:
+                loaded["trailingGapPips"] = defaults["trailingGapPips"]
+            if "trailingTimeCycleMinutes" not in loaded:
+                try:
+                    old_cycle_hours = Decimal(
+                        str(loaded.get("trailingTimeCycleHours", defaults["trailingTimeCycleHours"]))
+                    )
+                    loaded["trailingTimeCycleMinutes"] = int(old_cycle_hours * Decimal(60))
+                except (InvalidOperation, TypeError, ValueError, OverflowError):
+                    loaded["trailingTimeCycleMinutes"] = defaults["trailingTimeCycleMinutes"]
             PORTFOLIO_RISK_STATE = loaded
         merged = {**defaults, **PORTFOLIO_RISK_STATE}
         if not isinstance(merged["globalStopLossEnabled"], bool):
@@ -3278,38 +3263,44 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 detail="Saved account-wide order-book row must be between 1 and 10",
             )
         merged["orderBookLevel"] = int(order_book_level)
+        for key in ("trailingActivationOffsetPips", "trailingGapPips"):
+            try:
+                value = Decimal(str(merged[key]))
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Saved account-wide {key} is invalid",
+                ) from exc
+            if not value.is_finite() or value <= 0 or value > 10000:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Saved account-wide {key} must be between 0 and 10000 pips",
+                )
+            merged[key] = format(value, "f")
         try:
-            trailing_profit_buffer = Decimal(str(merged["trailingProfitBufferPips"]))
-        except (InvalidOperation, TypeError, ValueError) as exc:
-            raise HTTPException(
-                status_code=500,
-                detail="Saved account-wide trailing profit buffer is invalid",
-            ) from exc
-        if not trailing_profit_buffer.is_finite() or trailing_profit_buffer <= 0:
-            raise HTTPException(
-                status_code=500,
-                detail="Saved account-wide trailing profit buffer must be positive",
+            trailing_time_cycle_minutes = Decimal(
+                str(merged["trailingTimeCycleMinutes"])
             )
-        merged["trailingProfitBufferPips"] = format(trailing_profit_buffer, "f")
-        try:
-            trailing_time_cycle_hours = Decimal(str(merged["trailingTimeCycleHours"]))
         except (InvalidOperation, TypeError, ValueError) as exc:
             raise HTTPException(
                 status_code=500,
                 detail="Saved account-wide trailing time cycle is invalid",
             ) from exc
         if (
-            not trailing_time_cycle_hours.is_finite()
-            or trailing_time_cycle_hours
-            != trailing_time_cycle_hours.to_integral_value()
-            or trailing_time_cycle_hours < 1
-            or trailing_time_cycle_hours > 72
+            not trailing_time_cycle_minutes.is_finite()
+            or trailing_time_cycle_minutes
+            != trailing_time_cycle_minutes.to_integral_value()
+            or trailing_time_cycle_minutes < 15
+            or trailing_time_cycle_minutes > 4320
+            or trailing_time_cycle_minutes % 15 != 0
         ):
             raise HTTPException(
                 status_code=500,
-                detail="Saved account-wide trailing time cycle must be between 1 and 72 hours",
+                detail="Saved account-wide trailing time cycle must be a 15-minute interval from 15 to 4320 minutes",
             )
-        merged["trailingTimeCycleHours"] = int(trailing_time_cycle_hours)
+        merged["trailingTimeCycleMinutes"] = int(trailing_time_cycle_minutes)
+        merged["trailingProfitBufferPips"] = merged["trailingActivationOffsetPips"]
+        merged["trailingTimeCycleHours"] = trailing_time_cycle_minutes / Decimal(60)
         return merged
 
     def save_portfolio_risk_state(state: dict[str, object]) -> None:
@@ -3437,7 +3428,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "dailyLossLimitPercent": (0.1, 100, False),
             "maxMarginUsagePercent": (1, 100, False),
             "maxAccountExposurePercent": (1, 1000, False),
-            "trailingTimeCycleHours": (1, 72, True),
         }
         for key, (minimum, maximum, integer_only) in numeric_fields.items():
             if key in payload:
@@ -3484,13 +3474,75 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     detail="orderBookLevel must be an integer from 1 to 10",
                 )
             candidate["orderBookLevel"] = int(level)
-        if "trailingProfitBufferPips" in payload:
-            candidate["trailingProfitBufferPips"] = str(
-                positive_risk_config_value(
-                    payload["trailingProfitBufferPips"],
-                    "trailingProfitBufferPips",
+        if "trailingTimeCycleMinutes" in payload:
+            try:
+                cycle_minutes = Decimal(str(payload["trailingTimeCycleMinutes"]))
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="trailingTimeCycleMinutes must be a 15-minute interval",
+                ) from exc
+            if (
+                not cycle_minutes.is_finite()
+                or cycle_minutes != cycle_minutes.to_integral_value()
+                or cycle_minutes < 15
+                or cycle_minutes > 4320
+                or cycle_minutes % 15 != 0
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="trailingTimeCycleMinutes must be a 15-minute interval from 15 to 4320",
                 )
+            candidate["trailingTimeCycleMinutes"] = int(cycle_minutes)
+        elif "trailingTimeCycleHours" in payload:
+            try:
+                cycle_minutes = Decimal(str(payload["trailingTimeCycleHours"])) * Decimal(60)
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="trailingTimeCycleHours must convert to a 15-minute interval",
+                ) from exc
+            if (
+                not cycle_minutes.is_finite()
+                or cycle_minutes != cycle_minutes.to_integral_value()
+                or cycle_minutes < 15
+                or cycle_minutes > 4320
+                or cycle_minutes % 15 != 0
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="trailingTimeCycleHours must convert to a 15-minute interval from 15 to 4320 minutes",
+                )
+            candidate["trailingTimeCycleMinutes"] = int(cycle_minutes)
+        for key in ("trailingActivationOffsetPips", "trailingGapPips"):
+            if key in payload:
+                value = positive_risk_config_value(payload[key], key)
+                if value > 10000:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"{key} must not exceed 10000 pips",
+                    )
+                candidate[key] = format(value, "f")
+        if (
+            "trailingActivationOffsetPips" not in payload
+            and "trailingProfitBufferPips" in payload
+        ):
+            value = positive_risk_config_value(
+                payload["trailingProfitBufferPips"],
+                "trailingProfitBufferPips",
             )
+            if value > 10000:
+                raise HTTPException(
+                    status_code=400,
+                    detail="trailingProfitBufferPips must not exceed 10000 pips",
+                )
+            candidate["trailingActivationOffsetPips"] = format(value, "f")
+        candidate["trailingProfitBufferPips"] = candidate[
+            "trailingActivationOffsetPips"
+        ]
+        candidate["trailingTimeCycleHours"] = candidate[
+            "trailingTimeCycleMinutes"
+        ] / 60
         if "globalStopLossEnabled" in payload:
             if not isinstance(payload["globalStopLossEnabled"], bool):
                 raise HTTPException(
@@ -5191,299 +5243,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         except (OandaAPIError, ValueError) as exc:
             raise HTTPException(status_code=502, detail=f"Broker close rejected: {exc}") from exc
 
-    async def run_trailing_recovery(
-        trade_id: str,
-        instrument: str,
-        selection_price: Decimal,
-        selection_pnl: Decimal,
-        pip_size: Decimal,
-        minimum_distance: Decimal,
-    ) -> None:
-        started_at: datetime | None = None
-        active_seconds = 0.0
-        last_active_at: datetime | None = None
-        samples: list[tuple[float, Decimal]] = []
-        current_distance: Decimal | None = None
-        status = app.state.trailing_recovery_status[trade_id]
-        first_iteration = True
-        try:
-            settings = OandaSettings.from_environment()
-            async with OandaClient(
-                settings.token, settings.account_id, environment=settings.environment
-            ) as client:
-                while True:
-                    if not first_iteration:
-                        await asyncio.sleep(TRAILING_RECOVERY_SAMPLE_INTERVAL_SECONDS)
-                    first_iteration = False
-                    now = datetime.now(UTC)
-                    schedule = market_schedule(now)
-                    if not schedule["scheduledOpen"]:
-                        status.update(
-                            {
-                                "status": "waiting_market",
-                                "message": (
-                                    "Waiting for the scheduled FX market open; "
-                                    "recovery timer is paused."
-                                ),
-                                "nextMarketOpenAt": schedule["nextTransitionAt"],
-                            }
-                        )
-                        last_active_at = None
-                        next_open = datetime.fromisoformat(
-                            str(schedule["nextTransitionAt"])
-                        )
-                        await asyncio.sleep(
-                            max(0.0, (next_open - now).total_seconds())
-                        )
-                        first_iteration = True
-                        continue
-
-                    open_trades = await client.get_open_trades()
-                    trade = next(
-                        (item for item in open_trades if str(item.get("id")) == trade_id),
-                        None,
-                    )
-                    if trade is None:
-                        status.update(
-                            {"status": "closed", "message": "Position closed by broker."}
-                        )
-                        return
-
-                    current_pnl = Decimal(str(trade.get("unrealizedPL", "0")))
-                    prices = await client.get_prices((instrument,))
-                    if not prices:
-                        status.update(
-                            {
-                                "status": "waiting_pair",
-                                "message": (
-                                    f"Waiting for a live {instrument} quote; "
-                                    "recovery timer is paused."
-                                ),
-                            }
-                        )
-                        last_active_at = None
-                        continue
-                    quote = prices[0]
-                    units = Decimal(str(trade.get("currentUnits", "0")))
-                    current_price = quote.bid if units > 0 else quote.ask
-                    status.update(
-                        _trailing_recovery_price_result(
-                            "BUY" if units > 0 else "SELL",
-                            selection_price,
-                            current_price,
-                            selection_pnl,
-                            current_pnl,
-                        )
-                    )
-                    if not quote.tradeable:
-                        status.update(
-                            {
-                                "status": "waiting_pair",
-                                "message": (
-                                    f"Waiting for {instrument} to become tradeable; "
-                                    "recovery timer is paused."
-                                ),
-                            }
-                        )
-                        last_active_at = None
-                        continue
-
-                    entry_price = Decimal(str(trade.get("price", "0")))
-                    if started_at is None:
-                        current_distance = max(
-                            minimum_distance,
-                            pip_size,
-                            quote.spread * Decimal(3),
-                        )
-                        await client.modify_trade_orders(
-                            trade_id,
-                            trailing_stop_loss_distance=str(current_distance),
-                            instrument=instrument,
-                        )
-                        started_at = datetime.now(UTC)
-                        active_seconds = 0.0
-                        current_pnl = Decimal(str(trade.get("unrealizedPL", "0")))
-                        samples = [(active_seconds, current_pnl)]
-                        status.update(
-                            {
-                                "status": "monitoring",
-                                "phase": "monitoring",
-                                "startedAt": started_at.isoformat(),
-                                "initialPnl": str(current_pnl),
-                                "trailingDistance": str(current_distance),
-                                "elapsedSeconds": 0,
-                                "trailingStopActive": True,
-                                "nextMarketOpenAt": None,
-                                "message": (
-                                    "Broker trailing stop activated on a live, "
-                                    "tradeable quote; the 10-minute timer has started."
-                                ),
-                            }
-                        )
-                        last_active_at = started_at
-                        continue
-
-                    if last_active_at is not None:
-                        active_seconds += min(
-                            2 * TRAILING_RECOVERY_SAMPLE_INTERVAL_SECONDS,
-                            (now - last_active_at).total_seconds(),
-                        )
-                    last_active_at = now
-                    samples.append((active_seconds, current_pnl))
-
-                    assert current_distance is not None
-                    next_distance = _trailing_recovery_next_distance(
-                        "BUY" if units > 0 else "SELL",
-                        entry_price,
-                        current_price,
-                        current_pnl,
-                        current_distance,
-                        minimum_distance,
-                        pip_size,
-                    )
-                    if next_distance < current_distance:
-                        await client.modify_trade_orders(
-                            trade_id,
-                            trailing_stop_loss_distance=str(next_distance),
-                            instrument=instrument,
-                        )
-                        current_distance = next_distance
-
-                    status.update(
-                        {
-                            "status": status["phase"],
-                            "currentPnl": str(current_pnl),
-                            "trailingDistance": str(current_distance),
-                            "elapsedSeconds": int(active_seconds),
-                            "priceImproved": status["priceImproved"],
-                            "priceChange": status["priceChange"],
-                            "pnlChange": status["pnlChange"],
-                        }
-                    )
-
-                    if (
-                        active_seconds >= TRAILING_RECOVERY_DECISION_SECONDS
-                        and status["phase"] == "monitoring"
-                    ):
-                        minute_ago = next(
-                            (
-                                pnl
-                                for sample_seconds, pnl in reversed(samples)
-                                if active_seconds - sample_seconds >= 60
-                            ),
-                            Decimal(str(status["initialPnl"])),
-                        )
-                        clearly_improving = _is_trailing_recovery_improving(
-                            Decimal(str(status["initialPnl"])),
-                            current_pnl,
-                            minute_ago,
-                        )
-                        if _trailing_recovery_should_close_at_decision(
-                            current_pnl,
-                            clearly_improving,
-                        ):
-                            profitable_exit = current_pnl > 0
-                            close_result = await client.close_trade(trade_id)
-                            fill = close_result.get("orderFillTransaction") or {}
-                            if not fill:
-                                cancel = close_result.get("orderCancelTransaction") or {}
-                                reason = str(
-                                    cancel.get("reason")
-                                    or "OANDA did not confirm a close fill"
-                                )
-                                raise OandaAPIError(
-                                    f"Broker did not confirm trade close: {reason}"
-                                )
-                            status.update(
-                                {
-                                    "status": "closed",
-                                    "message": (
-                                        "Position closed in profit after 10 active market "
-                                        "minutes."
-                                        if profitable_exit
-                                        else (
-                                            "No clear improvement after 10 active market "
-                                            "minutes; position closed."
-                                        )
-                                    ),
-                                    "closedAt": now.isoformat(),
-                                    "fillPrice": fill.get("price"),
-                                }
-                            )
-                            close_event = email_close_event_for_trade(trade)
-                            if close_event is not None:
-                                notify_trade_closed(
-                                    trade_id,
-                                    close_event,
-                                    "Automatic trade closed"
-                                    if close_event == "auto_trade_closed"
-                                    else "Manual trade closed",
-                                    {
-                                        "Pair": instrument,
-                                        "Trade ID": trade_id,
-                                        "Fill price": fill.get("price", "—"),
-                                        "Transaction ID": fill.get("id", "—"),
-                                        "Close reason": "Closed by trailing recovery.",
-                                        "Time": now.isoformat(),
-                                    },
-                                )
-                            record_audit_event(
-                                "positions.trailing_recovery.close",
-                                details={
-                                    "tradeId": trade_id,
-                                    "reason": (
-                                        "profit_after_10_minutes"
-                                        if profitable_exit
-                                        else "no_clear_improvement_after_10_minutes"
-                                    ),
-                                    "fillPrice": fill.get("price"),
-                                },
-                                username="system",
-                                role="system",
-                                allowed=True,
-                            )
-                            return
-                        status.update(
-                            {
-                                "status": "extended",
-                                "phase": "extended",
-                                "message": "Loss improved; monitoring for the final 5 minutes.",
-                            }
-                        )
-
-                    if active_seconds >= TRAILING_RECOVERY_MAX_SECONDS:
-                        status.update(
-                            {
-                                "status": "completed",
-                                "message": (
-                                    "15 active market minutes complete; "
-                                    "broker trailing stop remains active."
-                                ),
-                                "elapsedSeconds": TRAILING_RECOVERY_MAX_SECONDS,
-                            }
-                        )
-                        return
-        except asyncio.CancelledError:
-            status.update(
-                {
-                    "status": "interrupted",
-                    "message": (
-                        "Server stopped; broker trailing stop remains active."
-                        if status.get("trailingStopActive")
-                        else (
-                            "Server stopped before recovery activation; "
-                            "existing broker protection was left unchanged."
-                        )
-                    ),
-                }
-            )
-            raise
-        except (OandaAPIError, InvalidOperation, ValueError) as exc:
-            logger.exception("Trailing recovery failed for broker trade %s", trade_id)
-            status.update({"status": "failed", "message": str(exc)})
-        finally:
-            app.state.trailing_recovery_tasks.pop(trade_id, None)
-
     @app.post("/api/v1/positions/{trade_id}/trailing-recovery")
     async def start_trailing_recovery(
         trade_id: str,
@@ -5492,17 +5251,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         session_token: str | None = Header(default=None, alias="X-Session-Token"),
     ) -> dict:
         validate_write_access(user_role, csrf_token, session_token)
-        if trade_id in app.state.trailing_recovery_tasks:
-            task = app.state.trailing_recovery_tasks[trade_id]
-            if not task.done():
-                raise HTTPException(
-                    status_code=409, detail="Trailing recovery is already active for this trade"
-                )
         try:
             settings = OandaSettings.from_environment()
-            environment_name = str(
-                getattr(settings.environment, "value", settings.environment)
-            ).lower()
             async with OandaClient(
                 settings.token, settings.account_id, environment=settings.environment
             ) as client:
@@ -5516,113 +5266,56 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 )
                 if trade is None:
                     raise HTTPException(status_code=404, detail="Open broker trade not found")
-                extension = (
-                    trade.get("tradeClientExtensions") or trade.get("clientExtensions") or {}
-                )
-                client_order_id = (
-                    str(extension.get("id", "")) if isinstance(extension, dict) else ""
-                )
-                is_manual = client_order_id.startswith("manual-ui-")
-                is_automated = (
-                    isinstance(extension, dict)
-                    and extension.get("tag") == "auto"
-                    and client_order_id.startswith("auto-")
-                )
-                if not is_manual and not is_automated:
-                    raise HTTPException(
-                        status_code=403,
-                        detail=(
-                            "Trailing recovery is limited to dashboard manual "
-                            "and automatic trades"
-                        ),
-                    )
-                if is_manual and environment_name != "practice":
-                    raise HTTPException(
-                        status_code=403,
-                        detail=(
-                            "Manual dashboard positions can only use trailing recovery "
-                            "in the OANDA Practice environment"
-                        ),
-                    )
-                if is_automated and environment_name == "live" and user_role != "admin":
-                    raise HTTPException(
-                        status_code=403,
-                        detail=(
-                            "Trailing recovery on a Live automatic trade requires admin role"
-                        ),
-                    )
                 instrument = str(trade.get("instrument", ""))
-                if not instrument:
-                    raise HTTPException(status_code=409, detail="Trade has no broker instrument")
                 quotes = await client.get_prices((instrument,))
-                metadata = await client.get_instruments((instrument,))
-                if not quotes or not metadata:
+                if not instrument or not quotes:
                     raise OandaAPIError(
-                        f"OANDA quote or instrument metadata is unavailable for {instrument}; "
-                        "a selection-time reference price is required"
+                        f"OANDA quote is unavailable for trailing management of {instrument or trade_id}"
                     )
-                pip_size = metadata[0].pip_size
-                minimum_distance = metadata[0].minimum_trailing_stop_distance or Decimal(0)
                 quote = quotes[0]
-                trade_units = Decimal(str(trade.get("currentUnits", "0")))
-                side = "BUY" if trade_units > 0 else "SELL"
-                selection_price = quote.bid if side == "BUY" else quote.ask
+                units = Decimal(str(trade.get("currentUnits", "0")))
+                if not units:
+                    raise HTTPException(status_code=409, detail="Trade has no open units")
+                selection_price = quote.bid if units > 0 else quote.ask
                 selection_pnl = Decimal(str(trade.get("unrealizedPL", "0")))
                 if selection_pnl >= 0:
                     raise HTTPException(
                         status_code=409,
-                        detail=(
-                            "Trailing recovery is only available for positions "
-                            "currently in a loss"
-                        ),
+                        detail="Cycle-based close requests are only available for losing positions",
                     )
             selected_at = datetime.now(UTC)
-            schedule = market_schedule(selected_at)
-            status_name = (
-                "waiting_market"
-                if not schedule["scheduledOpen"]
-                else "waiting_pair"
-                if not quote.tradeable
-                else "starting"
-            )
+            opened_at = trade.get("openTime")
+            try:
+                opened = datetime.fromisoformat(str(opened_at)) if opened_at else selected_at
+            except ValueError:
+                opened = selected_at
+            if opened.tzinfo is None:
+                opened = opened.replace(tzinfo=UTC)
+            elapsed_seconds = max(0, int((selected_at - opened).total_seconds()))
+            cycle_seconds = int(load_portfolio_risk_state()["trailingTimeCycleMinutes"]) * 60
+            phase = "monitoring" if elapsed_seconds < cycle_seconds else "extended"
             status = {
-                "status": status_name,
-                "phase": "monitoring",
+                "status": phase,
+                "phase": phase,
                 "selectedAt": selected_at.isoformat(),
                 "selectionPrice": str(selection_price),
                 "selectionQuoteTime": quote.time,
                 "selectionPnl": str(selection_pnl),
-                "startedAt": None,
-                "initialPnl": None,
+                "startedAt": opened.isoformat(),
+                "initialPnl": str(selection_pnl),
                 "currentPnl": str(selection_pnl),
-                "trailingDistance": None,
-                "trailingStopActive": False,
-                "elapsedSeconds": 0,
-                "nextMarketOpenAt": schedule["nextTransitionAt"]
-                if not schedule["scheduledOpen"]
-                else None,
+                "trailingDistance": str(
+                    (trade.get("trailingStopLossOrder") or {}).get("distance", "")
+                ) or None,
+                "trailingStopActive": bool(trade.get("trailingStopLossOrder")),
+                "elapsedSeconds": elapsed_seconds,
+                "nextMarketOpenAt": None,
                 "message": (
-                    "Waiting for the scheduled FX market open; recovery timer has not started."
-                    if status_name == "waiting_market"
-                    else (
-                        "Waiting for this instrument to become tradeable; "
-                        "recovery timer has not started."
-                    )
-                    if status_name == "waiting_pair"
-                    else "Starting recovery when the broker confirms the instrument is tradeable."
+                    "Position is managed by the account-wide trailing cycle; "
+                    "it will close only when the configured cycle rules are met."
                 ),
             }
             app.state.trailing_recovery_status[trade_id] = status
-            app.state.trailing_recovery_tasks[trade_id] = asyncio.create_task(
-                run_trailing_recovery(
-                    trade_id,
-                    instrument,
-                    selection_price,
-                    selection_pnl,
-                    pip_size,
-                    minimum_distance,
-                )
-            )
             record_audit_event(
                 "positions.trailing_recovery.start",
                 details={
@@ -5630,7 +5323,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     "selectionPnl": str(selection_pnl),
                     "selectionPrice": str(selection_price),
                     "selectionQuoteTime": quote.time,
-                    "status": status_name,
+                    "status": phase,
+                    "management": "account-wide-trailing-cycle",
                 },
                 username=(resolve_session_user(session_token) or {}).get(
                     "username", "anonymous"
@@ -5641,9 +5335,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             return {"tradeId": trade_id, **status}
         except HTTPException:
             raise
-        except (OandaAPIError, InvalidOperation, ValueError) as exc:
+        except (
+            AttributeError,
+            OandaAPIError,
+            InvalidOperation,
+            OSError,
+            TypeError,
+            ValueError,
+        ) as exc:
             raise HTTPException(
-                status_code=502, detail=f"Trailing recovery could not start: {exc}"
+                status_code=502, detail=f"Trailing management could not start: {exc}"
             ) from exc
 
     @app.post("/api/v1/positions/{trade_id}/modify")
@@ -10561,6 +10262,302 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     @app.on_event("startup")
     async def start_background_tasks() -> None:
 
+        async def open_trade_trailing_monitor_loop() -> None:
+            configuration_warning_logged = False
+            first_iteration = True
+            while True:
+                if not first_iteration:
+                    await asyncio.sleep(OPEN_TRADE_TRAILING_INTERVAL_SECONDS)
+                first_iteration = False
+                try:
+                    settings = OandaSettings.from_environment()
+                except ValueError as exc:
+                    if str(exc) not in {
+                        "OANDA token is required",
+                        "OANDA account ID is required",
+                    }:
+                        logger.exception("Open-trade trailing monitor configuration is invalid")
+                        continue
+                    if not configuration_warning_logged:
+                        logger.warning(
+                            "Open-trade trailing management is paused: %s. Configure OANDA "
+                            "credentials at /setup or set OANDA_TOKEN and OANDA_ACCOUNT_ID.",
+                            exc,
+                        )
+                        configuration_warning_logged = True
+                    continue
+                configuration_warning_logged = False
+                try:
+                    async with OandaClient(
+                        settings.token, settings.account_id, environment=settings.environment
+                    ) as client:
+                        trades = await client.get_open_trades()
+                        if not trades:
+                            continue
+                        instrument_names = tuple(
+                            sorted(
+                                {
+                                    str(trade.get("instrument", ""))
+                                    for trade in trades
+                                    if trade.get("instrument")
+                                }
+                            )
+                        )
+                        quotes = {
+                            quote.instrument: quote
+                            for quote in await client.get_prices(instrument_names)
+                        }
+                        instruments = {
+                            instrument.name: instrument
+                            for instrument in await client.get_instruments(instrument_names)
+                        }
+                        config = load_portfolio_risk_state()
+                        cycle_minutes = int(config["trailingTimeCycleMinutes"])
+                        now = datetime.now(UTC)
+                        candle_frames: dict[str, pd.DataFrame] = {}
+                        for trade in trades:
+                            trade_id = str(trade.get("id", ""))
+                            instrument_name = str(trade.get("instrument", ""))
+                            quote = quotes.get(instrument_name)
+                            instrument = instruments.get(instrument_name)
+                            if not trade_id or quote is None or instrument is None:
+                                continue
+                            try:
+                                units = Decimal(str(trade.get("currentUnits", "0")))
+                                if not units:
+                                    continue
+                                opened_at_value = trade.get("openTime")
+                                try:
+                                    opened_at = (
+                                        datetime.fromisoformat(str(opened_at_value))
+                                        if opened_at_value
+                                        else now
+                                    )
+                                except ValueError:
+                                    opened_at = now
+                                if opened_at.tzinfo is None:
+                                    opened_at = opened_at.replace(tzinfo=UTC)
+                                elapsed_seconds = max(
+                                    0.0, (now - opened_at).total_seconds()
+                                )
+                                profile = trailing_profile(
+                                    elapsed_seconds,
+                                    cycle_minutes,
+                                    Decimal(str(config["trailingActivationOffsetPips"])),
+                                    Decimal(str(config["trailingGapPips"])),
+                                )
+                                profit_pips = favorable_profit_pips(
+                                    trade, quote, instrument
+                                )
+                                try:
+                                    unrealized_pl = Decimal(
+                                        str(trade.get("unrealizedPL", ""))
+                                    )
+                                    if not unrealized_pl.is_finite():
+                                        unrealized_pl = None
+                                except (InvalidOperation, TypeError, ValueError):
+                                    unrealized_pl = None
+                                close_reason = cycle_close_reason(
+                                    elapsed_seconds,
+                                    cycle_minutes,
+                                    unrealized_pl=unrealized_pl,
+                                    profit_pips=profit_pips,
+                                )
+                                if close_reason and quote.tradeable:
+                                    close_result = await client.close_trade(trade_id)
+                                    fill = close_result.get("orderFillTransaction") or {}
+                                    if not fill:
+                                        cancel = close_result.get("orderCancelTransaction") or {}
+                                        raise OandaAPIError(
+                                            "OANDA did not confirm cycle-based close: "
+                                            f"{cancel.get('reason') or 'close was not filled'}"
+                                        )
+                                    recovery = app.state.trailing_recovery_status.get(trade_id)
+                                    if isinstance(recovery, dict):
+                                        recovery.update(
+                                            {
+                                                "status": "closed",
+                                                "message": (
+                                                    "Position closed under the account-wide "
+                                                    "trailing cycle rules."
+                                                ),
+                                                "closedAt": now.isoformat(),
+                                                "fillPrice": fill.get("price"),
+                                            }
+                                        )
+                                    record_audit_event(
+                                        "positions.trailing_cycle.close",
+                                        details={
+                                            "tradeId": trade_id,
+                                            "instrument": instrument_name,
+                                            "reason": close_reason,
+                                            "profitPips": str(profit_pips),
+                                            "fillPrice": fill.get("price"),
+                                        },
+                                        username="system",
+                                        role="system",
+                                        allowed=True,
+                                    )
+                                    close_event = email_close_event_for_trade(trade)
+                                    if close_event is not None:
+                                        notify_trade_closed(
+                                            trade_id,
+                                            close_event,
+                                            "Automatic trade closed"
+                                            if close_event == "auto_trade_closed"
+                                            else "Manual trade closed",
+                                            {
+                                                "Pair": instrument_name,
+                                                "Trade ID": trade_id,
+                                                "Fill price": fill.get("price", "—"),
+                                                "Transaction ID": fill.get("id", "—"),
+                                                "Close reason": (
+                                                    "Account-wide trailing cycle rule."
+                                                ),
+                                                "Time": now.isoformat(),
+                                            },
+                                        )
+                                    continue
+                                if not quote.tradeable:
+                                    continue
+
+                                minimum_distance = instrument.round_trailing_stop_distance(
+                                    max(
+                                        Decimal(1).scaleb(
+                                            -instrument.display_precision
+                                        ),
+                                        instrument.minimum_trailing_stop_distance
+                                        or Decimal(0),
+                                    )
+                                )
+                                activation_threshold = max(
+                                    profile.activation_offset_pips,
+                                    minimum_distance / instrument.pip_size,
+                                )
+                                needs_atr = bool(trade.get("trailingStopLossOrder")) or (
+                                    profit_pips >= activation_threshold
+                                )
+                                candles: pd.DataFrame | None = None
+                                if needs_atr:
+                                    if instrument_name not in candle_frames:
+                                        raw_candles = await client.get_candles(
+                                            instrument_name, "M5", count=30
+                                        )
+                                        completed_candles = [
+                                            candle
+                                            for candle in raw_candles
+                                            if candle.complete
+                                        ]
+                                        candle_frames[instrument_name] = pd.DataFrame(
+                                            [
+                                                {
+                                                    "high": float(candle.high),
+                                                    "low": float(candle.low),
+                                                    "close": float(candle.close),
+                                                }
+                                                for candle in completed_candles
+                                            ]
+                                        )
+                                    candles = candle_frames[instrument_name]
+                                update = position_protection_update(
+                                    trade,
+                                    quote,
+                                    instrument,
+                                    candles,
+                                    profile=profile,
+                                )
+                                if update is not None:
+                                    if update.kind == "trailing":
+                                        await client.modify_trade_orders(
+                                            trade_id,
+                                            trailing_stop_loss_distance=update.value,
+                                            instrument=instrument_name,
+                                        )
+                                    else:
+                                        await client.modify_trade_orders(
+                                            trade_id,
+                                            stop_loss_price=update.value,
+                                        )
+                                    record_audit_event(
+                                        "positions.trailing_cycle.update",
+                                        details={
+                                            "tradeId": trade_id,
+                                            "instrument": instrument_name,
+                                            "protectionType": update.kind,
+                                            "value": update.value,
+                                            "activationOffsetPips": str(
+                                                profile.activation_offset_pips
+                                            ),
+                                            "gapPips": str(profile.gap_pips),
+                                            "elapsedSeconds": int(elapsed_seconds),
+                                        },
+                                        username="system",
+                                        role="system",
+                                        allowed=True,
+                                    )
+
+                                recovery = app.state.trailing_recovery_status.get(trade_id)
+                                if isinstance(recovery, dict) and recovery.get("status") not in {
+                                    "closed",
+                                    "failed",
+                                }:
+                                    phase = (
+                                        "monitoring"
+                                        if elapsed_seconds < cycle_minutes * 60
+                                        else "extended"
+                                    )
+                                    current_trailing = trade.get(
+                                        "trailingStopLossOrder"
+                                    ) or {}
+                                    trailing_distance = (
+                                        str(current_trailing.get("distance", ""))
+                                        or recovery.get("trailingDistance")
+                                    )
+                                    if update is not None and update.kind == "trailing":
+                                        trailing_distance = update.value
+                                    recovery.update(
+                                        {
+                                            "status": phase,
+                                            "phase": phase,
+                                            "currentPnl": str(unrealized_pl)
+                                            if unrealized_pl is not None
+                                            else recovery.get("currentPnl"),
+                                            "trailingDistance": trailing_distance,
+                                            "trailingStopActive": bool(
+                                                trade.get("trailingStopLossOrder")
+                                            )
+                                            or (
+                                                update is not None
+                                                and update.kind == "trailing"
+                                            ),
+                                            "elapsedSeconds": int(elapsed_seconds),
+                                        }
+                                    )
+                            except (
+                                AttributeError,
+                                OandaAPIError,
+                                InvalidOperation,
+                                OSError,
+                                TypeError,
+                                ValueError,
+                            ) as exc:
+                                logger.warning(
+                                    "Trailing-cycle management failed for broker trade %s: %s",
+                                    trade_id,
+                                    exc,
+                                    exc_info=True,
+                                )
+                except (
+                    AttributeError,
+                    HTTPException,
+                    InvalidOperation,
+                    OandaAPIError,
+                    OSError,
+                    TypeError,
+                    ValueError,
+                ):
+                    logger.exception("Open-trade trailing monitor cycle failed")
+
         async def auto_hyperopt_scheduler_loop() -> None:
             AUTO_HYPEROPT_SCHEDULER.update(
                 {"running": True, "lastDecision": "Scheduler loop started."}
@@ -10869,6 +10866,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     except OSError:
                         logger.exception("Could not persist email trade-close monitor state")
 
+        app.state.open_trade_trailing_monitor_task = asyncio.create_task(
+            open_trade_trailing_monitor_loop()
+        )
         app.state.auto_hyperopt_scheduler_task = asyncio.create_task(
             auto_hyperopt_scheduler_loop()
         )
@@ -10893,16 +10893,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     @app.on_event("shutdown")
     async def stop_background_tasks() -> None:
         AUTO_HYPEROPT_SCHEDULER["running"] = False
-        trailing_recovery_tasks = list(app.state.trailing_recovery_tasks.values())
-        for task in trailing_recovery_tasks:
-            task.cancel()
-        if trailing_recovery_tasks:
-            await asyncio.gather(*trailing_recovery_tasks, return_exceptions=True)
         for task_name in (
             "auto_hyperopt_scheduler_task",
             "average_order_cleanup_task",
             "fast_trade_task",
             "email_trade_close_monitor_task",
+            "open_trade_trailing_monitor_task",
             "strategy_execution_task",
         ):
             task = getattr(app.state, task_name, None)

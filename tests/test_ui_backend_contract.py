@@ -1,10 +1,8 @@
 import json
 import sqlite3
-import threading
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
@@ -14,11 +12,8 @@ from fastapi.testclient import TestClient
 
 import freqtrade.forex.api as forex_api
 from freqtrade.forex.api import (
-    _is_trailing_recovery_improving,
     _parse_hyperopt_workers,
-    _trailing_recovery_next_distance,
     _trailing_recovery_price_result,
-    _trailing_recovery_should_close_at_decision,
     app,
     create_app,
     format_hyperopt_report,
@@ -27,94 +22,6 @@ from freqtrade.forex.models import OandaInstrument
 
 
 client = TestClient(app)
-
-
-@pytest.mark.parametrize(
-    ("current_pnl", "minute_ago_pnl", "expected"),
-    [
-        ("-1.00", "-1.10", True),
-        ("-1.20", "-1.10", False),
-        ("-0.90", "-0.80", False),
-    ],
-)
-def test_trailing_recovery_requires_improvement_from_start_and_recent_rise(
-    current_pnl, minute_ago_pnl, expected
-):
-    assert _is_trailing_recovery_improving(
-        Decimal("-1.50"),
-        Decimal(current_pnl),
-        Decimal(minute_ago_pnl),
-    ) is expected
-
-
-@pytest.mark.parametrize(
-    ("current_pnl", "clearly_improving", "expected"),
-    [
-        ("0.01", True, True),
-        ("0.01", False, True),
-        ("-0.01", True, False),
-        ("-0.01", False, True),
-        ("0.00", True, False),
-    ],
-)
-def test_trailing_recovery_closes_at_ten_minutes_when_profitable(
-    current_pnl, clearly_improving, expected
-):
-    assert _trailing_recovery_should_close_at_decision(
-        Decimal(current_pnl),
-        clearly_improving,
-    ) is expected
-
-
-@pytest.mark.parametrize(
-    ("side", "current_price"),
-    [
-        ("BUY", "1.1010"),
-        ("SELL", "1.0990"),
-    ],
-)
-def test_trailing_recovery_locks_minimum_gap_after_trade_becomes_profitable(
-    side, current_price
-):
-    next_distance = _trailing_recovery_next_distance(
-        side,
-        Decimal("1.1000"),
-        Decimal(current_price),
-        Decimal("1.00"),
-        Decimal("0.0006"),
-        Decimal("0.0002"),
-        Decimal("0.0001"),
-    )
-
-    assert next_distance == Decimal("0.0002")
-
-
-def test_trailing_recovery_preserves_gap_until_minimum_profit_buffer_is_available():
-    next_distance = _trailing_recovery_next_distance(
-        "BUY",
-        Decimal("1.1000"),
-        Decimal("1.10025"),
-        Decimal("0.25"),
-        Decimal("0.0006"),
-        Decimal("0.0002"),
-        Decimal("0.0001"),
-    )
-
-    assert next_distance == Decimal("0.0006")
-
-
-def test_trailing_recovery_keeps_current_gap_until_pnl_is_positive():
-    next_distance = _trailing_recovery_next_distance(
-        "BUY",
-        Decimal("1.1000"),
-        Decimal("1.1010"),
-        Decimal("-0.10"),
-        Decimal("0.0006"),
-        Decimal("0.0002"),
-        Decimal("0.0001"),
-    )
-
-    assert next_distance == Decimal("0.0006")
 
 
 def test_trade_history_selects_granularity_and_returns_real_candle_extremes(
@@ -1432,7 +1339,46 @@ def test_portfolio_risk_config_rejects_non_positive_trailing_profit_buffer(tmp_p
     assert response.status_code == 400
 
 
-@pytest.mark.parametrize("hours", [0, 73, 24.5, "NaN"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("trailingActivationOffsetPips", "0"),
+        ("trailingActivationOffsetPips", "10001"),
+        ("trailingGapPips", "-1"),
+        ("trailingGapPips", "NaN"),
+    ],
+)
+def test_portfolio_risk_config_validates_trailing_offset_and_gap(
+    tmp_path,
+    field,
+    value,
+):
+    with TestClient(create_app(tmp_path / "risk-trailing-settings.sqlite")) as client:
+        response = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            headers=_auth_headers(client),
+            json={field: value},
+        )
+
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize("minutes", [0, 14, 16, 4321, 45.5, "NaN"])
+def test_portfolio_risk_config_rejects_invalid_trailing_time_cycle_minutes(
+    tmp_path,
+    minutes,
+):
+    with TestClient(create_app(tmp_path / "risk-trailing-cycle-minutes.sqlite")) as client:
+        response = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            headers=_auth_headers(client),
+            json={"trailingTimeCycleMinutes": minutes},
+        )
+
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize("hours", [0, 73, 24.3, "NaN"])
 def test_portfolio_risk_config_rejects_invalid_trailing_time_cycle(tmp_path, hours):
     with TestClient(create_app(tmp_path / "risk-trailing-cycle.sqlite")) as scoped_client:
         response = scoped_client.post(
@@ -1454,18 +1400,53 @@ def test_portfolio_trailing_time_cycle_defaults_saves_and_persists(tmp_path, mon
         saved = client.post(
             "/api/v1/account/risk/portfolio/config",
             headers=headers,
-            json={"trailingTimeCycleHours": 36},
+            json={
+                "trailingActivationOffsetPips": "2.5",
+                "trailingGapPips": "3",
+                "trailingTimeCycleMinutes": 90,
+            },
         )
 
     with TestClient(create_app(tmp_path / "risk-trailing-cycle-restarted.sqlite")) as restarted:
         restored = restarted.get("/api/v1/account/risk/portfolio/config")
 
     assert default.status_code == 200
-    assert default.json()["trailingTimeCycleHours"] == 24
+    assert default.json()["trailingTimeCycleHours"] == "24"
+    assert default.json()["trailingTimeCycleMinutes"] == 1440
+    assert default.json()["trailingActivationOffsetPips"] == "2"
+    assert default.json()["trailingGapPips"] == "2"
     assert saved.status_code == 200
-    assert saved.json()["trailingTimeCycleHours"] == 36
+    assert saved.json()["trailingTimeCycleHours"] == 1.5
+    assert saved.json()["trailingTimeCycleMinutes"] == 90
+    assert saved.json()["trailingActivationOffsetPips"] == "2.5"
+    assert saved.json()["trailingGapPips"] == "3"
     assert restored.status_code == 200
-    assert restored.json()["trailingTimeCycleHours"] == 36
+    assert restored.json()["trailingTimeCycleHours"] == "1.5"
+    assert restored.json()["trailingTimeCycleMinutes"] == 90
+    assert restored.json()["trailingActivationOffsetPips"] == "2.5"
+    assert restored.json()["trailingGapPips"] == "3"
+
+
+def test_legacy_portfolio_trailing_settings_migrate_to_cycle_minutes(tmp_path, monkeypatch):
+    risk_path = tmp_path / "legacy-portfolio-risk.json"
+    risk_path.write_text(
+        json.dumps(
+            {
+                "trailingProfitBufferPips": "4.5",
+                "trailingTimeCycleHours": 1.5,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(risk_path))
+
+    with TestClient(create_app(tmp_path / "risk-trailing-legacy.sqlite")) as client:
+        response = client.get("/api/v1/account/risk/portfolio/config")
+
+    assert response.status_code == 200
+    assert response.json()["trailingActivationOffsetPips"] == "4.5"
+    assert response.json()["trailingGapPips"] == "2"
+    assert response.json()["trailingTimeCycleMinutes"] == 90
 
 
 def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypatch):
@@ -1509,9 +1490,9 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
         restored_eur = restarted.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
         restored_gbp = restarted.get("/api/v1/account/risk/config?pair=GBP%2FUSD")
 
-    assert default.json()["trailingProfitBufferPips"] == "3"
-    assert eur.json()["trailingProfitBufferPips"] == "3"
-    assert gbp.json()["trailingProfitBufferPips"] == "3"
+    assert default.json()["trailingProfitBufferPips"] == "2"
+    assert eur.json()["trailingProfitBufferPips"] == "2"
+    assert gbp.json()["trailingProfitBufferPips"] == "2"
     assert global_save.json()["trailingProfitBufferPips"] == "4.25"
     assert eur_after_gbp_save.json()["trailingProfitBufferPips"] == "4.25"
     assert gbp_after_save.json()["trailingProfitBufferPips"] == "4.25"
@@ -2425,7 +2406,7 @@ def test_hyperopt_date_download_reports_and_clears_cache(tmp_path, monkeypatch):
 
 
 def test_hyperopt_uses_selected_date_range_instead_of_candle_default(tmp_path, monkeypatch):
-    from datetime import UTC, datetime, timedelta
+    from datetime import datetime, timedelta
     from types import SimpleNamespace
 
     database_path = tmp_path / "date-range-hyperopt.sqlite"
@@ -3038,18 +3019,19 @@ def test_close_endpoint_closes_manual_trade_only(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("scheduled_open", "tradeable", "expected_status"),
+    "trade_extensions",
     [
-        (False, False, "waiting_market"),
-        (True, False, "waiting_pair"),
-        (True, True, "starting"),
+        {"id": "manual-ui-loss"},
+        {"id": "auto-loss", "tag": "auto"},
+        {"id": "external-loss"},
     ],
 )
-def test_trailing_recovery_waits_for_market_and_pair_activation(
-    monkeypatch, tmp_path, scheduled_open, tradeable, expected_status
+def test_trailing_cycle_request_records_reference_without_starting_a_second_manager(
+    monkeypatch,
+    tmp_path,
+    trade_extensions,
 ):
-    modified = []
-    modified_event = threading.Event()
+    modifications = []
 
     class FakeClient:
         def __init__(self, token, account_id, environment):
@@ -3069,7 +3051,9 @@ def test_trailing_recovery_waits_for_market_and_pair_activation(
                     "currentUnits": "1000",
                     "price": "1.1000",
                     "unrealizedPL": "-2.00",
-                    "clientExtensions": {"id": "manual-ui-1"},
+                    "openTime": datetime.now(UTC).isoformat(),
+                    "stopLossOrder": {"price": "1.0900"},
+                    "clientExtensions": trade_extensions,
                 }
             ]
 
@@ -3079,11 +3063,12 @@ def test_trailing_recovery_waits_for_market_and_pair_activation(
                     "Price",
                     (),
                     {
+                        "instrument": "EUR_USD",
                         "spread": Decimal("0.0002"),
                         "bid": Decimal("1.0995"),
                         "ask": Decimal("1.0997"),
                         "time": "2026-10-25T21:00:00+00:00",
-                        "tradeable": tradeable,
+                        "tradeable": False,
                     },
                 )()
             ]
@@ -3110,8 +3095,7 @@ def test_trailing_recovery_waits_for_market_and_pair_activation(
             trailing_stop_loss_distance=None,
             instrument=None,
         ):
-            modified.append((trade_id, trailing_stop_loss_distance, instrument))
-            modified_event.set()
+            modifications.append((trade_id, stop_loss_price, trailing_stop_loss_distance))
             return {"lastTransactionID": "trailing-tx"}
 
     environment = type("Env", (), {"value": "practice"})()
@@ -3120,16 +3104,6 @@ def test_trailing_recovery_waits_for_market_and_pair_activation(
     )()
     monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
     monkeypatch.setattr("freqtrade.forex.api.OandaSettings.from_environment", lambda: settings)
-    monkeypatch.setattr(
-        "freqtrade.forex.api.market_schedule",
-        lambda now=None: {
-            "scheduledOpen": scheduled_open,
-            "nextTransition": "open" if not scheduled_open else "close",
-            "nextTransitionAt": "2026-10-25T21:00:00+00:00",
-            "timezone": "America/New_York",
-            "schedule": "test schedule",
-        },
-    )
     recovery_app = create_app(tmp_path / "trailing-recovery.sqlite")
 
     with TestClient(recovery_app) as test_client:
@@ -3138,20 +3112,143 @@ def test_trailing_recovery_waits_for_market_and_pair_activation(
             headers=_auth_headers(test_client),
         )
         assert response.status_code == 200, response.text
-        assert response.json()["status"] == expected_status
-        assert response.json()["startedAt"] is None
+        assert response.json()["status"] == "monitoring"
+        assert response.json()["startedAt"] is not None
         assert response.json()["selectionPrice"] == "1.0995"
         assert response.json()["selectionPnl"] == "-2.00"
-        if tradeable:
-            assert modified_event.wait(timeout=2)
-            time.sleep(0.02)
-            active_status = recovery_app.state.trailing_recovery_status["manual-loss-1"]
-            assert active_status["status"] == "monitoring"
-            assert active_status["startedAt"] is not None
-            assert active_status["trailingStopActive"] is True
-            assert modified == [("manual-loss-1", "0.0006", "EUR_USD")]
-        else:
-            assert modified == []
+        assert recovery_app.state.trailing_recovery_status["manual-loss-1"]["status"] == "monitoring"
+        assert modifications == []
+
+
+def test_account_trailing_monitor_manages_manual_automatic_and_external_trades(
+    monkeypatch,
+    tmp_path,
+):
+    modifications = []
+    opened_at = datetime.now(UTC).isoformat()
+    trades = [
+        {
+            "id": "manual-long",
+            "instrument": "EUR_USD",
+            "currentUnits": "1000",
+            "price": "1.1000",
+            "unrealizedPL": "10",
+            "openTime": opened_at,
+            "clientExtensions": {"id": "manual-ui-long"},
+        },
+        {
+            "id": "auto-short",
+            "instrument": "EUR_USD",
+            "currentUnits": "-1000",
+            "price": "1.1008",
+            "unrealizedPL": "10",
+            "openTime": opened_at,
+            "tradeClientExtensions": {"id": "auto-short", "tag": "auto"},
+        },
+        {
+            "id": "external-long",
+            "instrument": "EUR_USD",
+            "currentUnits": "500",
+            "price": "1.1000",
+            "unrealizedPL": "5",
+            "openTime": opened_at,
+            "clientExtensions": {"id": "external-trade"},
+        },
+    ]
+
+    class FakeClient:
+        def __init__(self, token, account_id, environment):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def get_open_trades(self):
+            return trades
+
+        async def get_prices(self, instruments):
+            return [
+                SimpleNamespace(
+                    instrument="EUR_USD",
+                    time=opened_at,
+                    bid=Decimal("1.1003"),
+                    ask=Decimal("1.1005"),
+                    spread=Decimal("0.0002"),
+                    tradeable=True,
+                )
+            ]
+
+        async def get_instruments(self, instruments):
+            return [
+                OandaInstrument.from_payload(
+                    {
+                        "name": "EUR_USD",
+                        "pipLocation": -4,
+                        "displayPrecision": 5,
+                        "tradeUnitsPrecision": 0,
+                        "minimumTradeSize": "1",
+                        "minimumTrailingStopDistance": "0.0002",
+                    }
+                )
+            ]
+
+        async def get_candles(self, instrument, granularity, *, count):
+            assert (instrument, granularity) == ("EUR_USD", "M5")
+            return [
+                SimpleNamespace(
+                    complete=True,
+                    high=Decimal("1.1003"),
+                    low=Decimal("1.0999"),
+                    close=Decimal("1.1001"),
+                ),
+                SimpleNamespace(
+                    complete=True,
+                    high=Decimal("1.1004"),
+                    low=Decimal("1.1000"),
+                    close=Decimal("1.1002"),
+                ),
+            ]
+
+        async def modify_trade_orders(
+            self,
+            trade_id,
+            *,
+            stop_loss_price=None,
+            take_profit_price=None,
+            trailing_stop_loss_distance=None,
+            instrument=None,
+        ):
+            modifications.append(
+                (trade_id, stop_loss_price, trailing_stop_loss_distance, instrument)
+            )
+            return {"lastTransactionID": f"trailing-{trade_id}"}
+
+    settings = SimpleNamespace(
+        token="token",
+        account_id="account",
+        environment=SimpleNamespace(value="practice"),
+    )
+    monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
+    monkeypatch.setattr("freqtrade.forex.api.OandaSettings.from_environment", lambda: settings)
+    monkeypatch.setenv(
+        "OANDA_PORTFOLIO_RISK_CONFIG_PATH",
+        str(tmp_path / "portfolio-trailing-cycle.json"),
+    )
+
+    with TestClient(create_app(tmp_path / "account-trailing.sqlite")):
+        deadline = time.monotonic() + 3
+        while len(modifications) < len(trades) and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    assert {item[0] for item in modifications} == {
+        "manual-long",
+        "auto-short",
+        "external-long",
+    }
+    assert all(item[1] is None and item[2] is not None for item in modifications)
 
 
 def test_modify_endpoint_updates_manual_trade_protection_only(monkeypatch):

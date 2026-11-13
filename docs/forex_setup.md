@@ -157,61 +157,58 @@ request.` are retried up to three times after the initial attempt, with increasi
 delays, before the failure is reported. Other authorization errors are not retried;
 verify the selected environment, account, and token permissions if the error persists.
 
-### Adaptive trailing stop
+### Account-wide trailing stop
 
-When the approved revision enables trailing stop loss, the worker first keeps
-the broker's protective fixed stop in place. It activates OANDA's native
-trailing stop when executable profit reaches about 10 pips. If the broker's
-minimum trailing distance requires more room, activation waits until profit
-covers that minimum plus one pip. The initial trailing gap is capped so the
-first step locks at least about one pip when broker limits allow it. On later
-worker cycles (about every 15 seconds), it may reduce that distance using the
-latest completed candles' 14-period Wilder ATR, current profit, and trade age:
+The worker manages every open OANDA trade in the configured account,
+regardless of whether it was opened manually, by automatic execution, or
+outside the dashboard. This protection is independent of Hyperopt's
+`trailingStopLoss` setting; Hyperopt still applies to strategy and backtest
+behavior, not to whether the account-wide manager runs.
 
-- The volatility component caps the approved distance at two ATRs.
-- The profit component gradually expands the distance from half to all of the
-  volatility-adjusted distance as profit grows, saturating at four times the
-  approved stop-loss distance in pips.
-- The age component follows a half-sine wave over the first 24 hours: it starts
-  at half strength, reaches full strength after 12 hours, and contracts back to
-  half strength after 24 hours.
+Configure **Trailing activation offset**, **Trailing gap**, and **Trailing
+distance time cycle** on `/risk`. The offset is the favorable executable
+profit, in pips, needed before the fixed stop is replaced with OANDA's native
+trailing stop. The gap is the base trailing distance. Both must be positive;
+the cycle is 15 to 4320 minutes in 15-minute increments. Defaults are 2 pips
+for offset and gap, and 1440 minutes (24 hours) for the cycle. A saved legacy
+`trailingTimeCycleHours` value is migrated to minutes.
 
-The worker rounds the result up to the instrument's precision and broker
-minimum. Profit progressively expands the gap, while a time-wave multiplier
-starts at half strength, reaches full strength after 12 hours, and contracts
-back to half strength after 24 hours; it then remains in the contracted phase.
-This lets a profitable trade tolerate more movement before the gap gradually
-narrows again. The worker checks for updates on every cycle (about every 15
-seconds) and only submits a change if the resulting stop price advances further
-into profit. Thus a wider gap is allowed only after the market has moved far
-enough to keep the actual stop from moving backwards. The broker continues to
-host the trailing stop; if the broker update fails, the existing order remains
-in place and the failure is reported. Dashboard **Trade monitor** labels fixed
-and trailing protection separately, shows the active stop and trailing gap,
-and displays the latest broker-data sync time.
+The cycle starts at the trade's broker open time. Its first third uses the
+configured offset and gap at 1x. During the middle third they increase
+linearly to 2x, giving a trade more room; during the final third they narrow
+linearly back to 1x. For example, a 45-minute cycle has 15-minute phases and
+configured 2-pip values move through 2, 4, then 2 pips. This multiplier sets
+the profile used by the manager; the actual trailing distance is also shaped
+by current executable profit and volatility. Completed M5 candles provide a
+14-period ATR; the volatility-adjusted distance is capped at two ATRs, while
+profit determines how much of that distance is allowed. OANDA's minimum
+distance and instrument precision are also applied. The worker checks
+positions about every 15 seconds and only updates a trailing order when its
+calculated distance changes and the resulting stop advances further into
+profit; it will not widen the order in a way that moves the stop backwards.
+
+An existing fixed stop remains in place until the activation threshold is
+reached. A trade with no fixed stop receives an emergency fixed stop while
+waiting for activation. If the quote is not tradeable, no protection update
+or cycle-based close is submitted. At or after one cycle, a trade with
+non-negative unrealized P/L is closed. A losing trade is not force-closed at
+that point; after more than two cycles it is closed only when its executable
+price is within 2 pips of entry. Broker confirmation is required for a close;
+otherwise the position remains open and the error is logged.
+
+Dashboard **Trade monitor** labels fixed and trailing protection separately,
+shows the active stop and trailing gap, and displays the latest broker-data
+sync time.
 
 ### Dashboard trailing recovery
 
-For a losing position, **Trade monitor → Close → Try 15-minute trailing
-recovery** is enabled by default. It records the executable-side broker price
-and P/L at selection, including the broker quote timestamp. If the weekly FX
-market is closed, it waits for the scheduled New York market open; after that,
-it also waits until the specific instrument reports `tradeable` before placing
-a broker-native trailing stop or starting the timer. Thus a closed market or
-inactive pair does not consume the 10- or 15-minute monitoring window.
-
-The timer counts only intervals when both the FX session is scheduled open and
-the selected instrument is tradeable; it pauses again if either condition
-stops being true. At 10 active minutes, the position is closed unless P/L is
-better than at activation and has also improved over the most recent active
-minute. A clearly improving position gets five more active minutes of
-trailing-distance tightening; afterward, the broker-hosted trailing stop
-remains active. The Trade monitor's **Close** column compares the current or
-final executable price and P/L with the values recorded when recovery was
-selected, marking whether the exit price improved, worsened, or stayed
-unchanged. This comparison is informational and cannot guarantee a better
-execution price. Manual dashboard positions are Practice-only; a Live
-automatic position requires an administrator to start recovery.
+For a losing position, **Trade monitor → Close → Try trailing recovery**
+records the executable-side broker price and P/L at selection, including the
+broker quote timestamp. It does not start a separate 10- or 15-minute timer
+and does not control the trailing stop: all open positions are already
+managed by the account-wide cycle above. The status shows the position's cycle
+phase and protection state. Its price/P&L comparison is informational and
+cannot guarantee a better execution price.
 
 In **Dashboard → Broker positions → Trade monitor**, expand **Details** on a
 position to see its trailing time multiplier beside the OANDA mid-price range

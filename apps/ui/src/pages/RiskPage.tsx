@@ -134,6 +134,15 @@ export function RiskPage() {
   const portfolioConfigQuery = useQuery({ queryKey: ['portfolio-risk-config'], queryFn: getPortfolioRiskConfig, retry: false })
   const [portfolioDraft, setPortfolioDraft] = useState<PortfolioRiskConfig | null>(null)
   const portfolioConfig = portfolioDraft ?? portfolioConfigQuery.data
+  const trailingSettingsValid = Boolean(portfolioConfig
+    && Number.isFinite(Number(portfolioConfig.trailingActivationOffsetPips))
+    && Number(portfolioConfig.trailingActivationOffsetPips) > 0
+    && Number.isFinite(Number(portfolioConfig.trailingGapPips))
+    && Number(portfolioConfig.trailingGapPips) > 0
+    && Number.isInteger(portfolioConfig.trailingTimeCycleMinutes)
+    && portfolioConfig.trailingTimeCycleMinutes >= 15
+    && portfolioConfig.trailingTimeCycleMinutes <= 4320
+    && portfolioConfig.trailingTimeCycleMinutes % 15 === 0)
   const portfolioMutation = useMutation({
     mutationFn: savePortfolioRiskConfig,
     onSuccess: async (saved) => {
@@ -709,8 +718,9 @@ export function RiskPage() {
                   ? `Book row · ${portfolioConfig.orderBookLevel}`
                   : ENTRY_PRICE_SOURCES.find((source) => source.value === portfolioConfig.entryPriceSource)?.label ?? 'Not set'}</strong>
               </div>
-              <div><span>Trailing cycle</span><strong>{portfolioConfig.trailingTimeCycleHours} hours</strong></div>
-              <div><span>Profit buffer</span><strong>{portfolioConfig.trailingProfitBufferPips} pips</strong></div>
+              <div><span>Trailing cycle</span><strong>{portfolioConfig.trailingTimeCycleMinutes} min</strong></div>
+              <div><span>Activation offset</span><strong>{portfolioConfig.trailingActivationOffsetPips} pips</strong></div>
+              <div><span>Initial gap</span><strong>{portfolioConfig.trailingGapPips} pips</strong></div>
             </div>
             <button
               id="portfolio-risk-controls-toggle"
@@ -847,51 +857,72 @@ export function RiskPage() {
             <div className="portfolio-risk-control portfolio-risk-cycle-control">
               <label htmlFor="account-trailing-time-cycle">
                 <span>Trailing distance time cycle</span>
-                <strong>{portfolioConfig.trailingTimeCycleHours} hours</strong>
+                <strong>{portfolioConfig.trailingTimeCycleMinutes} minutes</strong>
               </label>
               <input
                 id="account-trailing-time-cycle"
-                type="range"
-                min="1"
-                max="72"
-                step="1"
-                value={portfolioConfig.trailingTimeCycleHours}
+                type="number"
+                min="15"
+                max="4320"
+                step="15"
+                value={portfolioConfig.trailingTimeCycleMinutes}
                 onChange={(event) => setPortfolioDraft({
                   ...portfolioConfig,
-                  trailingTimeCycleHours: Number(event.target.value),
+                  trailingTimeCycleMinutes: Number(event.target.value),
                 })}
                 aria-describedby="account-trailing-time-cycle-help"
               />
               <small id="account-trailing-time-cycle-help">
-                Sets the full cycle for every automated trailing stop: the time multiplier starts at 50%, peaks halfway through, and returns to 50% at the selected duration. Choose 1–72 hours, then save portfolio settings.
+                Starts at trade open. In the first third values stay at base; in the middle third they rise to 2×; in the final third they return to base. At cycle end, breakeven or profitable positions close. Losing positions stay protected and may close after two cycles only when price is within 2 pips of entry. Use 15-minute steps (15–4320 minutes).
               </small>
             </div>
             <div className="portfolio-risk-control portfolio-risk-buffer-control">
-              <label htmlFor="account-trailing-profit-buffer">
-                <span>Open-trade trailing profit buffer</span>
-                <strong>{portfolioConfig.trailingProfitBufferPips} pips</strong>
+              <label htmlFor="account-trailing-activation-offset">
+                <span>Trailing activation offset (open-trade profit buffer)</span>
+                <strong>{portfolioConfig.trailingActivationOffsetPips} pips</strong>
               </label>
               <input
-                id="account-trailing-profit-buffer"
-                aria-label="Account-wide open-trade trailing profit buffer in pips"
-                type="range"
+                id="account-trailing-activation-offset"
+                aria-label="Account-wide trailing activation offset in pips"
+                type="number"
                 min="0.1"
-                max={Math.max(100, Math.ceil((Number(portfolioConfig.trailingProfitBufferPips) || 0) / 100) * 100 + 100)}
+                max="10000"
                 step="0.1"
-                value={portfolioConfig.trailingProfitBufferPips}
+                value={portfolioConfig.trailingActivationOffsetPips}
                 onChange={(event) => setPortfolioDraft({
                   ...portfolioConfig,
-                  trailingProfitBufferPips: event.target.value,
+                  trailingActivationOffsetPips: event.target.value,
                 })}
               />
-              <small>
-                Adds this many pips beyond OANDA's minimum trailing distance before activation and keeps the nominal stop this far into profit. Applies to every pair when approved Hyperopt has trailing enabled; it does not enable trailing.
+              <small id="account-trailing-activation-offset-help">
+                Minimum favorable move required before trailing activates. It follows the same 1×→2×→1× time curve and is raised to OANDA's minimum where necessary.
+              </small>
+              <label htmlFor="account-trailing-gap">
+                <span>Initial trailing gap</span>
+                <strong>{portfolioConfig.trailingGapPips} pips</strong>
+              </label>
+              <input
+                id="account-trailing-gap"
+                aria-label="Account-wide initial trailing gap in pips"
+                type="number"
+                min="0.1"
+                max="10000"
+                step="0.1"
+                value={portfolioConfig.trailingGapPips}
+                onChange={(event) => setPortfolioDraft({
+                  ...portfolioConfig,
+                  trailingGapPips: event.target.value,
+                })}
+              />
+              <small id="account-trailing-gap-help">
+                The live gap also responds to profit and 5-minute ATR. The time curve may widen the broker stop in the middle phase; OANDA's minimum gap always applies.
               </small>
             </div>
             <div className="portfolio-risk-actions">
-              <button className="secondary-action" type="button" disabled={portfolioMutation.isPending} onClick={() => portfolioMutation.mutate(portfolioConfig)}>{portfolioMutation.isPending ? 'Saving…' : '💾 Save portfolio settings'}</button>
-              <button className={portfolioConfig.stopped ? 'primary-action' : 'risk-emergency-button'} type="button" disabled={portfolioMutation.isPending} onClick={() => portfolioMutation.mutate({ ...portfolioConfig, stopped: !portfolioConfig.stopped, stopReason: !portfolioConfig.stopped ? 'Manually stopped from the portfolio risk panel' : null })}>{portfolioConfig.stopped ? '▶ Resume trading' : '⛔ Stop new trades'}</button>
+              <button className="secondary-action" type="button" disabled={portfolioMutation.isPending || !trailingSettingsValid} onClick={() => portfolioMutation.mutate(portfolioConfig)}>{portfolioMutation.isPending ? 'Saving…' : '💾 Save portfolio settings'}</button>
+              <button className={portfolioConfig.stopped ? 'primary-action' : 'risk-emergency-button'} type="button" disabled={portfolioMutation.isPending || !trailingSettingsValid} onClick={() => portfolioMutation.mutate({ ...portfolioConfig, stopped: !portfolioConfig.stopped, stopReason: !portfolioConfig.stopped ? 'Manually stopped from the portfolio risk panel' : null })}>{portfolioConfig.stopped ? '▶ Resume trading' : '⛔ Stop new trades'}</button>
             </div>
+            {!trailingSettingsValid && <small className="portfolio-risk-feedback negative" role="alert">Use positive pip distances and a 15-minute cycle between 15 and 4320 minutes.</small>}
             {portfolioMutation.isSuccess && <small className="portfolio-risk-feedback positive">✅ Portfolio risk settings saved</small>}
             {portfolioMutation.isError && <small className="portfolio-risk-feedback negative">⚠️ {portfolioMutation.error instanceof Error ? portfolioMutation.error.message : 'Save failed'}</small>}
               </div>

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import math
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, ROUND_UP, Decimal, InvalidOperation
@@ -567,9 +566,6 @@ class OandaAutoStrategyExecutor:
         candle_time = pd.Timestamp(last_candle["date"]).isoformat()
         risk = self.risk_configs.get(pair, {})
         panel_stop_loss = risk.get("stopLoss")
-        trailing_stop_loss = (
-            parameters.get("trailingStopLoss") is True
-        )
         if (
             panel_stop_loss is None
             or not str(panel_stop_loss).strip()
@@ -624,21 +620,6 @@ class OandaAutoStrategyExecutor:
             close_result["signalPrice"] = str(last_candle["close"])
             return close_result
 
-        trailing_result = await self._activate_profit_trailing_stop(
-            pair,
-            timeframe,
-            instrument,
-            candle_time,
-            [trade for trade in automated_trades if trade in open_trades],
-            price,
-            parameters,
-            risk.get("trailingProfitBufferPips", "3"),
-            risk.get("trailingTimeCycleHours", 24),
-            candles,
-        )
-        if trailing_result is not None:
-            trailing_result["signalPrice"] = str(last_candle["close"])
-            return trailing_result
         if self.last_processed.get(instrument) == candle_time:
             return {
                 "pair": pair,
@@ -697,9 +678,7 @@ class OandaAutoStrategyExecutor:
             risk,
             account,
             price,
-            parameters,
             signal_price=str(last_candle["close"]),
-            trailing_stop_loss=trailing_stop_loss,
         )
 
     async def _entry_side_rejection(
@@ -791,20 +770,16 @@ class OandaAutoStrategyExecutor:
         risk: dict[str, Any],
         account: Any,
         price: OandaPrice,
-        parameters: dict[str, Any],
         *,
         signal_price: str,
-        trailing_stop_loss: bool,
     ) -> dict[str, object]:
-        approved_stop_loss = parameters.get("stopLoss")
         try:
-            stop_price, take_profit, units, _ = await self._protected_order_size(
+            stop_price, take_profit, units = await self._protected_order_size(
                 pair,
                 side,
                 risk,
                 account,
                 price,
-                trailing_stop_loss=approved_stop_loss if trailing_stop_loss else None,
             )
         except (AutoExecutionError, OandaAPIError, OSError, InvalidOperation, ValueError) as exc:
             return {
@@ -889,94 +864,6 @@ class OandaAutoStrategyExecutor:
             "clientOrderId": client_order_id,
         }
 
-    async def _activate_profit_trailing_stop(
-        self,
-        pair: str,
-        timeframe: str,
-        instrument: str,
-        candle_time: str,
-        automated_trades: list[dict[str, Any]],
-        price: OandaPrice,
-        parameters: dict[str, Any],
-        profit_buffer_pips: object,
-        trailing_time_cycle_hours: object,
-        candles: pd.DataFrame,
-    ) -> dict[str, object] | None:
-        if not automated_trades or parameters.get("trailingStopLoss") is not True:
-            return None
-        trailing = parameters.get("stopLoss")
-        if not isinstance(trailing, dict) or trailing.get("mode") != "pips":
-            raise AutoExecutionError(
-                f"Approved trailing stop for {pair} must use the Hyperopt pips distance"
-            )
-        try:
-            trailing_pips = Decimal(str(trailing.get("value", "")))
-        except (InvalidOperation, TypeError, ValueError) as exc:
-            raise AutoExecutionError(
-                f"Approved trailing-stop settings for {pair} are invalid"
-            ) from exc
-        if not trailing_pips.is_finite() or trailing_pips <= 0:
-            raise AutoExecutionError(f"Approved trailing-stop distance for {pair} must be positive")
-        profit_buffer = _positive_decimal(
-            profit_buffer_pips,
-            f"Trailing profit buffer for {pair}",
-        )
-        time_cycle_hours = _positive_decimal(
-            trailing_time_cycle_hours,
-            f"Trailing time cycle for {pair}",
-        )
-        if time_cycle_hours != time_cycle_hours.to_integral_value() or time_cycle_hours > 72:
-            raise AutoExecutionError(
-                f"Trailing time cycle for {pair} must be a whole number from 1 to 72 hours"
-            )
-
-        metadata_values = await self.client.get_instruments((instrument,))
-        if not metadata_values:
-            raise AutoExecutionError(f"OANDA instrument metadata is unavailable for {pair}")
-        metadata = metadata_values[0]
-        distance = _oanda_trailing_distance(trailing_pips, metadata)
-        for trade in automated_trades:
-            update = _adaptive_trailing_stop_update(
-                trade,
-                price,
-                metadata,
-                distance,
-                candles,
-                profit_buffer,
-                time_cycle_hours,
-            )
-            if update is None:
-                continue
-            old_distance, formatted_distance = update
-            try:
-                await self.client.modify_trade_orders(
-                    str(trade.get("id", "")),
-                    trailing_stop_loss_distance=formatted_distance,
-                    instrument=instrument,
-                )
-            except (OandaAPIError, OSError, InvalidOperation, ValueError) as exc:
-                return {
-                    "pair": pair,
-                    "timeframe": timeframe,
-                    "signal": "—",
-                    "candleTime": candle_time,
-                    "status": "trailing_update_failed",
-                    "reason": str(exc),
-                }
-            return {
-                "pair": pair,
-                "timeframe": timeframe,
-                "signal": "—",
-                "candleTime": candle_time,
-                "status": "trailing_updated" if old_distance is not None else "trailing_activated",
-                "tradeId": trade.get("id"),
-                "trailingStopLossDistance": formatted_distance,
-                "previousTrailingStopLossDistance": (
-                    str(old_distance) if old_distance is not None else None
-                ),
-            }
-        return None
-
     def _mark_processed(self, instrument: str, candle_time: str) -> None:
         self.last_processed[instrument] = candle_time
         if self.checkpoint:
@@ -989,9 +876,7 @@ class OandaAutoStrategyExecutor:
         risk: dict[str, object],
         account: Any,
         price: OandaPrice,
-        *,
-        trailing_stop_loss: object | None = None,
-    ) -> tuple[Decimal, Decimal | None, int, Decimal | None]:
+    ) -> tuple[Decimal, Decimal | None, int]:
         instrument_metadata = await self.client.get_instruments((price.instrument,))
         if not instrument_metadata:
             raise AutoExecutionError(f"OANDA instrument metadata is unavailable for {pair}")
@@ -1149,25 +1034,7 @@ class OandaAutoStrategyExecutor:
                 f"{pair} risk size, available market depth, or OANDA instrument limits "
                 "are below the minimum trade size"
             )
-        trailing_distance: Decimal | None = None
-        if trailing_stop_loss is not None:
-            if not isinstance(trailing_stop_loss, dict):
-                raise AutoExecutionError("Approved trailing-stop settings are invalid")
-            mode = trailing_stop_loss.get("mode")
-            try:
-                value = Decimal(str(trailing_stop_loss.get("value", "")))
-            except (InvalidOperation, TypeError, ValueError) as exc:
-                raise AutoExecutionError("Approved trailing-stop distance is invalid") from exc
-            if not value.is_finite() or value <= 0:
-                raise AutoExecutionError("Approved trailing-stop distance must be positive")
-            if mode != "pips":
-                raise AutoExecutionError("OANDA trailing stops must be configured in pips")
-            trailing_distance = _oanda_trailing_distance(value, metadata)
-        if units < int(metadata.minimum_trade_size):
-            raise AutoExecutionError(
-                f"{pair} risk size or available market depth is below OANDA's minimum trade size"
-            )
-        return stop_price, take_profit, units, trailing_distance
+        return stop_price, take_profit, units
 
     async def _close_on_strategy_exit(
         self,
@@ -1584,169 +1451,6 @@ def _depth_execution_price(price: OandaPrice, side: str, units: int) -> Decimal:
     if remaining > 0:
         raise AutoExecutionError("OANDA order-book depth is below the calculated order size")
     return notional / Decimal(units)
-
-
-def _oanda_trailing_distance(value: Decimal, instrument: OandaInstrument) -> Decimal:
-    try:
-        return instrument.round_trailing_stop_distance(value * instrument.pip_size)
-    except ValueError as exc:
-        raise AutoExecutionError(str(exc)) from exc
-
-
-def _adaptive_trailing_stop_update(
-    trade: dict[str, Any],
-    price: OandaPrice,
-    instrument: OandaInstrument,
-    base_distance: Decimal,
-    candles: pd.DataFrame,
-    profit_buffer_pips: Decimal,
-    trailing_time_cycle_hours: Decimal,
-) -> tuple[Decimal | None, str] | None:
-    try:
-        entry = Decimal(str(trade.get("price", "")))
-    except (InvalidOperation, TypeError, ValueError) as exc:
-        raise AutoExecutionError("OANDA returned an invalid trailing-stop entry price") from exc
-    if not entry.is_finite() or entry <= 0:
-        raise AutoExecutionError("OANDA returned an invalid trailing-stop entry price")
-
-    side = _trade_side(trade)
-    executable_price = price.bid if side == "long" else price.ask
-    profit_pips = max(
-        Decimal(0),
-        (executable_price - entry if side == "long" else entry - executable_price)
-        / instrument.pip_size,
-    )
-    existing_trailing = trade.get("trailingStopLossOrder")
-    previous_stop_price: Decimal | None = None
-    precision_step = Decimal(1).scaleb(-instrument.display_precision)
-    minimum_distance = instrument.round_trailing_stop_distance(
-        max(
-            precision_step,
-            instrument.minimum_trailing_stop_distance or Decimal(0),
-        )
-    )
-    activation_profit_pips = minimum_distance / instrument.pip_size + profit_buffer_pips
-    if existing_trailing is not None:
-        if not isinstance(existing_trailing, dict):
-            return None
-        try:
-            old_distance = Decimal(str(existing_trailing.get("distance", "")))
-            previous_stop_price = Decimal(
-                str(existing_trailing.get("trailingStopValue", ""))
-            )
-        except (InvalidOperation, TypeError, ValueError):
-            return None
-        if (
-            not old_distance.is_finite()
-            or old_distance <= 0
-            or not previous_stop_price.is_finite()
-            or previous_stop_price <= 0
-        ):
-            return None
-    else:
-        if profit_pips < activation_profit_pips:
-            return None
-        old_distance = None
-
-    adaptive_distance = _adaptive_trailing_distance(
-        base_distance,
-        candles,
-        instrument,
-        profit_pips=profit_pips,
-        age_hours=_trade_age_hours(trade, price.time),
-        time_cycle_hours=trailing_time_cycle_hours,
-    )
-    profit_tightening_cap = (
-        (profit_pips - profit_buffer_pips)
-        * instrument.pip_size
-        / precision_step
-    ).to_integral_value(rounding=ROUND_DOWN) * precision_step
-    adaptive_distance = max(
-        minimum_distance,
-        min(adaptive_distance, profit_tightening_cap),
-    )
-    formatted_distance = instrument.format_trailing_stop_distance(adaptive_distance)
-    if previous_stop_price is not None:
-        next_stop_price = (
-            executable_price - Decimal(formatted_distance)
-            if side == "long"
-            else executable_price + Decimal(formatted_distance)
-        )
-        if (
-            next_stop_price <= previous_stop_price
-            if side == "long"
-            else next_stop_price >= previous_stop_price
-        ):
-            return None
-    return old_distance, formatted_distance
-
-
-def _trade_age_hours(trade: dict[str, Any], observed_at: str) -> Decimal:
-    opened_at_value = trade.get("openTime")
-    if not opened_at_value:
-        return Decimal(0)
-    try:
-        opened_at = datetime.fromisoformat(str(opened_at_value))
-        observed = datetime.fromisoformat(observed_at)
-    except ValueError:
-        return Decimal(0)
-    if opened_at.tzinfo is None:
-        opened_at = opened_at.replace(tzinfo=UTC)
-    if observed.tzinfo is None:
-        observed = observed.replace(tzinfo=UTC)
-    elapsed_seconds = max(0.0, (observed - opened_at).total_seconds())
-    return Decimal(str(elapsed_seconds / 3600))
-
-
-def _adaptive_trailing_distance(
-    base_distance: Decimal,
-    candles: pd.DataFrame,
-    instrument: OandaInstrument,
-    *,
-    profit_pips: Decimal,
-    age_hours: Decimal,
-    time_cycle_hours: Decimal = Decimal(24),
-) -> Decimal:
-    if len(candles) < 2:
-        raise AutoExecutionError(
-            "At least two completed candles are required for trailing-stop ATR"
-        )
-    high = candles["high"].astype(float)
-    low = candles["low"].astype(float)
-    close = candles["close"].astype(float)
-    true_range = pd.concat(
-        (
-            high - low,
-            (high - close.shift()).abs(),
-            (low - close.shift()).abs(),
-        ),
-        axis=1,
-    ).max(axis=1)
-    atr = true_range.ewm(alpha=1 / 14, adjust=False, min_periods=2).mean().iloc[-1]
-    if not math.isfinite(atr) or atr <= 0:
-        raise AutoExecutionError("A valid ATR could not be calculated for the trailing stop")
-
-    volatility_distance = Decimal(str(atr)) * 2
-    volatility_adjusted_distance = min(base_distance, volatility_distance)
-    base_pips = base_distance / instrument.pip_size
-    profit_progress = min(
-        max(Decimal(0), profit_pips) / (base_pips * 4),
-        Decimal(1),
-    )
-    profit_factor = Decimal("0.5") + Decimal("0.5") * profit_progress
-    if not time_cycle_hours.is_finite() or time_cycle_hours <= 0:
-        raise AutoExecutionError("Trailing time cycle must be positive")
-    wave_progress = min(max(Decimal(0), age_hours), time_cycle_hours) / time_cycle_hours
-    wave_value = (
-        0.0
-        if wave_progress in {Decimal(0), Decimal(1)}
-        else math.sin(math.pi * float(wave_progress))
-    )
-    age_factor = Decimal("0.5") + Decimal("0.5") * Decimal(str(wave_value))
-    return min(
-        base_distance,
-        volatility_adjusted_distance * profit_factor * age_factor,
-    )
 
 
 def _reported_units(units: Decimal) -> int | str:

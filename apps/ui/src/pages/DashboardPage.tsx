@@ -205,39 +205,52 @@ function formatTradeAge(hours: number | null): string {
   return days > 0 ? `${days}d ${remainingHours}h elapsed` : `${Math.floor(hours)}h elapsed`
 }
 
-function formatCycleDuration(hours: number): string {
-  if (hours < 1) return `${Math.round(hours * 60)}m`
-  if (hours % 1 !== 0) return `${Math.round(hours * 60)}m`
-  const days = Math.floor(hours / 24)
-  const remainingHours = Math.floor(hours % 24)
+function formatCycleDuration(minutes: number): string {
+  if (minutes < 60) return `${Math.round(minutes)}m`
+  const days = Math.floor(minutes / 1440)
+  const remainingMinutes = Math.round(minutes % 1440)
+  const remainingHours = Math.floor(remainingMinutes / 60)
+  const minutesAfterHours = remainingMinutes % 60
   return days > 0
-    ? remainingHours > 0 ? `${days}d ${remainingHours}h` : `${days}d`
-    : `${hours}h`
+    ? `${days}d${remainingHours > 0 ? ` ${remainingHours}h` : ''}${minutesAfterHours > 0 ? ` ${minutesAfterHours}m` : ''}`
+    : `${remainingHours}h${minutesAfterHours > 0 ? ` ${minutesAfterHours}m` : ''}`
+}
+
+function trailingTimeMultiplier(elapsedMinutes: number, cycleMinutes: number): number {
+  const phaseMinutes = cycleMinutes / 3
+  if (elapsedMinutes <= phaseMinutes) return 1
+  if (elapsedMinutes <= phaseMinutes * 2) {
+    return 1 + (elapsedMinutes - phaseMinutes) / phaseMinutes
+  }
+  if (elapsedMinutes <= cycleMinutes) {
+    return 2 - (elapsedMinutes - phaseMinutes * 2) / phaseMinutes
+  }
+  return 1
 }
 
 function TradeCycleChart({
   ageHours,
   closed,
-  cycleHours,
+  cycleMinutes,
 }: {
   ageHours: number | null
   closed: boolean
-  cycleHours: number
+  cycleMinutes: number
 }) {
   const width = 360
   const left = 30
   const right = 340
   const top = 18
   const bottom = 105
-  const x = (hour: number) => left + (hour / cycleHours) * (right - left)
-  const y = (factor: number) => bottom - ((factor - 0.5) / 0.5) * (bottom - top)
+  const phaseMinutes = cycleMinutes / 3
+  const x = (minute: number) => left + (minute / cycleMinutes) * (right - left)
+  const y = (factor: number) => bottom - (factor - 1) * (bottom - top)
   const wave = Array.from({ length: 49 }, (_, index) => {
-    const hour = cycleHours * index / 48
-    const factor = 0.5 + 0.5 * Math.sin(Math.PI * hour / cycleHours)
-    return `${index === 0 ? 'M' : 'L'} ${x(hour)} ${y(factor)}`
+    const minute = cycleMinutes * index / 48
+    return `${index === 0 ? 'M' : 'L'} ${x(minute)} ${y(trailingTimeMultiplier(minute, cycleMinutes))}`
   }).join(' ')
-  const elapsed = Math.min(ageHours ?? 0, cycleHours)
-  const factor = ageHours === null ? null : 0.5 + 0.5 * Math.sin(Math.PI * elapsed / cycleHours)
+  const elapsed = Math.min((ageHours ?? 0) * 60, cycleMinutes)
+  const factor = ageHours === null ? null : trailingTimeMultiplier(elapsed, cycleMinutes)
   const markerX = x(elapsed)
   const markerY = factor === null ? null : y(factor)
   const label = factor === null
@@ -245,7 +258,7 @@ function TradeCycleChart({
     : `${closed ? 'At close' : 'Now'}: ${Math.round(factor * 100)}% time multiplier after ${formatTradeAge(ageHours)}`
 
   return (
-    <svg className="trade-cycle-chart" viewBox={`0 0 ${width} 132`} role="img" aria-label={`Adaptive trailing time multiplier. ${label}. It starts at 50 percent, peaks at 100 percent after ${formatCycleDuration(cycleHours / 2)}, then returns to 50 percent after ${formatCycleDuration(cycleHours)}.`}>
+    <svg className="trade-cycle-chart" viewBox={`0 0 ${width} 132`} role="img" aria-label={`Adaptive trailing time multiplier. ${label}. It stays at 100 percent for the first third, peaks at 200 percent after ${formatCycleDuration(phaseMinutes * 2)}, then returns to 100 percent after ${formatCycleDuration(cycleMinutes)}.`}>
       <title>Trailing distance time cycle</title>
       <line className="trade-chart-grid" x1={left} x2={right} y1={top} y2={top} />
       <line className="trade-chart-grid" x1={left} x2={right} y1={bottom} y2={bottom} />
@@ -256,11 +269,12 @@ function TradeCycleChart({
           <circle className="trade-cycle-marker" cx={markerX} cy={markerY} r="5" />
         </>
       )}
-      <text className="trade-chart-axis" x={left - 7} y={top + 4} textAnchor="end">100%</text>
-      <text className="trade-chart-axis" x={left - 7} y={bottom + 4} textAnchor="end">50%</text>
+      <text className="trade-chart-axis" x={left - 7} y={top + 4} textAnchor="end">200%</text>
+      <text className="trade-chart-axis" x={left - 7} y={bottom + 4} textAnchor="end">100%</text>
       <text className="trade-chart-axis" x={left} y="126" textAnchor="middle">Open</text>
-      <text className="trade-chart-axis" x={x(cycleHours / 2)} y="126" textAnchor="middle">{formatCycleDuration(cycleHours / 2)}</text>
-      <text className="trade-chart-axis" x={right} y="126" textAnchor="middle">{formatCycleDuration(cycleHours)}</text>
+      <text className="trade-chart-axis" x={x(phaseMinutes)} y="126" textAnchor="middle">{formatCycleDuration(phaseMinutes)}</text>
+      <text className="trade-chart-axis" x={x(phaseMinutes * 2)} y="126" textAnchor="middle">{formatCycleDuration(phaseMinutes * 2)}</text>
+      <text className="trade-chart-axis" x={right} y="126" textAnchor="middle">{formatCycleDuration(cycleMinutes)}</text>
     </svg>
   )
 }
@@ -398,12 +412,12 @@ function TradeDetailsPanel({
   trade,
   accountCurrency,
   now,
-  cycleHours,
+  cycleMinutes,
 }: {
   trade: BrokerTrade
   accountCurrency: string
   now: number
-  cycleHours: number
+  cycleMinutes: number
 }) {
   const historyQuery = useQuery({
     queryKey: ['trade-price-history', trade.id, trade.openedAt, trade.closedAt],
@@ -440,10 +454,10 @@ function TradeDetailsPanel({
         <section className="trade-detail-chart-block">
           <div className="trade-detail-chart-heading">
             <div><h5>Trailing distance cycle</h5><p>Time multiplier; profit and volatility also shape the live gap.</p></div>
-            <strong>{ageHours === null ? '—' : `${Math.round((0.5 + 0.5 * Math.sin(Math.PI * Math.min(ageHours, cycleHours) / cycleHours)) * 100)}%`}</strong>
+            <strong>{ageHours === null ? '—' : `${Math.round(trailingTimeMultiplier(ageHours * 60, cycleMinutes) * 100)}%`}</strong>
           </div>
-          <TradeCycleChart ageHours={ageHours} closed={trade.status === 'closed'} cycleHours={cycleHours} />
-          <p className="trade-chart-caption">Half strength at open · peak at {formatCycleDuration(cycleHours / 2)} · returns to half at {formatCycleDuration(cycleHours)}</p>
+          <TradeCycleChart ageHours={ageHours} closed={trade.status === 'closed'} cycleMinutes={cycleMinutes} />
+          <p className="trade-chart-caption">Base gap at open · peaks at {formatCycleDuration(cycleMinutes * 2 / 3)} · returns to base at {formatCycleDuration(cycleMinutes)}</p>
         </section>
         <section className="trade-detail-chart-block">
           <div className="trade-detail-chart-heading">
@@ -507,27 +521,24 @@ function formatExecutionResultStatus(status: string): { label: string; icon: str
   }
 }
 
-function formatTrailingRecoveryStatus(position: BrokerTrade): string | null {
+function formatTrailingRecoveryStatus(
+  position: BrokerTrade,
+  cycleMinutes: number,
+): string | null {
   const recovery = position.trailingRecovery
   if (!recovery) return null
-  if (recovery.status === 'starting') return '🔄 Checking live market and pair availability…'
-  if (recovery.status === 'waiting_market') {
-    const openAt = recovery.nextMarketOpenAt
-      ? new Date(recovery.nextMarketOpenAt).toLocaleString()
-      : null
-    return `🌙 Waiting for market open${openAt ? ` · ${openAt}` : ''} · timer paused`
-  }
-  if (recovery.status === 'waiting_pair') return '⏳ Waiting for pair to become tradeable · timer paused'
-  if (recovery.status === 'monitoring' || recovery.status === 'extended') {
-    const remainingSeconds = Math.max(0, 900 - recovery.elapsedSeconds)
+  if (recovery.status === 'monitoring') {
+    const remainingSeconds = Math.max(0, cycleMinutes * 60 - recovery.elapsedSeconds)
     const minutes = Math.floor(remainingSeconds / 60)
     const seconds = remainingSeconds % 60
-    return `⏱️ ${recovery.status === 'extended' ? 'Final 5 active market min' : 'Trailing monitor'} · ${minutes}:${String(seconds).padStart(2, '0')} active time left`
+    return `⏱️ Account trailing cycle · ${minutes}:${String(seconds).padStart(2, '0')} to cycle end`
   }
-  if (recovery.status === 'completed') return '✅ 15 active market min complete · broker trailing active'
+  if (recovery.status === 'extended') return '⏳ Cycle elapsed · waiting for the configured close condition'
+  if (recovery.status === 'starting') return '🔄 Connecting to account-wide trailing management…'
   if (recovery.status === 'closed') return `🔒 ${recovery.message}`
-  if (recovery.status === 'interrupted') return '⚠️ Monitor stopped · broker trailing remains active'
-  return `⚠️ Trailing recovery failed: ${recovery.message}`
+  if (recovery.status === 'completed') return '✅ Cycle complete · broker trailing remains active'
+  if (recovery.status === 'interrupted') return '⚠️ Request monitor stopped · broker trailing remains active'
+  return `⚠️ Trailing management failed: ${recovery.message}`
 }
 
 function formatTrailingRecoveryOutcome(
@@ -1557,7 +1568,10 @@ export function DashboardPage() {
                           )}
                           {position.trailingRecovery && (
                             <small className={position.trailingRecovery.status === 'failed' || position.trailingRecovery.status === 'interrupted' ? 'negative' : 'trailing-recovery-status'}>
-                              {formatTrailingRecoveryStatus(position)}
+                              {formatTrailingRecoveryStatus(
+                                position,
+                                portfolioRiskQuery.data?.config.trailingTimeCycleMinutes ?? 1440,
+                              )}
                             </small>
                           )}
                           {position.trailingRecovery && (
@@ -1595,7 +1609,10 @@ export function DashboardPage() {
                         {position.trailingRecovery && (
                           <div className="trade-close-recovery">
                             <small className={position.trailingRecovery.status === 'failed' || position.trailingRecovery.status === 'interrupted' ? 'negative' : 'trailing-recovery-status'}>
-                              {formatTrailingRecoveryStatus(position)}
+                              {formatTrailingRecoveryStatus(
+                                position,
+                                portfolioRiskQuery.data?.config.trailingTimeCycleMinutes ?? 1440,
+                              )}
                             </small>
                             <small className={position.trailingRecovery.priceImproved === false ? 'negative' : position.trailingRecovery.priceImproved === true ? 'positive' : 'trailing-recovery-status'}>
                               {formatTrailingRecoveryOutcome(position, positionsQuery.data?.accountCurrency)}
@@ -1611,7 +1628,7 @@ export function DashboardPage() {
                             trade={position}
                             accountCurrency={positionsQuery.data?.accountCurrency ?? account?.accountCurrency ?? ''}
                             now={clockNow}
-                            cycleHours={portfolioRiskQuery.data?.config.trailingTimeCycleHours ?? 24}
+                            cycleMinutes={portfolioRiskQuery.data?.config.trailingTimeCycleMinutes ?? 1440}
                           />
                         </td>
                       </tr>
@@ -2203,10 +2220,10 @@ export function DashboardPage() {
             <h3>Close {closeTarget.symbol} {closeTarget.side}?</h3>
             {Number(closeTarget.pnl) < 0 && (
               <>
-                <p>This position is currently losing ({closeTarget.pnl}). Start a 15-minute broker trailing-stop attempt instead of closing immediately. The initial gap uses the live spread (at least one pip and the broker minimum) and tightens as price recovers. Once P/L is positive and price has moved far enough, the gap tightens to a one-pip/broker-minimum distance to help lock in a small profit. If P/L is not better than the start and rising over the final minute at minute 10, it will be closed. Otherwise, gap updates continue for 5 more minutes and the broker trailing stop remains active. Slippage may still result in a different fill.</p>
+                <p>This position is currently losing ({closeTarget.pnl}). The account-wide trailing manager already protects all open positions, including manual trades. Keep it open to let the configured cycle and close rules continue, or close it at the broker’s current market price.</p>
                 <label className="trailing-recovery-option">
                   <input type="checkbox" checked={closeFollowEnabled} onChange={(event) => setCloseFollowEnabled(event.target.checked)} />
-                  <span>Try 15-minute trailing recovery <small>(enabled by default)</small></span>
+                  <span>Keep open under account-wide trailing <small>(enabled by default)</small></span>
                 </label>
               </>
             )}
@@ -2216,7 +2233,7 @@ export function DashboardPage() {
             {closeError && <p className="inline-error">{closeError}</p>}
             <div className="modal-actions">
               <button className="secondary-action" disabled={isClosing} onClick={() => setCloseTarget(null)}>Cancel</button>
-              <button className={Number(closeTarget.pnl) < 0 && closeFollowEnabled ? 'primary-action' : 'danger-action'} disabled={isClosing} onClick={handlePositionClose}>{isClosing ? (closeFollowEnabled && Number(closeTarget.pnl) < 0 ? 'Starting trailing…' : 'Closing…') : closeFollowEnabled && Number(closeTarget.pnl) < 0 ? 'Start trailing recovery' : 'Confirm close'}</button>
+              <button className={Number(closeTarget.pnl) < 0 && closeFollowEnabled ? 'primary-action' : 'danger-action'} disabled={isClosing} onClick={handlePositionClose}>{isClosing ? (closeFollowEnabled && Number(closeTarget.pnl) < 0 ? 'Keeping position open…' : 'Closing…') : closeFollowEnabled && Number(closeTarget.pnl) < 0 ? 'Keep position open' : 'Confirm close'}</button>
             </div>
           </div>
         </div>
