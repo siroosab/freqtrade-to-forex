@@ -2105,6 +2105,12 @@ def test_hyperopt_approval_flows_into_chart_strategy(
             hyperopt_options.update(manual_options)
         chart = scoped_client.get("/api/v1/orders/chart?pair=EUR%2FUSD&timeframe=H4&count=120")
 
+    assert chart.status_code == 200, chart.text
+    assert chart.json()["signals"]
+    assert all(
+        datetime.fromisoformat(signal["signalTime"]).utcoffset() is not None
+        for signal in chart.json()["signals"]
+    )
     assert approved.status_code == 200, approved.text
     assert approved.json()["approvedRevision"]["hyperopt"]["parameters"] == {
         "band_length": 20,

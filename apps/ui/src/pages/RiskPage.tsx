@@ -25,6 +25,8 @@ import {
 } from '../api/mockApi'
 import { useUiStore } from '../store/useUiStore'
 import { convertTrailingStopPipsToDistance } from '../utils/trailingStopLoss'
+import { optimizeAutoSideThresholds } from '../utils/autoSideCalculator'
+import type { ForexChartData } from '../components/ForexChart'
 
 type ProtectionMode = 'price' | 'percent' | 'pips'
 type ProtectedValue = 'stopLoss' | 'takeProfit' | 'averageEntry'
@@ -96,6 +98,21 @@ function normalizeTimeframe(timeframe: string): string {
   const normalized = timeframe.trim().toUpperCase()
   const unitFirst = normalized.match(/^([MHDW])(\d+)$/)
   return unitFirst ? `${unitFirst[2]}${unitFirst[1]}` : normalized
+}
+
+function chartTimeframeDurationMs(timeframe: string): number {
+  const normalized = timeframe.trim().toUpperCase()
+  if (normalized === 'M') return 30 * 24 * 60 * 60 * 1000
+  const match = normalized.match(/^([SMHDW])(\d+)$/)
+  if (!match) throw new Error(`Unsupported chart timeframe: ${timeframe}`)
+  const unitDuration: Record<string, number> = {
+    S: 1000,
+    M: 60 * 1000,
+    H: 60 * 60 * 1000,
+    D: 24 * 60 * 60 * 1000,
+    W: 7 * 24 * 60 * 60 * 1000,
+  }
+  return unitDuration[match[1]] * Number(match[2])
 }
 
 function hyperoptStopLossSummary(hyperopt: ApprovedHyperopt | null): string {
@@ -367,6 +384,57 @@ export function RiskPage() {
       }
     })
     setAutoSideBalanceByPair((current) => ({ ...current, [selectedPair]: boundedBalance }))
+  }
+  const autoSideCalculatorMutation = useMutation({
+    mutationFn: async ({ chart, pair, chartTimeframe }: {
+      chart: ForexChartData
+      pair: string
+      chartTimeframe: string
+    }) => {
+      if (!chart.candles.length) throw new Error('The selected chart has no candles to analyze.')
+      const firstTime = Date.parse(chart.candles[0].time)
+      const lastTime = Date.parse(chart.candles[chart.candles.length - 1].time)
+      if (!Number.isFinite(firstTime) || !Number.isFinite(lastTime) || lastTime < firstTime) {
+        throw new Error('The selected chart has invalid candle timestamps.')
+      }
+      const spanMs = lastTime - firstTime + chartTimeframeDurationMs(chartTimeframe)
+      const dailyCount = Math.ceil(spanMs / (24 * 60 * 60 * 1000)) + 8
+      const hourlyCount = Math.ceil(spanMs / (60 * 60 * 1000)) + 31
+      if (hourlyCount > 5000) {
+        throw new Error('This chart range needs more than 5,000 hourly candles. Reduce the candle count or choose a more granular chart timeframe.')
+      }
+      const [dailyChart, hourlyChart] = await Promise.all([
+        getOrdersChart(pair, 'D', dailyCount),
+        getOrdersChart(pair, 'H1', hourlyCount),
+      ])
+      return optimizeAutoSideThresholds(chart, dailyChart, hourlyChart)
+    },
+    onSuccess: (result, variables) => {
+      if (form?.side !== 'AUTO' || variables.pair !== selectedPair
+        || variables.chartTimeframe !== timeframe || variables.chart !== chartQuery.data) return
+      updateAutoSideThreshold('daily', result.dailyThreshold)
+      updateAutoSideThreshold('hourly', result.hourlyThreshold)
+    },
+  })
+  const chartResultMatches = autoSideCalculatorMutation.variables?.pair === selectedPair
+    && autoSideCalculatorMutation.variables?.chartTimeframe === timeframe
+    && autoSideCalculatorMutation.variables?.chart === chartQuery.data
+  const autoSideCalculation = chartResultMatches
+    ? {
+      isPending: autoSideCalculatorMutation.isPending,
+      result: autoSideCalculatorMutation.data,
+      error: autoSideCalculatorMutation.error instanceof Error
+        ? autoSideCalculatorMutation.error.message
+        : undefined,
+    }
+    : { isPending: autoSideCalculatorMutation.isPending }
+  const calculateAutoSideThresholds = () => {
+    if (!chartQuery.data || form?.side !== 'AUTO') return
+    autoSideCalculatorMutation.mutate({
+      chart: chartQuery.data,
+      pair: selectedPair,
+      chartTimeframe: timeframe,
+    })
   }
   const trades = useMemo(
     () => (positionsQuery.data?.open ?? []).filter((trade) => normalizePair(trade.symbol) === normalizePair(selectedPair)),
@@ -990,6 +1058,8 @@ export function RiskPage() {
             : undefined}
           onAutoSideThresholdChange={form?.side === 'AUTO' ? updateAutoSideThreshold : undefined}
           onAutoSideBalanceChange={form?.side === 'AUTO' ? updateAutoSideBalance : undefined}
+          onAutoSideCalculate={form?.side === 'AUTO' ? calculateAutoSideThresholds : undefined}
+          autoSideCalculation={form?.side === 'AUTO' ? autoSideCalculation : undefined}
           height={546}
           onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)}
         />}

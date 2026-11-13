@@ -1,4 +1,5 @@
 import { useId, useMemo, useRef, useState } from 'react'
+import type { AutoSideOptimizationResult } from '../utils/autoSideCalculator'
 
 const MAX_ZOOM_LEVEL = 9
 
@@ -6,6 +7,7 @@ type ChartCandle = { time: string; open: number; high: number; low: number; clos
 type ChartSignalType = 'entry_long' | 'entry_short' | 'exit_long' | 'exit_short'
 type ChartSignal = {
   time: string
+  signalTime?: string
   side: 'BUY' | 'SELL'
   price: number
   sourceTimeframe: string
@@ -79,6 +81,8 @@ export function ForexChart({
   autoSidePositions,
   onAutoSideThresholdChange,
   onAutoSideBalanceChange,
+  onAutoSideCalculate,
+  autoSideCalculation,
   activePriceGuide,
   onPriceGuideChange,
   height: chartHeight,
@@ -100,6 +104,12 @@ export function ForexChart({
   }
   onAutoSideThresholdChange?: (period: 'daily' | 'hourly', threshold: number) => void
   onAutoSideBalanceChange?: (balance: number) => void
+  onAutoSideCalculate?: () => void
+  autoSideCalculation?: {
+    isPending: boolean
+    result?: AutoSideOptimizationResult
+    error?: string
+  }
   activePriceGuide?: string
   onPriceGuideChange?: (id: string, price: number) => void
   height?: number
@@ -706,6 +716,24 @@ export function ForexChart({
           <strong className={`auto-side-chart-decision${autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
             {autoSidePositions?.approvedSide ?? 'No side'}
           </strong>
+          {onAutoSideCalculate && <button
+            type="button"
+            className="auto-side-calculator-button"
+            onClick={onAutoSideCalculate}
+            disabled={autoSideCalculation?.isPending}
+            aria-busy={autoSideCalculation?.isPending ?? false}
+          >
+            {autoSideCalculation?.isPending ? 'Calculating…' : 'Calculator'}
+          </button>}
+          {autoSideCalculation?.result && <small className="auto-side-calculator-feedback" role="status" aria-live="polite">
+            Suggested: Daily {autoSideCalculation.result.dailyThreshold}% · Hourly {autoSideCalculation.result.hourlyThreshold}%
+            {' · '}{autoSideCalculation.result.filteredLosingTrades}/{autoSideCalculation.result.losingTrades} losing signals filtered
+            {' · '}{autoSideCalculation.result.retainedWinningTrades}/{autoSideCalculation.result.winningTrades} winning signals kept
+            {' · '}{autoSideCalculation.result.evaluatedTrades} completed signals · before fees/slippage
+          </small>}
+          {autoSideCalculation?.error && <small className="auto-side-calculator-feedback error" role="alert">
+            {autoSideCalculation.error}
+          </small>}
         </div>}
       </div>
     </div>

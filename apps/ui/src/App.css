@@ -1144,6 +1144,45 @@
   white-space: nowrap;
 }
 
+.auto-side-calculator-button {
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  border-radius: 8px;
+  background: rgba(8, 47, 73, 0.76);
+  color: #e0f2fe;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+
+.auto-side-calculator-button:hover:not(:disabled) {
+  border-color: #38bdf8;
+  background: rgba(3, 105, 161, 0.48);
+}
+
+.auto-side-calculator-button:focus-visible {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 2px;
+}
+
+.auto-side-calculator-button:disabled {
+  cursor: progress;
+  opacity: 0.65;
+}
+
+.auto-side-calculator-feedback {
+  flex: 0 0 100%;
+  color: #a7f3d0;
+  font-size: 0.68rem;
+  line-height: 1.5;
+}
+
+.auto-side-calculator-feedback.error {
+  color: #fda4af;
+}
+
 .auto-side-chart-decision.long { color: #6ee7b7; }
 .auto-side-chart-decision.short { color: #fda4af; }
 

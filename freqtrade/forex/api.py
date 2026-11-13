@@ -4419,6 +4419,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         signal_price = float(row["close"])
                         signal_data = {
                             "time": mapped_time,
+                            "signalTime": (
+                                signal_time + pd.Timedelta(seconds=approved_seconds)
+                            ).isoformat(),
                             "side": signal_side,
                             "price": signal_price,
                             "sourceTimeframe": approved_timeframe,
@@ -4471,6 +4474,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         signals.append(
                             {
                                 "time": mapped_time,
+                                "signalTime": (
+                                    signal_time + pd.Timedelta(seconds=approved_seconds)
+                                ).isoformat(),
                                 "side": "BUY" if direction == "long" else "SELL",
                                 "price": float(frame.iloc[index]["close"]),
                                 "sourceTimeframe": approved_timeframe,
