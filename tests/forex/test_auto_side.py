@@ -136,6 +136,21 @@ def test_chart_permission_zones_follow_volatility_approval_times() -> None:
     )
 
 
+def test_daily_and_hourly_conditions_have_independent_chart_zones() -> None:
+    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
+    hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.9)
+
+    daily_only = analyze_volatility_side(daily, hourly, 1.9, 80, 95)
+    hourly_only = analyze_volatility_side(daily, hourly, 1.9, 95, 80)
+
+    assert [zone["side"] for zone in daily_only["dailyPermissionZones"]] == ["LONG"]
+    assert daily_only["hourlyPermissionZones"] == []
+    assert daily_only["permissionZones"] == []
+    assert hourly_only["dailyPermissionZones"] == []
+    assert [zone["side"] for zone in hourly_only["hourlyPermissionZones"]] == ["LONG"]
+    assert hourly_only["permissionZones"] == []
+
+
 @pytest.mark.parametrize("value", [-0.1, 100.1, float("nan"), "invalid", True])
 def test_volatility_threshold_rejects_out_of_range_values(value: object) -> None:
     with pytest.raises(ValueError, match="number from 0 to 100"):
@@ -211,6 +226,8 @@ def test_auto_side_preview_uses_saved_thresholds_and_live_quote(
     assert result["dailyThresholdPercent"] == 12
     assert result["hourlyThresholdPercent"] == 88
     assert result["approvedSide"] is None
+    assert isinstance(result["dailyPermissionZones"], list)
+    assert isinstance(result["hourlyPermissionZones"], list)
     assert "autoSideTimeframe" not in result
     assert "autoSideH1Length" not in result
     assert preview.status_code == 200, preview.text

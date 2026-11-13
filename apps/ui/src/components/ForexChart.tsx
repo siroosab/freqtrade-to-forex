@@ -72,6 +72,8 @@ export function ForexChart({
   large = false,
   priceGuides = [],
   approvalZones = [],
+  dailyPermissionZones = [],
+  hourlyPermissionZones = [],
   autoSideThresholds,
   autoSideBalance,
   autoSidePositions,
@@ -87,6 +89,8 @@ export function ForexChart({
   large?: boolean
   priceGuides?: PriceGuide[]
   approvalZones?: ChartApprovalZone[]
+  dailyPermissionZones?: ChartApprovalZone[]
+  hourlyPermissionZones?: ChartApprovalZone[]
   autoSideThresholds?: { daily: number; hourly: number }
   autoSideBalance?: { value: number; min: number; max: number }
   autoSidePositions?: {
@@ -287,6 +291,46 @@ export function ForexChart({
     const index = visibleStartIndex + Math.round(((chartX - padding) / plotWidth) * Math.max(visibleEndIndex - visibleStartIndex, 1))
     setHoveredIndex(Math.max(visibleStartIndex, Math.min(visibleEndIndex, index)))
   }
+  const visibleZoneBounds = (zone: ChartApprovalZone) => {
+    const startTime = Date.parse(zone.startTime)
+    const endTime = Date.parse(zone.endTime)
+    const firstVisibleTime = Date.parse(data.candles[visibleStartIndex]?.time ?? '')
+    const lastVisibleTime = Date.parse(data.candles[visibleEndIndex]?.time ?? '')
+    if (
+      !Number.isFinite(startTime)
+      || !Number.isFinite(endTime)
+      || endTime <= firstVisibleTime
+      || startTime > lastVisibleTime
+    ) return null
+    const startIndex = startTime <= firstVisibleTime
+      ? visibleStartIndex
+      : chart.nearestCandleIndex(zone.startTime)
+    const endIndex = endTime >= lastVisibleTime
+      ? visibleEndIndex
+      : chart.nearestCandleIndex(zone.endTime)
+    if (startIndex < visibleStartIndex || endIndex > visibleEndIndex || endIndex < startIndex) {
+      return null
+    }
+    const x = Math.max(
+      padding,
+      startTime <= firstVisibleTime
+        ? padding
+        : chart.scaleX(startIndex) - chart.candleWidth / 2,
+    )
+    const right = Math.min(
+      plotRight,
+      endTime > lastVisibleTime
+        ? plotRight
+        : chart.scaleX(endIndex) - chart.candleWidth / 2,
+    )
+    return right > x ? { x, width: right - x } : null
+  }
+  const conditionTracks = [
+    { label: 'Hourly LONG', zones: hourlyPermissionZones.filter((zone) => zone.side === 'LONG'), y: 3, color: '#34d399', opacity: 0.78 },
+    { label: 'Hourly SHORT', zones: hourlyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: 9, color: '#fb7185', opacity: 0.78 },
+    { label: 'Daily LONG', zones: dailyPermissionZones.filter((zone) => zone.side === 'LONG'), y: 15, color: '#10b981', opacity: 0.95 },
+    { label: 'Daily SHORT', zones: dailyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: 21, color: '#f43f5e', opacity: 0.95 },
+  ]
 
   return (
     <div className="forex-chart-shell">
@@ -302,7 +346,7 @@ export function ForexChart({
         </div>
       </div>
       <div className="forex-chart-stage">
-        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${approvalZones.length ? ` and ${approvalZones.length} approved Auto side regions` : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
+        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${approvalZones.length ? ` and ${approvalZones.length} approved Auto side regions` : ''}${dailyPermissionZones.length || hourlyPermissionZones.length ? '. Four daily and hourly LONG/SHORT condition bands are shown above the plot; green is LONG and red is SHORT.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
           if (event.button !== 0 || isReferenceDragging.current) return
           suppressClick.current = false
           const position = pointerPosition(event.currentTarget, event.clientX, event.clientY)
@@ -349,53 +393,42 @@ export function ForexChart({
           if (!isReferenceDragging.current && hoveredCandle) onPriceSelect?.(hoveredCandle.close)
         }} onPointerLeave={() => { if (!isReferenceDragging.current && !panStart.current) setHoveredIndex(null) }}>
           {approvalZones.map((zone) => {
-            const startTime = Date.parse(zone.startTime)
-            const endTime = Date.parse(zone.endTime)
-            const firstVisibleTime = Date.parse(data.candles[visibleStartIndex]?.time ?? '')
-            const lastVisibleTime = Date.parse(data.candles[visibleEndIndex]?.time ?? '')
-            if (
-              !Number.isFinite(startTime)
-              || !Number.isFinite(endTime)
-              || endTime <= firstVisibleTime
-              || startTime > lastVisibleTime
-            ) return null
-            const startIndex = startTime <= firstVisibleTime
-              ? visibleStartIndex
-              : chart.nearestCandleIndex(zone.startTime)
-            const endIndex = endTime >= lastVisibleTime
-              ? visibleEndIndex
-              : chart.nearestCandleIndex(zone.endTime)
-            if (startIndex < visibleStartIndex || endIndex > visibleEndIndex || endIndex < startIndex) {
-              return null
-            }
-            const x = Math.max(
-              padding,
-              startTime <= firstVisibleTime
-                ? padding
-                : chart.scaleX(startIndex) - chart.candleWidth / 2,
-            )
-            const right = Math.min(
-              plotRight,
-              endTime > lastVisibleTime
-                ? plotRight
-                : chart.scaleX(endIndex) - chart.candleWidth / 2,
-            )
-            if (right <= x) return null
+            const bounds = visibleZoneBounds(zone)
+            if (!bounds) return null
             return (
               <rect
                 key={`${zone.startTime}:${zone.side}`}
-                x={x}
+                x={bounds.x}
                 y={padding}
-                width={right - x}
+                width={bounds.width}
                 height={height - padding * 2}
-                fill={zone.side === 'LONG' ? '#34d399' : '#fb7185'}
-                fillOpacity="0.08"
+                fill={zone.side === 'LONG' ? '#047857' : '#be123c'}
+                fillOpacity="0.2"
                 pointerEvents="none"
               >
                 <title>{`${zone.side} entries approved from ${new Date(zone.startTime).toLocaleString()} to ${new Date(zone.endTime).toLocaleString()}`}</title>
               </rect>
             )
           })}
+          {conditionTracks.flatMap((track) => track.zones.map((zone) => {
+            const bounds = visibleZoneBounds(zone)
+            if (!bounds) return null
+            return (
+              <rect
+                key={`${track.label}:${zone.startTime}`}
+                x={bounds.x}
+                y={track.y}
+                width={bounds.width}
+                height="4"
+                rx="1"
+                fill={track.color}
+                fillOpacity={track.opacity}
+                pointerEvents="none"
+              >
+                <title>{`${track.label} condition met from ${new Date(zone.startTime).toLocaleString()} to ${new Date(zone.endTime).toLocaleString()}`}</title>
+              </rect>
+            )
+          }))}
           {visible.candles && data.candles.slice(visibleStartIndex, visibleEndIndex + 1).map((candle, offset) => {
             const index = visibleStartIndex + offset
             const x = chart.scaleX(index)

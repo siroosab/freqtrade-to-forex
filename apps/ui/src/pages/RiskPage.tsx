@@ -930,15 +930,18 @@ export function RiskPage() {
         {chartQuery.isLoading && <p>Loading OANDA chart…</p>}
         {chartQuery.isError && <p role="alert">{chartQuery.error instanceof Error ? chartQuery.error.message : 'Risk chart data unavailable from OANDA.'}</p>}
         {form?.side === 'AUTO' && autoSideAnalysisMatchesDraft && autoSideQuery.data && <div className="auto-side-chart-legend" aria-label="Auto side chart legend">
-          <span><i className="auto-side-chart-swatch short" /> Short permission</span>
-          <span><i className="auto-side-chart-swatch long" /> Long permission</span>
-          <small>Shading follows the live daily and hourly position rules; candle size and price scale are unchanged.</small>
+          <span><i className="auto-side-chart-swatch hourly" aria-hidden="true" /> Hourly condition</span>
+          <span><i className="auto-side-chart-swatch daily" aria-hidden="true" /> Daily condition</span>
+          <span><i className="auto-side-chart-swatch approved" aria-hidden="true" /> Both conditions met</span>
+          <small>Green is LONG; red is SHORT. Thin bands show each rule; the stronger background marks their overlap.</small>
         </div>}
         {chartQuery.data && <ForexChart
           data={chartQuery.data}
           activePriceGuide={selection ?? undefined}
           priceGuides={priceGuides}
           approvalZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.permissionZones : []}
+          dailyPermissionZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.dailyPermissionZones : []}
+          hourlyPermissionZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.hourlyPermissionZones : []}
           autoSideThresholds={form?.side === 'AUTO' ? { daily: autoSideDailyThreshold, hourly: autoSideHourlyThreshold } : undefined}
           autoSideBalance={form?.side === 'AUTO'
             ? {

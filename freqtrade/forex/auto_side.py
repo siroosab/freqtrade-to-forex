@@ -21,6 +21,8 @@ class VolatilitySideAnalysis(TypedDict):
     hourlyPositionPercent: float | None
     dailyThresholdPercent: float
     hourlyThresholdPercent: float
+    dailyPermissionZones: list[PermissionZone]
+    hourlyPermissionZones: list[PermissionZone]
     permissionZones: list[PermissionZone]
 
 
@@ -76,6 +78,44 @@ def _approved_side(
     return None
 
 
+def _condition_sides(position: float | None, threshold: float) -> tuple[str, ...]:
+    if position is None:
+        return ()
+    sides = []
+    if position > threshold:
+        sides.append("LONG")
+    if position < 100 - threshold:
+        sides.append("SHORT")
+    return tuple(sides)
+
+
+def _zones_for_sides(
+    condition_positions: list[tuple[pd.Timestamp, tuple[str, ...]]],
+    end_time: pd.Timestamp,
+) -> list[PermissionZone]:
+    zones: list[PermissionZone] = []
+    for side in ("LONG", "SHORT"):
+        active_start: pd.Timestamp | None = None
+        for timestamp, sides in condition_positions:
+            if side in sides:
+                if active_start is None:
+                    active_start = timestamp
+            elif active_start is not None:
+                zones.append({
+                    "side": side,
+                    "startTime": active_start.isoformat(),
+                    "endTime": timestamp.isoformat(),
+                })
+                active_start = None
+        if active_start is not None:
+            zones.append({
+                "side": side,
+                "startTime": active_start.isoformat(),
+                "endTime": end_time.isoformat(),
+            })
+    return sorted(zones, key=lambda zone: (zone["startTime"], zone["side"]))
+
+
 def _daily_position(candles: pd.DataFrame, price: float) -> float | None:
     if candles.empty:
         return None
@@ -107,9 +147,13 @@ def _historical_permission_zones(
     hourly_candles: pd.DataFrame,
     daily_threshold: float,
     hourly_threshold: float,
-) -> list[PermissionZone]:
+) -> dict[str, list[PermissionZone]]:
     if daily_candles.empty or hourly_candles.empty:
-        return []
+        return {
+            "daily": [],
+            "hourly": [],
+            "approved": [],
+        }
 
     daily = daily_candles.sort_values("date").reset_index(drop=True)
     hourly = hourly_candles.sort_values("date").reset_index(drop=True)
@@ -125,7 +169,9 @@ def _historical_permission_zones(
     if hourly_highs.isna().any() or hourly_lows.isna().any() or hourly_closes.isna().any():
         raise ValueError("Hourly candles contain invalid prices")
 
-    positions: list[tuple[pd.Timestamp, str | None]] = []
+    positions: list[
+        tuple[pd.Timestamp, tuple[str, ...], tuple[str, ...], str | None]
+    ] = []
     for index, timestamp in enumerate(hourly_dates):
         completed_daily = daily_dates + pd.Timedelta(days=1) <= timestamp
         daily_indices = daily.index[completed_daily][-7:]
@@ -152,6 +198,8 @@ def _historical_permission_zones(
         )
         positions.append((
             timestamp + pd.Timedelta(hours=1),
+            _condition_sides(daily_position, daily_threshold),
+            _condition_sides(hourly_position, hourly_threshold),
             _approved_side(
                 daily_position,
                 hourly_position,
@@ -160,27 +208,48 @@ def _historical_permission_zones(
             ),
         ))
 
-    zones: list[PermissionZone] = []
-    active_side: str | None = None
-    active_start: pd.Timestamp | None = None
-    for timestamp, side in positions:
-        if side == active_side:
-            continue
-        if active_side is not None and active_start is not None:
+    end_time = hourly_dates.iloc[-1] + pd.Timedelta(hours=1)
+
+    return {
+        "daily": _zones_for_sides(
+            [(timestamp, sides) for timestamp, sides, _, _ in positions],
+            end_time,
+        ),
+        "hourly": _zones_for_sides(
+            [(timestamp, sides) for timestamp, _, sides, _ in positions],
+            end_time,
+        ),
+        "approved": _zones_for_sides(
+            [
+                (timestamp, (side,) if side is not None else ())
+                for timestamp, _, _, side in positions
+            ],
+            end_time,
+        ),
+    }
+
+
+def _extend_live_zones(
+    zones: list[PermissionZone],
+    active_sides: tuple[str, ...],
+    start_time: pd.Timestamp,
+    end_time: pd.Timestamp,
+) -> None:
+    start_iso = start_time.isoformat()
+    end_iso = end_time.isoformat()
+    for side in active_sides:
+        last_zone = next(
+            (zone for zone in reversed(zones) if zone["side"] == side),
+            None,
+        )
+        if last_zone is not None and last_zone["endTime"] == start_iso:
+            last_zone["endTime"] = end_iso
+        else:
             zones.append({
-                "side": active_side,
-                "startTime": active_start.isoformat(),
-                "endTime": timestamp.isoformat(),
+                "side": side,
+                "startTime": start_iso,
+                "endTime": end_iso,
             })
-        active_side = side
-        active_start = timestamp if side is not None else None
-    if active_side is not None and active_start is not None and positions:
-        zones.append({
-            "side": active_side,
-            "startTime": active_start.isoformat(),
-            "endTime": (hourly_dates.iloc[-1] + pd.Timedelta(hours=1)).isoformat(),
-        })
-    return zones
 
 
 def analyze_volatility_side(
@@ -203,13 +272,13 @@ def analyze_volatility_side(
         daily_limit,
         hourly_limit,
     )
-    permission_zones = _historical_permission_zones(
+    historical_zones = _historical_permission_zones(
         daily_candles,
         hourly_candles,
         daily_limit,
         hourly_limit,
     )
-    if approved_side is not None and not hourly_candles.empty:
+    if not hourly_candles.empty:
         latest_hour = pd.to_datetime(
             hourly_candles.sort_values("date")["date"].iloc[-1],
             utc=True,
@@ -219,19 +288,31 @@ def analyze_volatility_side(
             live_start,
             pd.Timestamp(datetime.now(UTC) + timedelta(hours=1)),
         )
-        if permission_zones and permission_zones[-1]["side"] == approved_side:
-            permission_zones[-1]["endTime"] = live_end.isoformat()
-        else:
-            permission_zones.append({
-                "side": approved_side,
-                "startTime": live_start.isoformat(),
-                "endTime": live_end.isoformat(),
-            })
+        _extend_live_zones(
+            historical_zones["daily"],
+            _condition_sides(daily_position, daily_limit),
+            live_start,
+            live_end,
+        )
+        _extend_live_zones(
+            historical_zones["hourly"],
+            _condition_sides(hourly_position, hourly_limit),
+            live_start,
+            live_end,
+        )
+        _extend_live_zones(
+            historical_zones["approved"],
+            (approved_side,) if approved_side is not None else (),
+            live_start,
+            live_end,
+        )
     return {
         "approvedSide": approved_side,
         "dailyPositionPercent": daily_position,
         "hourlyPositionPercent": hourly_position,
         "dailyThresholdPercent": daily_limit,
         "hourlyThresholdPercent": hourly_limit,
-        "permissionZones": permission_zones,
+        "dailyPermissionZones": historical_zones["daily"],
+        "hourlyPermissionZones": historical_zones["hourly"],
+        "permissionZones": historical_zones["approved"],
     }

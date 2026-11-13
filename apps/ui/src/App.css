@@ -1039,8 +1039,17 @@
   border-radius: 2px;
 }
 
-.auto-side-chart-swatch.short { background: rgba(251, 113, 133, 0.65); }
-.auto-side-chart-swatch.long { background: rgba(52, 211, 153, 0.65); }
+.auto-side-chart-swatch.hourly {
+  background: linear-gradient(90deg, #34d399 0 50%, #fb7185 50%);
+}
+
+.auto-side-chart-swatch.daily {
+  background: linear-gradient(90deg, #10b981 0 50%, #f43f5e 50%);
+}
+
+.auto-side-chart-swatch.approved {
+  background: linear-gradient(90deg, #047857 0 50%, #be123c 50%);
+}
 
 .auto-side-chart-controls {
   display: flex;
