@@ -1,5 +1,8 @@
 import { useId, useMemo, useRef, useState } from 'react'
-import type { AutoSideOptimizationResult } from '../utils/autoSideCalculator'
+import type {
+  AutoSideOptimizationProgress,
+  AutoSideOptimizationResult,
+} from '../utils/autoSideCalculator'
 
 const MAX_ZOOM_LEVEL = 9
 
@@ -109,6 +112,7 @@ export function ForexChart({
     isPending: boolean
     result?: AutoSideOptimizationResult
     error?: string
+    progress?: AutoSideOptimizationProgress
   }
   activePriceGuide?: string
   onPriceGuideChange?: (id: string, price: number) => void
@@ -726,11 +730,21 @@ export function ForexChart({
             {autoSideCalculation?.isPending ? 'Calculating…' : 'Calculator'}
           </button>}
           {autoSideCalculation?.result && <small className="auto-side-calculator-feedback" role="status" aria-live="polite">
-            Suggested: Daily {autoSideCalculation.result.dailyThreshold}% · Hourly {autoSideCalculation.result.hourlyThreshold}%
-            {' · '}{autoSideCalculation.result.filteredLosingTrades}/{autoSideCalculation.result.losingTrades} losing signals filtered
-            {' · '}{autoSideCalculation.result.retainedWinningTrades}/{autoSideCalculation.result.winningTrades} winning signals kept
-            {' · '}{autoSideCalculation.result.evaluatedTrades} completed signals · before fees/slippage
+            Suggested: Daily {autoSideCalculation.result.dailyThreshold}% · Hourly {autoSideCalculation.result.hourlyThreshold}%.
+            {' '}Later-signal validation: {autoSideCalculation.result.validation.filteredLosingTrades}/{autoSideCalculation.result.validation.losingTrades} losing signals filtered,
+            {' '}{autoSideCalculation.result.validation.retainedWinningTrades}/{autoSideCalculation.result.validation.winningTrades} winning signals kept,
+            {' '}gross approved return {autoSideCalculation.result.validation.approvedGrossReturnPercent >= 0 ? '+' : ''}{autoSideCalculation.result.validation.approvedGrossReturnPercent.toFixed(2)}% before costs.
+            {' '}Training: {autoSideCalculation.result.training.evaluatedTrades}; validation: {autoSideCalculation.result.validation.evaluatedTrades} trades.
           </small>}
+          {autoSideCalculation?.progress && <div className="auto-side-calculator-progress" role="status" aria-live="polite">
+            <span>{autoSideCalculation.progress.stage}</span>
+            <progress
+              max="100"
+              value={autoSideCalculation.progress.percent}
+              aria-label="Volatility threshold calculation progress"
+            />
+            <output>{Math.round(autoSideCalculation.progress.percent)}%</output>
+          </div>}
           {autoSideCalculation?.error && <small className="auto-side-calculator-feedback error" role="alert">
             {autoSideCalculation.error}
           </small>}

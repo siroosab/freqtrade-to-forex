@@ -385,6 +385,12 @@ export function RiskPage() {
     })
     setAutoSideBalanceByPair((current) => ({ ...current, [selectedPair]: boundedBalance }))
   }
+  const [autoSideCalculatorProgress, setAutoSideCalculatorProgress] = useState<{
+    pair: string
+    timeframe: string
+    stage: string
+    percent: number
+  } | null>(null)
   const autoSideCalculatorMutation = useMutation({
     mutationFn: async ({ chart, pair, chartTimeframe }: {
       chart: ForexChartData
@@ -403,11 +409,26 @@ export function RiskPage() {
       if (hourlyCount > 5000) {
         throw new Error('This chart range needs more than 5,000 hourly candles. Reduce the candle count or choose a more granular chart timeframe.')
       }
+      setAutoSideCalculatorProgress({
+        pair,
+        timeframe: chartTimeframe,
+        stage: 'Loading D1/H1 candle history',
+        percent: 5,
+      })
       const [dailyChart, hourlyChart] = await Promise.all([
         getOrdersChart(pair, 'D', dailyCount),
         getOrdersChart(pair, 'H1', hourlyCount),
       ])
-      return optimizeAutoSideThresholds(chart, dailyChart, hourlyChart)
+      return optimizeAutoSideThresholds(
+        chart,
+        dailyChart,
+        hourlyChart,
+        (progress) => setAutoSideCalculatorProgress({
+          pair,
+          timeframe: chartTimeframe,
+          ...progress,
+        }),
+      )
     },
     onSuccess: (result, variables) => {
       if (form?.side !== 'AUTO' || variables.pair !== selectedPair
@@ -425,6 +446,11 @@ export function RiskPage() {
       result: autoSideCalculatorMutation.data,
       error: autoSideCalculatorMutation.error instanceof Error
         ? autoSideCalculatorMutation.error.message
+        : undefined,
+      progress: autoSideCalculatorMutation.isPending
+        && autoSideCalculatorProgress?.pair === selectedPair
+        && autoSideCalculatorProgress.timeframe === timeframe
+        ? autoSideCalculatorProgress
         : undefined,
     }
     : { isPending: autoSideCalculatorMutation.isPending }

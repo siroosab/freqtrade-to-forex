@@ -48,8 +48,9 @@ function history(candles) {
   return { ...chart([]), candles }
 }
 
-test('balances filtering losing entries with retaining winning entries', () => {
-  const result = optimizeAutoSideThresholds(
+test('coarse search and refinement generalize to later losing and winning signals', async () => {
+  const progress = []
+  const result = await optimizeAutoSideThresholds(
     chart([
       signal('entry_long', 1, 60, false, -24),
       signal('exit_long', 2, 55, false, -24),
@@ -59,21 +60,41 @@ test('balances filtering losing entries with retaining winning entries', () => {
       signal('exit_short', 6, 45, false, -24),
       signal('entry_short', 7, 10, false, -24),
       signal('exit_short', 8, 5, false, -24),
+      signal('entry_long', 9, 20, false, -24),
+      signal('exit_long', 10, 15, false, -24),
+      signal('entry_long', 11, 80, false, -24),
+      signal('exit_long', 12, 85, false, -24),
+      signal('entry_short', 13, 80, false, -24),
+      signal('exit_short', 14, 85, false, -24),
+      signal('entry_short', 15, 20, false, -24),
+      signal('exit_short', 16, 15, false, -24),
     ]),
     history(dailyCandles),
     history(hourlyCandles),
+    (update) => progress.push(update),
   )
 
-  assert.equal(result.evaluatedTrades, 4)
-  assert.equal(result.losingTrades, 2)
-  assert.equal(result.winningTrades, 2)
-  assert.equal(result.filteredLosingTrades, 2)
-  assert.equal(result.retainedWinningTrades, 2)
+  assert.ok(result.dailyThreshold % 1 === 0)
+  assert.ok(result.hourlyThreshold % 1 === 0)
+  assert.equal(result.training.evaluatedTrades, 6)
+  assert.equal(result.training.losingTrades, 3)
+  assert.equal(result.training.winningTrades, 3)
+  assert.equal(result.training.filteredLosingTrades, 3)
+  assert.equal(result.training.retainedWinningTrades, 3)
+  assert.equal(result.training.balancedAccuracyPercent, 100)
+  assert.equal(result.validation.evaluatedTrades, 2)
+  assert.equal(result.validation.filteredLosingTrades, 1)
+  assert.equal(result.validation.retainedWinningTrades, 1)
+  assert.equal(result.validation.balancedAccuracyPercent, 100)
+  assert.ok(result.validation.approvedGrossReturnPercent > 0)
+  assert.ok(progress.some(({ stage }) => stage.includes('5% threshold grid (441/441)')))
+  assert.ok(progress.some(({ stage }) => stage.includes('1%')))
+  assert.equal(progress.at(-1).percent, 100)
 })
 
-test('does not tune thresholds from repeated or unresolved entries', () => {
-  assert.throws(
-    () => optimizeAutoSideThresholds(
+test('rejects a sample without both outcomes in its chronological training and validation periods', async () => {
+  await assert.rejects(
+    optimizeAutoSideThresholds(
       chart([
         signal('entry_long', 1, 60, true),
         signal('entry_short', 2, 40),
@@ -81,6 +102,6 @@ test('does not tune thresholds from repeated or unresolved entries', () => {
       history(dailyCandles),
       history(hourlyCandles),
     ),
-    /at least one completed winning and one losing signal/,
+    /both winning and losing completed signals in the training and validation periods/,
   )
 })

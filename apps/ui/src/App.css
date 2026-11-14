@@ -1183,6 +1183,27 @@
   color: #fda4af;
 }
 
+.auto-side-calculator-progress {
+  display: grid;
+  flex: 0 0 100%;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 10px;
+  color: #bfdbfe;
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.auto-side-calculator-progress span {
+  grid-column: 1 / -1;
+}
+
+.auto-side-calculator-progress progress {
+  width: 100%;
+  height: 8px;
+  accent-color: #38bdf8;
+}
+
 .auto-side-chart-decision.long { color: #6ee7b7; }
 .auto-side-chart-decision.short { color: #fda4af; }
 
