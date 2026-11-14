@@ -577,6 +577,11 @@ export type AutoExecutionResult = {
   fillPrice?: string
   units?: number | string
   clientOrderId?: string
+  row?: number
+  entryPrice?: string
+  fallbackPrice?: boolean
+  nextAttemptAt?: string
+  finalMarketOrder?: boolean
 }
 
 export type AutoExecutionPairStatus = {

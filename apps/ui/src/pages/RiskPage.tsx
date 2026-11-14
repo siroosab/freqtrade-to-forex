@@ -945,7 +945,7 @@ export function RiskPage() {
                 />
               </div>}
               <small>
-                Applies to every pair's entry risk and position-size estimate. Orders are still sent to OANDA as market orders; if the selected row is unavailable, that entry is blocked. Weighted depth preserves the existing behavior.
+                Applies to all pairs' entry-risk and size estimates. Row mode starts with a limit at the chosen row, moves toward row 1 every 10 minutes, then sends a market order. Missing rows block entry; failed depth reads use a one-pip-better limit. Weighted depth is unchanged.
               </small>
             </div>
             <div className="portfolio-risk-control portfolio-risk-cycle-control">

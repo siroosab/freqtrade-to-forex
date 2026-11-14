@@ -17,6 +17,7 @@ from freqtrade.forex.auto_execution import (
     OandaAutoStrategyExecutor,
     _candle_frame,
     _configured_entry_price,
+    _order_book_limit_price,
     prepare_for_market_close,
 )
 from freqtrade.forex.config import OandaSettings
@@ -91,29 +92,29 @@ def test_configured_entry_price_uses_market_quote_or_account_wide_book_row(caplo
     ) == Decimal("1.1000")
     assert _configured_entry_price(
         price, "long", "order_book_level", 2, pip_size=pip_size
-    ) == Decimal("1.1004")
-    assert _configured_entry_price(
-        price, "short", "order_book_level", 2, pip_size=pip_size
     ) == Decimal("1.0998")
     assert _configured_entry_price(
-        price, "long", "order_book_level", 3, pip_size=pip_size
-    ) == Decimal("1.1006")
+        price, "short", "order_book_level", 2, pip_size=pip_size
+    ) == Decimal("1.1004")
+    with pytest.raises(AutoExecutionError, match="Selected order-book row 3 is unavailable"):
+        _configured_entry_price(price, "long", "order_book_level", 3, pip_size=pip_size)
 
     partial_depth = replace(price, bids=price.bids[:1], asks=price.asks[:1])
-    with caplog.at_level(logging.WARNING, logger="freqtrade.forex.auto_execution"):
-        assert _configured_entry_price(
-            partial_depth, "long", "order_book_level", 2, pip_size=pip_size
-        ) == Decimal("1.1004")
-        assert _configured_entry_price(
-            partial_depth, "short", "order_book_level", 2, pip_size=pip_size
-        ) == Decimal("1.0998")
-    assert "simulating order-book row 2" in caplog.text
-
-    invalid_quote = replace(partial_depth, ask=Decimal("NaN"))
-    with pytest.raises(AutoExecutionError, match="invalid quote or pip data"):
+    with pytest.raises(AutoExecutionError, match="Selected order-book row 2 is unavailable"):
         _configured_entry_price(
-            invalid_quote, "long", "order_book_level", 2, pip_size=pip_size
+            partial_depth, "long", "order_book_level", 2, pip_size=pip_size
         )
+
+    missing_depth = replace(price, bids=(), asks=())
+    with caplog.at_level(logging.WARNING, logger="freqtrade.forex.auto_execution"):
+        assert _order_book_limit_price(missing_depth, "long", 3, pip_size) == (
+            Decimal("1.1001"),
+            True,
+        )
+    assert "one-pip-better long limit price" in caplog.text
+    invalid_quote = replace(missing_depth, ask=Decimal("NaN"))
+    with pytest.raises(AutoExecutionError, match="valid OANDA quote"):
+        _order_book_limit_price(invalid_quote, "long", 2, pip_size)
 
 
 def test_portfolio_pricing_settings_are_global_persisted_and_validated(
@@ -377,6 +378,7 @@ class FakeOandaClient:
         self.pending_orders: list[dict] = []
         self.cancelled_order_ids: list[str] = []
         self.cancel_order_error: str | None = None
+        self.modified_orders: list[tuple[str, dict]] = []
         self.close_result: dict = {"orderFillTransaction": {"id": "close-1"}}
         self.closed_trade_ids: list[str] = []
         self.order_modifications: list[tuple[str, dict]] = []
@@ -406,6 +408,12 @@ class FakeOandaClient:
         if self.cancel_order_error:
             raise ValueError(self.cancel_order_error)
         self.cancelled_order_ids.append(order_id)
+        self.pending_orders = [
+            order for order in self.pending_orders if str(order.get("id")) != order_id
+        ]
+
+    async def modify_order(self, order_id: str, **kwargs) -> None:
+        self.modified_orders.append((order_id, kwargs))
 
     async def close_trade(self, trade_id: str) -> dict:
         self.closed_trade_ids.append(trade_id)
@@ -458,6 +466,21 @@ class FakeOandaClient:
             transaction_id="transaction-1",
             fill_price=Decimal("1.1001"),
             units=Decimal(str(args[1])),
+        )
+
+    async def create_limit_order(
+        self,
+        instrument: str,
+        units: int,
+        price: str,
+        **kwargs,
+    ) -> OandaOrderResult:
+        self.orders.append(((instrument, units), {"price": price, **kwargs}))
+        return OandaOrderResult(
+            order_id="limit-order-1",
+            transaction_id="limit-transaction-1",
+            fill_price=Decimal("1.1001"),
+            units=Decimal(str(units)),
         )
 
 
@@ -548,6 +571,7 @@ def _executor(
     pre_close_protection_enabled: bool = False,
     entry_price_source: str = "order_book",
     order_book_level: int = 1,
+    entry_retries: dict[str, dict[str, object]] | None = None,
 ) -> OandaAutoStrategyExecutor:
     setup = {
         "pair_approved_revisions": {
@@ -585,6 +609,7 @@ def _executor(
         pre_close_protection_enabled=pre_close_protection_enabled,
         entry_price_source=entry_price_source,
         order_book_level=order_book_level,
+        entry_retries=entry_retries,
     )
 
 
@@ -928,6 +953,10 @@ async def test_order_book_row_sets_entry_risk_price_for_automatic_orders(
                     (Decimal("1.1002"), Decimal(1000)),
                     (Decimal("1.1004"), Decimal(1000)),
                 ),
+                bids=(
+                    (Decimal("1.1000"), Decimal(1000)),
+                    (Decimal("1.0998"), Decimal(1000)),
+                ),
             )
         ]
 
@@ -937,8 +966,119 @@ async def test_order_book_row_sets_entry_risk_price_for_automatic_orders(
     results = await executor.run_cycle()
 
     assert results[0]["status"] == "filled"
-    assert client.orders[0][1]["stop_loss_price"] == "1.0994"
-    assert client.orders[0][1]["take_profit_price"] == "1.1024"
+    assert client.orders[0][1]["price"] == "1.09980"
+    assert client.orders[0][1]["stop_loss_price"] == "1.0988"
+    assert client.orders[0][1]["take_profit_price"] == "1.1018"
+
+
+@pytest.mark.asyncio
+async def test_order_book_entry_reprices_every_ten_minutes_then_uses_market(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    _strategy_directory(tmp_path, monkeypatch)
+    current_time = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
+
+    class MovingDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (
+                current_time.astimezone(tz)
+                if tz is not None
+                else current_time.replace(tzinfo=None)
+            )
+
+    monkeypatch.setattr("freqtrade.forex.auto_execution.datetime", MovingDateTime)
+    client = FakeOandaClient(_candles("long"))
+    get_prices = client.get_prices
+
+    async def prices_with_three_rows(instruments: tuple[str, ...]) -> list[OandaPrice]:
+        current = (await get_prices(instruments))[0]
+        return [
+            replace(
+                current,
+                asks=(
+                    (Decimal("1.1002"), Decimal(1000)),
+                    (Decimal("1.1004"), Decimal(1000)),
+                    (Decimal("1.1006"), Decimal(1000)),
+                ),
+                bids=(
+                    (Decimal("1.1000"), Decimal(1000)),
+                    (Decimal("1.0998"), Decimal(1000)),
+                    (Decimal("1.0996"), Decimal(1000)),
+                ),
+            )
+        ]
+
+    async def create_pending_limit(
+        instrument: str,
+        units: int,
+        price: str,
+        **kwargs,
+    ) -> OandaOrderResult:
+        client.orders.append(((instrument, units), {"price": price, **kwargs}))
+        client.pending_orders = [{"id": "row-order", "instrument": instrument}]
+        return OandaOrderResult(
+            order_id="row-order",
+            transaction_id="row-tx",
+            fill_price=None,
+            units=Decimal(str(units)),
+        )
+
+    client.get_prices = prices_with_three_rows
+    client.create_limit_order = create_pending_limit
+    retries: dict[str, dict[str, object]] = {}
+    executor = _executor(
+        client,
+        entry_price_source="order_book_level",
+        order_book_level=3,
+        entry_retries=retries,
+    )
+
+    initial = await executor.run_cycle()
+    assert initial[0]["status"] == "entry_pending"
+    assert initial[0]["row"] == 3
+    assert client.orders[0][1]["price"] == "1.09960"
+
+    current_time += timedelta(minutes=10)
+    second_row = await executor.run_cycle()
+    assert second_row[0]["status"] == "entry_repriced"
+    assert second_row[0]["row"] == 2
+    assert client.modified_orders[-1][1]["price"] == "1.09980"
+
+    current_time += timedelta(minutes=10)
+    first_row = await executor.run_cycle()
+    assert first_row[0]["status"] == "entry_repriced"
+    assert first_row[0]["row"] == 1
+    assert client.modified_orders[-1][1]["price"] == "1.10000"
+
+    current_time += timedelta(minutes=10)
+    final = await executor.run_cycle()
+    assert final[0]["status"] == "filled"
+    assert final[0]["finalMarketOrder"] is True
+    assert client.cancelled_order_ids == ["row-order"]
+    assert len(client.orders) == 2
+    assert retries == {}
+
+
+@pytest.mark.asyncio
+async def test_order_book_entry_blocks_when_selected_row_is_unavailable(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    _strategy_directory(tmp_path, monkeypatch)
+    client = FakeOandaClient(_candles("long"))
+    executor = _executor(
+        client,
+        entry_price_source="order_book_level",
+        order_book_level=3,
+    )
+
+    result = await executor.run_cycle()
+
+    assert result[0]["status"] == "blocked"
+    assert "Selected order-book row 3 is unavailable" in str(result[0]["reason"])
+    assert client.orders == []
 
 
 @pytest.mark.asyncio

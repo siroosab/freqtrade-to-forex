@@ -230,6 +230,7 @@ async def prepare_for_market_close(
 
 FAST_TRADE_DELAY = timedelta(hours=1)
 FAST_TRADE_BREAKEVEN_BUFFER_PIPS = Decimal(1)
+ORDER_BOOK_RETRY_INTERVAL = timedelta(minutes=10)
 
 
 def fast_trade_due_at(opened_at: object) -> datetime | None:
@@ -314,7 +315,7 @@ async def apply_fast_trade(
 
 
 class OandaAutoStrategyExecutor:
-    """Evaluate approved strategies and submit protected, risk-sized market orders."""
+    """Evaluate approved strategies and submit protected, risk-sized OANDA orders."""
 
     def __init__(
         self,
@@ -324,6 +325,7 @@ class OandaAutoStrategyExecutor:
         risk_configs: dict[str, dict[str, object]],
         *,
         last_processed: dict[str, str] | None = None,
+        entry_retries: dict[str, dict[str, object]] | None = None,
         checkpoint: Callable[[], None] | None = None,
         pre_close_protection_enabled: bool = False,
         entry_price_source: str = "order_book",
@@ -344,6 +346,7 @@ class OandaAutoStrategyExecutor:
         self.setup = setup
         self.risk_configs = risk_configs
         self.last_processed = last_processed if last_processed is not None else {}
+        self.entry_retries = entry_retries if entry_retries is not None else {}
         self.checkpoint = checkpoint
         self.pre_close_protection_enabled = pre_close_protection_enabled
         self.entry_price_source = entry_price_source
@@ -378,6 +381,7 @@ class OandaAutoStrategyExecutor:
 
         account = await self.client.get_account_summary()
         open_trades = await self.client.get_open_trades()
+        pending_orders = await self.client.get_pending_orders() if self.entry_retries else []
         results: list[dict[str, object]] = []
         for instrument in instruments:
             pair = instrument.replace("_", "/").upper()
@@ -395,6 +399,7 @@ class OandaAutoStrategyExecutor:
                         revision,
                         account,
                         open_trades,
+                        pending_orders,
                     )
                 except OandaMarketNotTradeableError as exc:
                     result = _market_closed_result(pair, timeframe, str(exc))
@@ -541,6 +546,7 @@ class OandaAutoStrategyExecutor:
         revision: dict[str, Any],
         account: Any,
         open_trades: list[dict[str, Any]],
+        pending_orders: list[dict[str, Any]],
     ) -> dict[str, object]:
         granularity = oanda_granularity(freqtrade_timeframe(timeframe))
         raw_candles = await self.client.get_candles(
@@ -600,6 +606,18 @@ class OandaAutoStrategyExecutor:
         strategy_trades = [trade for trade in open_trades if trade.get("instrument") == instrument]
         automated_trades = [trade for trade in strategy_trades if _is_automated_trade(trade)]
         take_profit_configured = bool(str(risk.get("takeProfit") or "").strip())
+        retry_result = await self._process_existing_order_book_entry(
+            instrument,
+            pair,
+            timeframe,
+            price,
+            risk,
+            account,
+            strategy_trades,
+            pending_orders,
+        )
+        if retry_result is not None:
+            return retry_result
 
         close_result = None
         if self.last_processed.get(instrument) != candle_time:
@@ -630,27 +648,17 @@ class OandaAutoStrategyExecutor:
                 "status": "already_processed",
             }
 
-        if signal not in {Signal.LONG, Signal.SHORT}:
-            self._mark_processed(instrument, candle_time)
-            return {
-                "pair": pair,
-                "timeframe": timeframe,
-                "signal": signal.value,
-                "candleTime": candle_time,
-                "signalPrice": str(last_candle["close"]),
-                "status": "no_entry",
-            }
-        if any(trade.get("instrument") == instrument for trade in open_trades):
-            self._mark_processed(instrument, candle_time)
-            return {
-                "pair": pair,
-                "timeframe": timeframe,
-                "signal": signal.value,
-                "candleTime": candle_time,
-                "signalPrice": str(last_candle["close"]),
-                "status": "blocked",
-                "reason": "An existing non-automated OANDA trade is open for this instrument",
-            }
+        entry_gate_result = self._entry_signal_gate(
+            instrument,
+            pair,
+            timeframe,
+            candle_time,
+            signal,
+            str(last_candle["close"]),
+            open_trades,
+        )
+        if entry_gate_result is not None:
+            return entry_gate_result
 
         side = "long" if signal is Signal.LONG else "short"
         side_rejection = await self._entry_side_rejection(
@@ -680,6 +688,119 @@ class OandaAutoStrategyExecutor:
             price,
             signal_price=str(last_candle["close"]),
         )
+
+    async def _process_existing_order_book_entry(
+        self,
+        instrument: str,
+        pair: str,
+        timeframe: str,
+        price: OandaPrice,
+        risk: dict[str, Any],
+        account: Any,
+        strategy_trades: list[dict[str, Any]],
+        pending_orders: list[dict[str, Any]],
+    ) -> dict[str, object] | None:
+        retry = self.entry_retries.get(instrument)
+        if retry is None:
+            return None
+        order_id = str(retry.get("orderId", ""))
+        order_is_pending = any(
+            str(order.get("id", "")) == order_id for order in pending_orders
+        )
+        if strategy_trades:
+            if order_is_pending:
+                await self.client.cancel_order(order_id)
+            self._clear_entry_retry(instrument)
+            automated_trade = next(
+                (trade for trade in strategy_trades if _is_automated_trade(trade)),
+                None,
+            )
+            if automated_trade is not None:
+                return {
+                    "pair": pair,
+                    "timeframe": timeframe,
+                    "signal": retry.get("signal"),
+                    "candleTime": retry.get("candleTime"),
+                    "status": "filled",
+                    "orderId": order_id,
+                    "tradeId": str(automated_trade.get("id", "")),
+                    "fillPrice": str(automated_trade["price"])
+                    if automated_trade.get("price") is not None
+                    else None,
+                    "units": str(automated_trade.get("currentUnits", "")),
+                    "clientOrderId": retry.get("clientOrderId"),
+                }
+            return {
+                "pair": pair,
+                "timeframe": timeframe,
+                "signal": retry.get("signal"),
+                "candleTime": retry.get("candleTime"),
+                "status": "blocked",
+                "orderId": order_id,
+                "reason": (
+                    "An OANDA position already exists; the pending entry was cancelled "
+                    "to prevent a duplicate."
+                ),
+            }
+        if self.entry_price_source != "order_book_level":
+            if order_is_pending:
+                await self.client.cancel_order(order_id)
+            self._clear_entry_retry(instrument)
+            return {
+                "pair": pair,
+                "timeframe": timeframe,
+                "signal": retry.get("signal"),
+                "candleTime": retry.get("candleTime"),
+                "status": "entry_cancelled",
+                "orderId": order_id,
+                "reason": (
+                    "The account-wide entry pricing mode changed; "
+                    "the pending limit was cancelled."
+                ),
+            }
+        return await self._advance_order_book_entry(
+            instrument,
+            pair,
+            timeframe,
+            price,
+            risk,
+            account,
+            pending_orders,
+            retry,
+        )
+
+    def _entry_signal_gate(
+        self,
+        instrument: str,
+        pair: str,
+        timeframe: str,
+        candle_time: str,
+        signal: Signal,
+        signal_price: str,
+        open_trades: list[dict[str, Any]],
+    ) -> dict[str, object] | None:
+        if signal not in {Signal.LONG, Signal.SHORT}:
+            self._mark_processed(instrument, candle_time)
+            return {
+                "pair": pair,
+                "timeframe": timeframe,
+                "signal": signal.value,
+                "candleTime": candle_time,
+                "signalPrice": signal_price,
+                "status": "no_entry",
+            }
+        if any(trade.get("instrument") == instrument for trade in open_trades):
+            self._mark_processed(instrument, candle_time)
+            return {
+                "pair": pair,
+                "timeframe": timeframe,
+                "signal": signal.value,
+                "candleTime": candle_time,
+                "signalPrice": signal_price,
+                "status": "blocked",
+                "reason": "An existing non-automated OANDA trade is open for this instrument",
+            }
+        return None
 
     async def _entry_side_rejection(
         self,
@@ -773,6 +894,19 @@ class OandaAutoStrategyExecutor:
         *,
         signal_price: str,
     ) -> dict[str, object]:
+        if self.entry_price_source == "order_book_level":
+            return await self._start_order_book_entry(
+                pair,
+                timeframe,
+                instrument,
+                candle_time,
+                signal,
+                side,
+                risk,
+                account,
+                price,
+                signal_price=signal_price,
+            )
         try:
             stop_price, take_profit, units = await self._protected_order_size(
                 pair,
@@ -799,7 +933,10 @@ class OandaAutoStrategyExecutor:
                 "candleTime": candle_time,
                 "signalPrice": signal_price,
                 "status": "blocked",
-                "reason": "New strategy entries are paused for the final three hours before market close.",
+                "reason": (
+                    "New strategy entries are paused for the final three hours "
+                    "before market close."
+                ),
             }
         signed_units = units if side == "long" else -units
         client_order_id = _client_order_id(instrument, candle_time, side)
@@ -864,6 +1001,420 @@ class OandaAutoStrategyExecutor:
             "clientOrderId": client_order_id,
         }
 
+    async def _start_order_book_entry(
+        self,
+        pair: str,
+        timeframe: str,
+        instrument: str,
+        candle_time: str,
+        signal: Signal,
+        side: str,
+        risk: dict[str, Any],
+        account: Any,
+        price: OandaPrice,
+        *,
+        signal_price: str,
+    ) -> dict[str, object]:
+        try:
+            metadata_values = await self.client.get_instruments((instrument,))
+            if not metadata_values:
+                raise AutoExecutionError(
+                    f"OANDA instrument metadata is unavailable for {pair}"
+                )
+            limit_price, fallback_used = _order_book_limit_price(
+                price,
+                side,
+                self.order_book_level,
+                metadata_values[0].pip_size,
+            )
+            stop_price, take_profit, units = await self._protected_order_size(
+                pair,
+                side,
+                risk,
+                account,
+                price,
+                entry_price_override=limit_price,
+                include_depth_cap=_has_order_depth_capacity(price, side),
+            )
+            if self.pre_close_protection_enabled and _is_pre_close_window(datetime.now(UTC)):
+                return {
+                    "pair": pair,
+                    "timeframe": timeframe,
+                    "signal": signal.value,
+                    "candleTime": candle_time,
+                    "signalPrice": signal_price,
+                    "status": "blocked",
+                    "reason": (
+                        "New strategy entries are paused for the final three hours "
+                        "before market close."
+                    ),
+                }
+            signed_units = units if side == "long" else -units
+            client_order_id = (
+                f"{_client_order_id(instrument, candle_time, side)}-R{self.order_book_level}"
+            )
+            self._mark_processed(instrument, candle_time)
+            result = await self.client.create_limit_order(
+                instrument,
+                signed_units,
+                _format_order_price(limit_price, metadata_values[0]),
+                stop_loss_price=str(stop_price),
+                take_profit_price=str(take_profit) if take_profit is not None else None,
+                client_order_id=client_order_id,
+                trade_client_extensions={
+                    "id": client_order_id,
+                    "tag": _AUTO_TRADE_TAG,
+                    "comment": "approved-strategy",
+                },
+            )
+        except OandaMarketNotTradeableError as exc:
+            return _market_closed_result(
+                pair,
+                timeframe,
+                str(exc),
+                signal=signal.value,
+                candleTime=candle_time,
+                signalPrice=signal_price,
+            )
+        except (AutoExecutionError, OandaAPIError, OSError, InvalidOperation, ValueError) as exc:
+            if (
+                isinstance(exc, AutoExecutionError)
+                and "selected order-book row" in str(exc).lower()
+            ):
+                self._mark_processed(instrument, candle_time)
+            return {
+                "pair": pair,
+                "timeframe": timeframe,
+                "signal": signal.value,
+                "candleTime": candle_time,
+                "signalPrice": signal_price,
+                "status": "blocked",
+                "reason": str(exc),
+            }
+        if result.fill_price is not None:
+            return {
+                "pair": pair,
+                "timeframe": timeframe,
+                "signal": signal.value,
+                "candleTime": candle_time,
+                "signalPrice": signal_price,
+                "status": "filled",
+                "orderId": result.order_id,
+                "transactionId": result.transaction_id,
+                "tradeId": result.trade_id,
+                "fillPrice": str(result.fill_price),
+                "units": _reported_units(result.units),
+                "clientOrderId": client_order_id,
+            }
+        if result.cancel_reason is not None:
+            return {
+                "pair": pair,
+                "timeframe": timeframe,
+                "signal": signal.value,
+                "candleTime": candle_time,
+                "signalPrice": signal_price,
+                "status": "not_filled",
+                "orderId": result.order_id,
+                "transactionId": result.transaction_id,
+                "reason": result.cancel_reason,
+            }
+        retry: dict[str, object] = {
+            "orderId": result.order_id,
+            "clientOrderId": client_order_id,
+            "side": side,
+            "signal": signal.value,
+            "candleTime": candle_time,
+            "signalPrice": signal_price,
+            "timeframe": timeframe,
+            "row": self.order_book_level,
+            "nextAttemptAt": (datetime.now(UTC) + ORDER_BOOK_RETRY_INTERVAL).isoformat(),
+        }
+        self.entry_retries[instrument] = retry
+        if self.checkpoint:
+            self.checkpoint()
+        return {
+            "pair": pair,
+            "timeframe": timeframe,
+            "signal": signal.value,
+            "candleTime": candle_time,
+            "signalPrice": signal_price,
+            "status": "entry_pending",
+            "orderId": result.order_id,
+            "entryPrice": _format_order_price(limit_price, metadata_values[0]),
+            "row": self.order_book_level,
+            "fallbackPrice": fallback_used,
+            "nextAttemptAt": retry["nextAttemptAt"],
+        }
+
+    async def _advance_order_book_entry(
+        self,
+        instrument: str,
+        pair: str,
+        timeframe: str,
+        price: OandaPrice,
+        risk: dict[str, Any],
+        account: Any,
+        pending_orders: list[dict[str, Any]],
+        retry: dict[str, object],
+    ) -> dict[str, object]:
+        order_id = str(retry.get("orderId", ""))
+        row = retry.get("row")
+        side = retry.get("side")
+        signal_value = retry.get("signal")
+        candle_time = retry.get("candleTime")
+        if (
+            not order_id
+            or isinstance(row, bool)
+            or not isinstance(row, int)
+            or not 1 <= row <= 10
+            or side not in {"long", "short"}
+            or signal_value not in {"long", "short"}
+            or not isinstance(candle_time, str)
+            or not isinstance(retry.get("clientOrderId"), str)
+        ):
+            raise AutoExecutionError(f"Saved order-book retry state for {pair} is invalid")
+        if not any(str(order.get("id", "")) == order_id for order in pending_orders):
+            self._clear_entry_retry(instrument)
+            return {
+                "pair": pair,
+                "timeframe": timeframe,
+                "signal": signal_value,
+                "candleTime": candle_time,
+                "status": "blocked",
+                "orderId": order_id,
+                "reason": (
+                    "The OANDA entry order is no longer pending; "
+                    "no replacement order was sent."
+                ),
+            }
+
+        try:
+            next_attempt_at = datetime.fromisoformat(str(retry.get("nextAttemptAt", "")))
+        except (TypeError, ValueError) as exc:
+            raise AutoExecutionError(f"Saved order-book retry time for {pair} is invalid") from exc
+        if next_attempt_at.tzinfo is None:
+            next_attempt_at = next_attempt_at.replace(tzinfo=UTC)
+        now = datetime.now(UTC)
+        if now < next_attempt_at.astimezone(UTC):
+            return {
+                "pair": pair,
+                "timeframe": timeframe,
+                "signal": signal_value,
+                "candleTime": candle_time,
+                "status": "entry_pending",
+                "orderId": order_id,
+                "row": row,
+                "nextAttemptAt": next_attempt_at.isoformat(),
+            }
+
+        if row > 1:
+            return await self._reprice_order_book_entry(
+                instrument,
+                pair,
+                timeframe,
+                price,
+                risk,
+                account,
+                retry,
+                order_id,
+                row - 1,
+                side,
+                signal_value,
+                candle_time,
+                now,
+            )
+        return await self._submit_final_market_entry(
+            instrument,
+            pair,
+            timeframe,
+            price,
+            risk,
+            account,
+            retry,
+            order_id,
+            side,
+            signal_value,
+            candle_time,
+        )
+
+    async def _reprice_order_book_entry(
+        self,
+        instrument: str,
+        pair: str,
+        timeframe: str,
+        price: OandaPrice,
+        risk: dict[str, Any],
+        account: Any,
+        retry: dict[str, object],
+        order_id: str,
+        next_row: int,
+        side: object,
+        signal_value: object,
+        candle_time: str,
+        now: datetime,
+    ) -> dict[str, object]:
+        try:
+            metadata_values = await self.client.get_instruments((instrument,))
+            if not metadata_values:
+                raise AutoExecutionError(
+                    f"OANDA instrument metadata is unavailable for {pair}"
+                )
+            metadata = metadata_values[0]
+            limit_price, fallback_used = _order_book_limit_price(
+                price,
+                str(side),
+                next_row,
+                metadata.pip_size,
+            )
+            stop_price, take_profit, units = await self._protected_order_size(
+                pair,
+                str(side),
+                risk,
+                account,
+                price,
+                entry_price_override=limit_price,
+                include_depth_cap=_has_order_depth_capacity(price, str(side)),
+            )
+            await self.client.modify_order(
+                order_id,
+                price=_format_order_price(limit_price, metadata),
+                units=units if side == "long" else -units,
+                stop_loss_price=str(stop_price),
+                take_profit_price=str(take_profit) if take_profit is not None else None,
+            )
+        except AutoExecutionError as exc:
+            if "order-book row" not in str(exc).lower():
+                raise
+            await self.client.cancel_order(order_id)
+            self._clear_entry_retry(instrument)
+            return {
+                "pair": pair,
+                "timeframe": timeframe,
+                "signal": signal_value,
+                "candleTime": candle_time,
+                "status": "blocked",
+                "orderId": order_id,
+                "reason": str(exc),
+            }
+        retry["row"] = next_row
+        retry["nextAttemptAt"] = (now + ORDER_BOOK_RETRY_INTERVAL).isoformat()
+        if self.checkpoint:
+            self.checkpoint()
+        return {
+            "pair": pair,
+            "timeframe": timeframe,
+            "signal": signal_value,
+            "candleTime": candle_time,
+            "status": "entry_repriced",
+            "orderId": order_id,
+            "row": next_row,
+            "entryPrice": _format_order_price(limit_price, metadata),
+            "fallbackPrice": fallback_used,
+            "nextAttemptAt": retry["nextAttemptAt"],
+        }
+
+    async def _submit_final_market_entry(
+        self,
+        instrument: str,
+        pair: str,
+        timeframe: str,
+        price: OandaPrice,
+        risk: dict[str, Any],
+        account: Any,
+        retry: dict[str, object],
+        order_id: str,
+        side: object,
+        signal_value: object,
+        candle_time: str,
+    ) -> dict[str, object]:
+        try:
+            await self.client.cancel_order(order_id)
+            open_trades = await self.client.get_open_trades()
+            if any(
+                str(trade.get("instrument", "")).upper() == instrument.upper()
+                for trade in open_trades
+            ):
+                self._clear_entry_retry(instrument)
+                return {
+                    "pair": pair,
+                    "timeframe": timeframe,
+                    "signal": signal_value,
+                    "candleTime": candle_time,
+                    "status": "blocked",
+                    "orderId": order_id,
+                    "reason": (
+                        "An OANDA position opened while the pending limit was being cancelled; "
+                        "the final market order was skipped."
+                    ),
+                }
+            stop_price, take_profit, units = await self._protected_order_size(
+                pair,
+                str(side),
+                risk,
+                account,
+                price,
+                entry_price_override=price.price_for_side(str(side)),
+                include_depth_cap=_has_order_depth_capacity(price, str(side)),
+            )
+            signed_units = units if side == "long" else -units
+            market_order_id = f"{retry['clientOrderId']}-M"
+            result = await self.client.create_market_order(
+                instrument,
+                signed_units,
+                stop_loss_price=str(stop_price),
+                trailing_stop_loss_distance=None,
+                take_profit_price=str(take_profit) if take_profit is not None else None,
+                client_order_id=market_order_id,
+                trade_client_extensions={
+                    "id": market_order_id,
+                    "tag": _AUTO_TRADE_TAG,
+                    "comment": "approved-strategy",
+                },
+            )
+        except (AutoExecutionError, OandaAPIError, OSError, InvalidOperation, ValueError) as exc:
+            return {
+                "pair": pair,
+                "timeframe": timeframe,
+                "signal": signal_value,
+                "candleTime": candle_time,
+                "status": "blocked",
+                "orderId": order_id,
+                "reason": str(exc),
+            }
+        self._clear_entry_retry(instrument)
+        if result.fill_price is None:
+            return {
+                "pair": pair,
+                "timeframe": timeframe,
+                "signal": signal_value,
+                "candleTime": candle_time,
+                "status": "not_filled",
+                "orderId": result.order_id,
+                "transactionId": result.transaction_id,
+                "reason": result.cancel_reason
+                or "OANDA did not confirm the final market-order fill",
+                "finalMarketOrder": True,
+            }
+        return {
+            "pair": pair,
+            "timeframe": timeframe,
+            "signal": signal_value,
+            "candleTime": candle_time,
+            "status": "filled",
+            "orderId": result.order_id,
+            "transactionId": result.transaction_id,
+            "tradeId": result.trade_id,
+            "fillPrice": str(result.fill_price),
+            "units": _reported_units(result.units),
+            "clientOrderId": market_order_id,
+            "finalMarketOrder": True,
+        }
+
+    def _clear_entry_retry(self, instrument: str) -> None:
+        self.entry_retries.pop(instrument, None)
+        if self.checkpoint:
+            self.checkpoint()
+
     def _mark_processed(self, instrument: str, candle_time: str) -> None:
         self.last_processed[instrument] = candle_time
         if self.checkpoint:
@@ -876,6 +1427,9 @@ class OandaAutoStrategyExecutor:
         risk: dict[str, object],
         account: Any,
         price: OandaPrice,
+        *,
+        entry_price_override: Decimal | None = None,
+        include_depth_cap: bool = True,
     ) -> tuple[Decimal, Decimal | None, int]:
         instrument_metadata = await self.client.get_instruments((price.instrument,))
         if not instrument_metadata:
@@ -909,14 +1463,18 @@ class OandaAutoStrategyExecutor:
             if maximum_position_size is not None
             else None
         )
-        entry_price = _configured_entry_price(
+        entry_price = entry_price_override or _configured_entry_price(
             price,
             side,
             self.entry_price_source,
             self.order_book_level,
             pip_size=metadata.pip_size,
         )
-        depth_units = _depth_available_units(price, side, metadata.trade_units_precision)
+        depth_units = (
+            _depth_available_units(price, side, metadata.trade_units_precision)
+            if include_depth_cap
+            else None
+        )
         stop_price = _protection_price(
             risk.get("stopLoss"),
             str(risk.get("stopLossMode", "price")),
@@ -956,7 +1514,6 @@ class OandaAutoStrategyExecutor:
             gbp_to_account_rate = gbp_conversion.position_value
         unit_limits = [
             risk_units,
-            depth_units,
             _max_exposure_units(
                 risk.get("maxExposure"),
                 str(risk.get("maxExposureMode", "margin_percent")),
@@ -969,6 +1526,8 @@ class OandaAutoStrategyExecutor:
                 gbp_to_account_rate=gbp_to_account_rate,
             ),
         ]
+        if depth_units is not None:
+            unit_limits.append(depth_units)
         if maximum_order_units is not None:
             unit_limits.append(maximum_order_units)
         if remaining_position_units is not None:
@@ -1336,6 +1895,16 @@ def _protection_price(
     return price
 
 
+def _has_order_depth_capacity(price: OandaPrice, side: str) -> bool:
+    levels = price.asks if side == "long" else price.bids
+    available = (
+        price.units_available.get("default", {}).get(side)
+        if price.units_available is not None
+        else None
+    )
+    return bool(levels) or available is not None
+
+
 def _depth_available_units(
     price: OandaPrice,
     side: str,
@@ -1386,46 +1955,63 @@ def _configured_entry_price(
         or not 1 <= order_book_level <= 10
     ):
         raise AutoExecutionError("Order-book row must be between 1 and 10")
-    levels = price.asks if side == "long" else price.bids
-    try:
-        selected_price = levels[order_book_level - 1][0]
-    except IndexError:
-        if (
-            not pip_size.is_finite()
-            or pip_size <= 0
-            or not price.bid.is_finite()
-            or not price.ask.is_finite()
-            or price.bid <= 0
-            or price.ask < price.bid
-        ):
-            raise AutoExecutionError(
-                "Cannot simulate missing order-book levels from invalid quote or pip data"
-            )
-        known_prices = [level_price for level_price, _ in levels]
-        if any(not level.is_finite() or level <= 0 for level in known_prices):
-            raise AutoExecutionError("OANDA returned an invalid order-book price")
-        if known_prices:
-            edge_price = max(known_prices) if side == "long" else min(known_prices)
-        else:
-            edge_price = price.price_for_side(side)
-        price_step = max(price.spread, pip_size)
-        missing_rows = order_book_level - len(levels)
-        direction = Decimal(1) if side == "long" else Decimal(-1)
-        selected_price = edge_price + direction * price_step * missing_rows
-        if not selected_price.is_finite() or selected_price <= 0:
-            raise AutoExecutionError("Simulated order-book price is invalid")
-        _LOGGER.warning(
-            "OANDA returned only %s %s price levels; simulating order-book row %s "
-            "at %s using %s price spacing for risk sizing",
-            len(levels),
-            side,
-            order_book_level,
-            selected_price,
-            price_step,
-        )
+    levels = price.bids if side == "long" else price.asks
+    if order_book_level > len(levels):
+        raise AutoExecutionError(f"Selected order-book row {order_book_level} is unavailable")
+    selected_price = levels[order_book_level - 1][0]
     if not selected_price.is_finite() or selected_price <= 0:
         raise AutoExecutionError("OANDA returned an invalid configured order-book price")
     return selected_price
+
+
+def _order_book_limit_price(
+    price: OandaPrice,
+    side: str,
+    order_book_level: int,
+    pip_size: Decimal,
+) -> tuple[Decimal, bool]:
+    levels = price.bids if side == "long" else price.asks
+    if levels:
+        return (
+            _configured_entry_price(
+                price,
+                side,
+                "order_book_level",
+                order_book_level,
+                pip_size=pip_size,
+            ),
+            False,
+        )
+    if (
+        not pip_size.is_finite()
+        or pip_size <= 0
+        or not price.bid.is_finite()
+        or not price.ask.is_finite()
+        or price.bid <= 0
+        or price.ask < price.bid
+    ):
+        raise AutoExecutionError(
+            "Cannot place a fallback limit without a valid OANDA quote and pip size"
+        )
+    fallback_price = (
+        price.ask - pip_size if side == "long" else price.bid + pip_size
+    )
+    if not fallback_price.is_finite() or fallback_price <= 0:
+        raise AutoExecutionError("OANDA fallback limit price is invalid")
+    _LOGGER.warning(
+        "OANDA order-book depth is unavailable for %s; using a one-pip-better %s limit price %s",
+        price.instrument,
+        side,
+        fallback_price,
+    )
+    return fallback_price, True
+
+
+def _format_order_price(price: Decimal, instrument: OandaInstrument) -> str:
+    return format(
+        price.quantize(Decimal(1).scaleb(-instrument.display_precision)),
+        f".{instrument.display_precision}f",
+    )
 
 
 def _depth_execution_price(price: OandaPrice, side: str, units: int) -> Decimal:

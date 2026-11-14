@@ -506,6 +506,9 @@ function formatExecutionResultStatus(status: string): { label: string; icon: str
     trailing_updated: { label: 'Trailing stop tightened', icon: '🔄', tone: 'success' },
     blocked: { label: 'Entry blocked', icon: '⛔', tone: 'warning' },
     not_filled: { label: 'Order not filled', icon: '⏳', tone: 'warning' },
+    entry_pending: { label: 'Limit entry pending', icon: '⏳', tone: 'warning' },
+    entry_repriced: { label: 'Limit moved toward market', icon: '🔄', tone: 'warning' },
+    entry_cancelled: { label: 'Limit entry cancelled', icon: '⏹️', tone: 'neutral' },
     close_not_filled: { label: 'Close not filled', icon: '⏳', tone: 'warning' },
     trailing_update_failed: { label: 'Trailing stop update failed', icon: '⚠️', tone: 'error' },
     pre_close_protection: { label: 'Pre-close protection active', icon: '🛡️', tone: 'warning' },
@@ -1871,6 +1874,13 @@ export function DashboardPage() {
                         <span className={`strategy-signal ${displayedSignal.tone}`}>{displayedSignal.icon} {displayedSignal.label}</span>
                         {result.units !== undefined && <span>📦 {Number(result.units).toLocaleString()} units</span>}
                         {result.fillPrice && <span>💱 Fill {result.fillPrice}</span>}
+                        {result.row !== undefined && <span>📚 Limit row {result.row}</span>}
+                        {result.entryPrice && <span>Limit price {result.entryPrice}</span>}
+                        {result.fallbackPrice && <span>Fallback: one pip better</span>}
+                        {result.nextAttemptAt && (
+                          <span>Next attempt {new Date(result.nextAttemptAt).toLocaleTimeString()}</span>
+                        )}
+                        {result.finalMarketOrder && <span>Final market order</span>}
                       </div>
                       <div className="strategy-price-check">
                         <button

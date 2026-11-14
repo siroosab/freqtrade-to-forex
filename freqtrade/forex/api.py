@@ -1574,6 +1574,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             )
         payload.setdefault("enabled", False)
         payload.setdefault("lastProcessed", {})
+        payload.setdefault("entryRetries", {})
         payload.setdefault("results", [])
         payload.setdefault("preCloseProtectionEnabled", False)
         payload.setdefault("marketOpenProtectionEnabled", False)
@@ -1586,6 +1587,34 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             encoding="utf-8",
         )
         temporary_path.replace(strategy_execution_state_path)
+
+    async def cancel_tracked_entry_orders(state: dict[str, object]) -> None:
+        entry_retries = state.get("entryRetries", {})
+        if not isinstance(entry_retries, dict):
+            raise ValueError("Automatic strategy entry retry state must be a JSON object")
+        if not entry_retries:
+            return
+        settings = OandaSettings.from_environment()
+        if not settings.token or not settings.account_id:
+            raise ValueError("Cannot cancel tracked OANDA entry orders without account credentials")
+        async with OandaClient(
+            settings.token,
+            settings.account_id,
+            environment=settings.environment,
+        ) as client:
+            pending_ids = {
+                str(order.get("id", "")) for order in await client.get_pending_orders()
+            }
+            for retry in entry_retries.values():
+                if not isinstance(retry, dict):
+                    raise ValueError("Automatic strategy entry retry record is invalid")
+                order_id = str(retry.get("orderId", ""))
+                if not order_id:
+                    raise ValueError("Automatic strategy entry retry has no OANDA order id")
+                if order_id in pending_ids:
+                    await client.cancel_order(order_id)
+        state["entryRetries"] = {}
+        write_strategy_execution_state(state)
 
     async def stop_strategy_execution() -> bool:
         state = read_strategy_execution_state()
@@ -1602,6 +1631,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             except asyncio.CancelledError:
                 pass
             app.state.strategy_execution_task = None
+            state = read_strategy_execution_state()
+            state["enabled"] = False
+            state["pendingStart"] = False
+            write_strategy_execution_state(state)
+        await cancel_tracked_entry_orders(state)
         return was_enabled
 
     async def auto_execution_cycle() -> list[dict[str, object]]:
@@ -1632,9 +1666,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         last_processed = state.get("lastProcessed", {})
         if not isinstance(last_processed, dict):
             last_processed = {}
+        entry_retries = state.get("entryRetries", {})
+        if not isinstance(entry_retries, dict):
+            raise ValueError("Automatic strategy entry retry state must be a JSON object")
 
         def checkpoint() -> None:
             state["lastProcessed"] = last_processed
+            state["entryRetries"] = entry_retries
             write_strategy_execution_state(state)
 
         async with OandaClient(
@@ -1684,6 +1722,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 setup,
                 risk_configs,
                 last_processed=last_processed,
+                entry_retries=entry_retries,
                 checkpoint=checkpoint,
                 pre_close_protection_enabled=state.get("preCloseProtectionEnabled") is True,
                 entry_price_source=str(portfolio_settings["entryPriceSource"]),
@@ -1911,7 +1950,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     if isinstance(result, dict)
                     and result.get("status") != "already_processed"
                     and not (
-                        result.get("status") == "blocked" and result.get("pair") in current_pairs
+                        result.get("status")
+                        in {"blocked", "entry_pending", "entry_repriced", "entry_cancelled"}
+                        and result.get("pair") in current_pairs
                     )
                 ]
                 latest_status_by_pair: dict[object, object] = {}
@@ -1932,6 +1973,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 write_strategy_execution_state(state)
                 for result in results:
                     status = result.get("status")
+                    if status in {"entry_pending", "entry_repriced"} and (
+                        status == "entry_repriced" or "fallbackPrice" in result
+                    ):
+                        record_audit_event(
+                            "strategy.auto_order",
+                            details=result,
+                            username="system",
+                            role="system",
+                            allowed=True,
+                        )
                     if status == "filled":
                         track_trade_for_close_notifications(
                             str(result["tradeId"]) if result.get("tradeId") else None,
@@ -6773,13 +6824,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         should_run_worker = enabled or state.get("pendingStart") is True
         if should_run_worker and (current_task is None or current_task.done()):
             app.state.strategy_execution_task = asyncio.create_task(auto_execution_loop())
-        elif not should_run_worker and current_task is not None and not current_task.done():
-            current_task.cancel()
-            try:
-                await current_task
-            except asyncio.CancelledError:
-                pass
-            app.state.strategy_execution_task = None
+        elif not should_run_worker:
+            await stop_strategy_execution()
         record_audit_event(
             "strategy.auto_execution",
             details={
