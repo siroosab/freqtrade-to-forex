@@ -1,6 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, getTradePriceHistory, modifyManualPosition, modifyPendingOrder, setAutoExecution, setFastTrade, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade, type TradePriceHistory } from '../api/mockApi'
+import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getRiskConfig, getSetupStatus, getTradePriceHistory, getVolatilitySideAnalysis, modifyManualPosition, modifyPendingOrder, setAutoExecution, setFastTrade, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade, type TradePriceHistory } from '../api/mockApi'
 import type { AccountPerformancePoint } from '../types'
 import { convertTrailingStopPipsToDistance, validateTrailingStopInput } from '../utils/trailingStopLoss'
 import { useForexSocket } from '../hooks/useForexSocket'
@@ -690,6 +690,24 @@ export function DashboardPage() {
   })
   const fastTradeEnabled = fastTradeSelected ?? autoExecution?.fastTradeEnabled ?? false
   const pairStatuses = autoExecution?.pairStatuses ?? []
+  const pairAutoSideQueries = useQueries({
+    queries: pairStatuses.map(({ pair }) => ({
+      queryKey: ['dashboard-pair-auto-side', pair],
+      queryFn: async () => {
+        const riskConfig = await getRiskConfig(pair)
+        if (riskConfig.side !== 'AUTO') return null
+        return getVolatilitySideAnalysis(
+          pair,
+          riskConfig.autoSideDailyThresholdPercent,
+          riskConfig.autoSideHourlyThresholdPercent,
+        )
+      },
+      refetchInterval: 15000,
+      staleTime: 0,
+      refetchOnWindowFocus: false,
+      retry: false,
+    })),
+  })
   const runningPairCount = pairStatuses.filter((pair) => pair.status === 'running').length
   const stoppedPairCount = pairStatuses.length - runningPairCount
   const autoExecutionMutationError = autoExecutionMutation.error instanceof Error
@@ -1784,41 +1802,81 @@ export function DashboardPage() {
                 </span>
               </div>
               <div className="strategy-pair-status-list" aria-live="polite">
-                {pairStatuses.map((pair) => (
-                  <article
-                    className={`strategy-pair-row ${pair.status}`}
-                    key={pair.pair}
-                  >
-                    <div className="strategy-pair-heading">
-                      <strong>{pair.pair}</strong>
-                      <span className={`strategy-pair-badge ${pair.status}`}>
-                        {pair.status === 'running' ? 'Running' : 'Stopped'}
-                      </span>
-                    </div>
-                    {pair.reasons.length > 0 && (
-                      <ul className="strategy-pair-reasons">
-                        {pair.reasons.map((reason) => {
-                          const normalizedReason = reason.toLowerCase()
-                          const category = normalizedReason.includes('strategy')
-                            ? 'strategy'
-                            : normalizedReason.includes('risk')
-                              || normalizedReason.includes('stop loss')
-                              || normalizedReason.includes('exposure')
-                              || normalizedReason.includes('entry side')
-                                ? 'risk'
-                                : 'setup'
-                          const icon = category === 'strategy' ? '🧠' : category === 'risk' ? '🛡️' : '⚙️'
-                          return (
-                            <li className={`strategy-pair-reason ${category}`} key={reason}>
-                              <span aria-hidden="true">{icon}</span>
-                              <span>{reason}</span>
-                            </li>
-                          )
-                        })}
-                      </ul>
-                    )}
-                  </article>
-                ))}
+                {pairStatuses.map((pair, index) => {
+                  const pairAutoSideQuery = pairAutoSideQueries[index]
+                  const openSides = [...new Set(
+                    (positionsQuery.data?.open ?? [])
+                      .filter((position) => (
+                        position.symbol.replace(/_/g, '/').toUpperCase()
+                        === pair.pair.replace(/_/g, '/').toUpperCase()
+                      ))
+                      .map((position) => position.side === 'BUY' ? 'LONG' : 'SHORT'),
+                  )]
+                  return (
+                    <article
+                      className={`strategy-pair-row ${pair.status}`}
+                      key={pair.pair}
+                    >
+                      <div className="strategy-pair-heading">
+                        <strong>{pair.pair}</strong>
+                        <span className={`strategy-pair-badge ${pair.status}`}>
+                          {pair.status === 'running' ? 'Running' : 'Stopped'}
+                        </span>
+                      </div>
+                      {(openSides.length > 0 || pairAutoSideQuery?.data || pairAutoSideQuery?.isError) && (
+                        <div className="strategy-pair-live-details">
+                          {openSides.length > 0 && (
+                            <div className="strategy-pair-live-detail">
+                              <span>Open trade{openSides.length > 1 ? 's' : ''}</span>
+                              <strong className={`strategy-pair-direction ${openSides.length === 1 ? openSides[0].toLowerCase() : ''}`}>
+                                {openSides.join(' / ')}
+                              </strong>
+                            </div>
+                          )}
+                          {pairAutoSideQuery?.data && (
+                            <div className="strategy-pair-live-detail">
+                              <span>Daily + hourly filter</span>
+                              <strong className={`strategy-pair-approval${pairAutoSideQuery.data.approvedSide ? ` ${pairAutoSideQuery.data.approvedSide.toLowerCase()}` : ' no-direction'}`}>
+                                {pairAutoSideQuery.data.approvedSide
+                                  ? `${pairAutoSideQuery.data.approvedSide} entries approved`
+                                  : 'No unique direction currently meets both thresholds'}
+                              </strong>
+                            </div>
+                          )}
+                          {pairAutoSideQuery?.isError && (
+                            <small className="strategy-pair-live-error" role="alert">
+                              Side/filter status unavailable: {pairAutoSideQuery.error instanceof Error
+                                ? pairAutoSideQuery.error.message
+                                : 'Unknown error'}
+                            </small>
+                          )}
+                        </div>
+                      )}
+                      {pair.reasons.length > 0 && (
+                        <ul className="strategy-pair-reasons">
+                          {pair.reasons.map((reason) => {
+                            const normalizedReason = reason.toLowerCase()
+                            const category = normalizedReason.includes('strategy')
+                              ? 'strategy'
+                              : normalizedReason.includes('risk')
+                                || normalizedReason.includes('stop loss')
+                                || normalizedReason.includes('exposure')
+                                || normalizedReason.includes('entry side')
+                                  ? 'risk'
+                                  : 'setup'
+                            const icon = category === 'strategy' ? '🧠' : category === 'risk' ? '🛡️' : '⚙️'
+                            return (
+                              <li className={`strategy-pair-reason ${category}`} key={reason}>
+                                <span aria-hidden="true">{icon}</span>
+                                <span>{reason}</span>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      )}
+                    </article>
+                  )
+                })}
                 {!autoExecutionQuery.isLoading && !autoExecutionQuery.isError && pairStatuses.length === 0 && (
                   <p className="strategy-empty-state">No configured pairs are available for status reporting.</p>
                 )}
