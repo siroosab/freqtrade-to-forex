@@ -5,9 +5,9 @@ import pytest
 
 from freqtrade.forex.models import OandaInstrument, OandaPrice
 from freqtrade.forex.trailing_manager import (
-    cycle_close_reason,
     favorable_profit_pips,
     position_protection_update,
+    trailing_direction_action,
     trailing_profile,
     trailing_time_multiplier,
 )
@@ -146,9 +146,9 @@ def test_existing_fixed_stop_is_preserved_before_trailing_activation(
     ("units", "bid", "ask", "previous_stop", "expect_update"),
     [
         ("1000", "1.1010", "1.1012", "1.1008", False),
-        ("1000", "1.1010", "1.1012", "1.1007", True),
+        ("1000", "1.1010", "1.1012", "1.1005", True),
         ("-1000", "1.0988", "1.0990", "1.0992", False),
-        ("-1000", "1.0988", "1.0990", "1.0993", True),
+        ("-1000", "1.0988", "1.0990", "1.0995", True),
     ],
 )
 def test_active_trailing_stop_only_moves_toward_profit(
@@ -184,6 +184,7 @@ def test_active_trailing_stop_only_moves_toward_profit(
         instrument,
         candles,
         profile=trailing_profile(0, 45, Decimal("2"), Decimal("8")),
+        trailing_active=True,
     )
 
     assert (update is not None) is expect_update
@@ -222,6 +223,7 @@ def test_trailing_activation_is_independent_of_trade_origin(
         instrument,
         candles,
         profile=trailing_profile(0, 45, Decimal("2"), Decimal("2")),
+        trailing_active=True,
     )
 
     assert update is not None
@@ -230,25 +232,38 @@ def test_trailing_activation_is_independent_of_trade_origin(
 
 
 @pytest.mark.parametrize(
-    ("elapsed_seconds", "unrealized_pl", "profit_pips", "expected_reason"),
+    ("phase", "previous", "current", "profit", "expected_action"),
     [
-        (2700, Decimal("0"), Decimal("0"), "cycle_profit"),
-        (2700, Decimal("1"), Decimal("3"), "cycle_profit"),
-        (5401, Decimal("-1"), Decimal("-1.9"), "near_breakeven_after_two_cycles"),
-        (5400, Decimal("-1"), Decimal("-1"), None),
-        (5401, Decimal("-1"), Decimal("-2"), None),
-        (5401, Decimal("-1"), Decimal("-5"), None),
+        ("waiting", "LONG", "SHORT", "-49.9", "activate"),
+        ("waiting", "LONG", "SHORT", "-50", None),
+        ("waiting", "SHORT", "SHORT", "3", None),
+        ("trailing", "SHORT", "LONG", "-10", "pause"),
+        ("paused", "LONG", "SHORT", "-20", "resume"),
+        ("paused", "LONG", "SHORT", "-50", None),
+        ("trailing", "SHORT", "SHORT", "-10", None),
     ],
 )
-def test_cycle_close_rules(
-    elapsed_seconds: int,
-    unrealized_pl: Decimal,
-    profit_pips: Decimal,
-    expected_reason: str | None,
+def test_trailing_starts_pauses_and_resumes_on_direction_reversals(
+    phase: str,
+    previous: str,
+    current: str,
+    profit: str,
+    expected_action: str | None,
 ) -> None:
-    assert cycle_close_reason(
-        elapsed_seconds,
-        45,
-        unrealized_pl=unrealized_pl,
-        profit_pips=profit_pips,
-    ) == expected_reason
+    assert trailing_direction_action(
+        "LONG",
+        previous,
+        current,
+        phase,
+        Decimal(profit),
+    ) == expected_action
+
+
+def test_unavailable_direction_does_not_change_trailing_state() -> None:
+    assert trailing_direction_action(
+        "SHORT",
+        "LONG",
+        None,
+        "paused",
+        Decimal("4"),
+    ) is None

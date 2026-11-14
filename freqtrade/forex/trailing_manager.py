@@ -76,6 +76,7 @@ def adaptive_trailing_distance(
     gap_pips: Decimal,
     profit_pips: Decimal,
     activation_offset_pips: Decimal,
+    require_profit_lock: bool = True,
 ) -> Decimal:
     if len(candles) < 2:
         raise ValueError("At least two completed candles are required for trailing-stop ATR")
@@ -103,16 +104,22 @@ def adaptive_trailing_distance(
     )
     configured_distance = gap_pips * instrument.pip_size
     volatility_distance = min(configured_distance, Decimal(str(atr)) * 2)
-    profit_progress = min(
-        max(Decimal(0), profit_pips) / (gap_pips * 4),
-        Decimal(1),
+    profit_progress = min(max(Decimal(0), profit_pips) / (gap_pips * 4), Decimal(1))
+    profit_factor = (
+        Decimal("0.5") + Decimal("0.5") * profit_progress
+        if require_profit_lock
+        else Decimal(1)
     )
-    profit_factor = Decimal("0.5") + Decimal("0.5") * profit_progress
     profit_cap = (
-        max(Decimal(0), profit_pips - activation_offset_pips)
-        * instrument.pip_size
-        / precision_step
-    ).to_integral_value(rounding=ROUND_DOWN) * precision_step
+        (
+            max(Decimal(0), profit_pips - activation_offset_pips)
+            * instrument.pip_size
+            / precision_step
+        ).to_integral_value(rounding=ROUND_DOWN)
+        * precision_step
+        if require_profit_lock
+        else volatility_distance
+    )
     adjusted_distance = max(
         minimum_distance,
         min(volatility_distance * profit_factor, profit_cap),
@@ -127,6 +134,7 @@ def position_protection_update(
     candles: pd.DataFrame | None,
     *,
     profile: TrailingProfile,
+    trailing_active: bool = False,
 ) -> ProtectionUpdate | None:
     units = Decimal(str(trade.get("currentUnits", "0")))
     if not units:
@@ -144,6 +152,8 @@ def position_protection_update(
     )
     trailing_order = trade.get("trailingStopLossOrder")
     if trailing_order:
+        if not trailing_active:
+            return None
         if not isinstance(trailing_order, dict):
             raise ValueError("OANDA returned invalid trailing-stop data")
         previous_distance = Decimal(str(trailing_order.get("distance", "")))
@@ -163,6 +173,7 @@ def position_protection_update(
             gap_pips=profile.gap_pips,
             profit_pips=profit_pips,
             activation_offset_pips=activation_offset,
+            require_profit_lock=profit_pips > 0,
         )
         if distance == previous_distance:
             return None
@@ -179,16 +190,33 @@ def position_protection_update(
             return None
         return ProtectionUpdate("trailing", instrument.format_trailing_stop_distance(distance))
 
-    if profit_pips >= activation_offset:
+    if trailing_active:
         if candles is None:
-            raise ValueError("Candles are required to activate a trailing stop")
+            raise ValueError("Candles are required to activate an adverse-direction trailing stop")
         distance = adaptive_trailing_distance(
             candles,
             instrument,
             gap_pips=profile.gap_pips,
             profit_pips=profit_pips,
             activation_offset_pips=activation_offset,
+            require_profit_lock=profit_pips > 0,
         )
+        precision_step = Decimal(1).scaleb(-instrument.display_precision)
+        executable_price = quote.bid if units > 0 else quote.ask
+        candidate_stop = executable_price - distance if units > 0 else executable_price + distance
+        candidate_stop = candidate_stop.quantize(
+            precision_step,
+            rounding=ROUND_FLOOR if units > 0 else ROUND_CEILING,
+        )
+        fixed_order = trade.get("stopLossOrder")
+        if isinstance(fixed_order, dict) and fixed_order.get("price") is not None:
+            fixed_price = Decimal(str(fixed_order["price"]))
+            if not fixed_price.is_finite() or fixed_price <= 0:
+                raise ValueError("OANDA returned an invalid fixed stop-loss price")
+            if (units > 0 and candidate_stop <= fixed_price) or (
+                units < 0 and candidate_stop >= fixed_price
+            ):
+                return None
         return ProtectionUpdate("trailing", instrument.format_trailing_stop_distance(distance))
 
     if trade.get("stopLossOrder"):
@@ -216,21 +244,40 @@ def position_protection_update(
     return ProtectionUpdate("fixed", format(stop_price, f".{instrument.display_precision}f"))
 
 
-def cycle_close_reason(
-    elapsed_seconds: float,
-    cycle_minutes: int,
-    *,
-    unrealized_pl: Decimal | None,
+def trailing_direction_action(
+    trade_side: str,
+    previous_direction: str | None,
+    current_direction: str | None,
+    phase: str,
     profit_pips: Decimal,
+    *,
+    maximum_loss_pips: Decimal = Decimal(50),
 ) -> str | None:
-    cycle_seconds = cycle_minutes * 60
-    if unrealized_pl is not None and unrealized_pl >= 0 and elapsed_seconds >= cycle_seconds:
-        return "cycle_profit"
-    if (
-        unrealized_pl is not None
-        and unrealized_pl < 0
-        and elapsed_seconds > cycle_seconds * 2
-        and abs(profit_pips) < Decimal(2)
+    normalized_side = trade_side.upper()
+    normalized_previous = previous_direction.upper() if previous_direction else None
+    normalized_current = current_direction.upper() if current_direction else None
+    if normalized_side not in {"LONG", "SHORT"}:
+        raise ValueError("Trade side must be LONG or SHORT")
+    if normalized_current not in {"LONG", "SHORT"}:
+        return None
+    adverse_direction = "SHORT" if normalized_side == "LONG" else "LONG"
+    if phase == "waiting" and (
+        normalized_previous == normalized_side
+        and normalized_current == adverse_direction
     ):
-        return "near_breakeven_after_two_cycles"
+        return "activate" if profit_pips > -maximum_loss_pips else None
+    if phase == "pending" and normalized_current == adverse_direction:
+        return "activate" if profit_pips > -maximum_loss_pips else None
+    if (
+        phase == "trailing"
+        and normalized_previous == adverse_direction
+        and normalized_current == normalized_side
+    ):
+        return "pause"
+    if (
+        phase == "paused"
+        and normalized_previous == normalized_side
+        and normalized_current == adverse_direction
+    ):
+        return "resume" if profit_pips > -maximum_loss_pips else None
     return None

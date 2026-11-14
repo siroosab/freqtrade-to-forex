@@ -9,6 +9,7 @@ import freqtrade.forex.api as forex_api
 from freqtrade.forex.api import create_app
 from freqtrade.forex.auto_side import (
     analyze_volatility_side,
+    optimize_auto_side_thresholds,
     validate_volatility_threshold,
 )
 from freqtrade.forex.models import OandaPrice
@@ -119,6 +120,45 @@ def test_default_thresholds_are_daily_zero_and_hourly_one_hundred() -> None:
     assert analysis["dailyThresholdPercent"] == 0
     assert analysis["hourlyThresholdPercent"] == 100
     assert analysis["approvedSide"] is None
+
+
+def test_fallback_threshold_calculator_uses_historical_winning_and_losing_signals() -> None:
+    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
+    hourly = _candles("2026-01-01", "h", 300, high=2, low=1, close=1.5)
+    signals = []
+    start = pd.Timestamp("2026-01-08T00:00:00Z")
+    for index in range(8):
+        winning = index % 2 == 0
+        entry = 1.8 if winning else 1.2
+        exit_price = 1.9 if winning else 1.1
+        entry_time = (start + pd.Timedelta(hours=index * 2)).isoformat()
+        exit_time = (start + pd.Timedelta(hours=index * 2 + 1)).isoformat()
+        signals.extend(
+            [
+                {
+                    "signalTime": entry_time,
+                    "signalType": "entry_long",
+                    "price": entry,
+                },
+                {
+                    "signalTime": (
+                        start + pd.Timedelta(hours=index * 2 + 0.5)
+                    ).isoformat(),
+                    "signalType": "entry_long",
+                    "price": entry,
+                    "repeat": True,
+                },
+                {
+                    "signalTime": exit_time,
+                    "signalType": "exit_long",
+                    "price": exit_price,
+                },
+            ]
+        )
+
+    thresholds = optimize_auto_side_thresholds(signals, daily, hourly)
+
+    assert thresholds in {(0, 20), (20, 0)}
 
 
 def test_chart_permission_zones_follow_volatility_approval_times() -> None:

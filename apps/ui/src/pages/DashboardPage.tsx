@@ -2220,7 +2220,7 @@ export function DashboardPage() {
             <h3>Close {closeTarget.symbol} {closeTarget.side}?</h3>
             {Number(closeTarget.pnl) < 0 && (
               <>
-                <p>This position is currently losing ({closeTarget.pnl}). The account-wide trailing manager already protects all open positions, including manual trades. Keep it open to let the configured cycle and close rules continue, or close it at the broker’s current market price.</p>
+                <p>This position is currently losing ({closeTarget.pnl}). The account-wide Daily + hourly volatility filter manages trailing protection for all open positions, including manual trades. Keep it open to wait for an adverse direction reversal, or close it at the broker’s current market price.</p>
                 <label className="trailing-recovery-option">
                   <input type="checkbox" checked={closeFollowEnabled} onChange={(event) => setCloseFollowEnabled(event.target.checked)} />
                   <span>Keep open under account-wide trailing <small>(enabled by default)</small></span>

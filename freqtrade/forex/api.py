@@ -44,6 +44,7 @@ from freqtrade.forex.auto_execution import (
 )
 from freqtrade.forex.auto_side import (
     analyze_volatility_side,
+    optimize_auto_side_thresholds,
     validate_volatility_threshold,
 )
 from freqtrade.forex.backtest import ForexBacktester
@@ -110,9 +111,9 @@ from freqtrade.forex.strategy_hyperopt import (
     run_strategy_hyperopt,
 )
 from freqtrade.forex.trailing_manager import (
-    cycle_close_reason,
     favorable_profit_pips,
     position_protection_update,
+    trailing_direction_action,
     trailing_profile,
 )
 from freqtrade.timeframe import timeframe_to_seconds
@@ -665,6 +666,33 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             str(ledger_path.parent / "portfolio-risk.json"),
         )
     )
+    trailing_direction_state_path = portfolio_risk_state_path.with_name(
+        "trailing-direction-state.json"
+    )
+    trailing_direction_state: dict[str, object] = {
+        "calculations": {},
+        "trades": {},
+    }
+    if trailing_direction_state_path.exists():
+        try:
+            saved_direction_state = json.loads(
+                trailing_direction_state_path.read_text(encoding="utf-8")
+            )
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.exception("Could not read persisted trailing direction state")
+            raise RuntimeError("Trailing direction state is unavailable") from exc
+        if (
+            not isinstance(saved_direction_state, dict)
+            or not isinstance(saved_direction_state.get("calculations", {}), dict)
+            or not isinstance(saved_direction_state.get("trades", {}), dict)
+        ):
+            raise RuntimeError("Persisted trailing direction state is invalid")
+        trailing_direction_state = {
+            "calculations": saved_direction_state.get("calculations", {}),
+            "trades": saved_direction_state.get("trades", {}),
+        }
+    app.state.trailing_direction_state = trailing_direction_state
+    app.state.trailing_direction_retry_after = {}
     email_notification_settings_path = Path(
         os.environ.get(
             "EMAIL_NOTIFICATION_SETTINGS_PATH",
@@ -3184,7 +3212,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "trailingProfitBufferPips": "2",
             "trailingTimeCycleHours": 24,
             "globalStopLossEnabled": False,
-            "globalStopLossPips": "50",
+            "globalStopLossPips": "25",
         }
 
     def load_portfolio_risk_state() -> dict[str, object]:
@@ -3200,6 +3228,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     raise HTTPException(status_code=500, detail="Portfolio risk configuration is unavailable") from exc
             if not isinstance(loaded, dict):
                 loaded = {}
+            if str(loaded.get("globalStopLossPips", "")) == "50":
+                loaded["globalStopLossPips"] = "25"
+                save_portfolio_risk_state(loaded)
             if "trailingActivationOffsetPips" not in loaded:
                 loaded["trailingActivationOffsetPips"] = loaded.get(
                     "trailingProfitBufferPips", defaults["trailingActivationOffsetPips"]
@@ -5287,7 +5318,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 if selection_pnl >= 0:
                     raise HTTPException(
                         status_code=409,
-                        detail="Cycle-based close requests are only available for losing positions",
+                        detail="Trailing direction monitoring is only available for losing positions",
                     )
             selected_at = datetime.now(UTC)
             opened_at = trade.get("openTime")
@@ -5317,8 +5348,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "elapsedSeconds": elapsed_seconds,
                 "nextMarketOpenAt": None,
                 "message": (
-                    "Position is managed by the account-wide trailing cycle; "
-                    "it will close only when the configured cycle rules are met."
+                    "The account-wide Daily + hourly filter controls trailing activation. "
+                    "It starts on an adverse direction reversal below the configured loss limit."
                 ),
             }
             app.state.trailing_recovery_status[trade_id] = status
@@ -10268,6 +10299,328 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     @app.on_event("startup")
     async def start_background_tasks() -> None:
 
+        def persist_trailing_direction_state() -> None:
+            trailing_direction_state_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary_path = trailing_direction_state_path.with_suffix(".tmp")
+            temporary_path.write_text(
+                json.dumps(app.state.trailing_direction_state, indent=2, default=str)
+                + "\n",
+                encoding="utf-8",
+            )
+            temporary_path.replace(trailing_direction_state_path)
+
+        def completed_candle_frame(candles: list[object]) -> pd.DataFrame:
+            complete = [
+                candle
+                for candle in candles
+                if getattr(candle, "complete", False) is True
+            ]
+            return df_from_raw_candles(complete)
+
+        async def calculate_trailing_thresholds(
+            client: OandaClient,
+            instrument_name: str,
+            pair: str,
+            revision: dict[str, object],
+        ) -> tuple[int, int, pd.DataFrame, pd.DataFrame]:
+            approved_timeframe = str(revision.get("timeframe", "M15")).upper()
+            strategy_class = str(
+                revision.get("strategyClass", "ForexMasterStrategy")
+            )
+            strategy_timeframe = freqtrade_timeframe(approved_timeframe)
+            strategy_granularity = oanda_granularity(strategy_timeframe)
+            strategy_seconds = (
+                30 * 86400
+                if strategy_timeframe == "1M"
+                else timeframe_to_seconds(strategy_timeframe)
+            )
+            signal_candles = completed_candle_frame(
+                await client.get_candles(
+                    instrument_name,
+                    strategy_granularity,
+                    count=1201,
+                )
+            )
+            if len(signal_candles) < 1200:
+                raise ValueError(
+                    f"Calculator needs at least 1200 completed {approved_timeframe} "
+                    f"candles; OANDA returned {len(signal_candles)}"
+                )
+            span_seconds = strategy_seconds * 1200
+            daily_count = int(math.ceil(span_seconds / 86400)) + 8
+            hourly_count = int(math.ceil(span_seconds / 3600)) + 31
+            if hourly_count > 5000 or daily_count > 5000:
+                raise ValueError(
+                    "Calculator candle range exceeds OANDA's 5000-candle history limit"
+                )
+            daily = completed_candle_frame(
+                await client.get_candles(instrument_name, "D", count=daily_count)
+            )
+            hourly = completed_candle_frame(
+                await client.get_candles(instrument_name, "H1", count=hourly_count)
+            )
+            hyperopt = revision.get("hyperopt", {})
+            hyperopt = hyperopt if isinstance(hyperopt, dict) else {}
+            parameters = hyperopt.get("parameters", {})
+            run_settings = hyperopt.get("runSettings", {})
+            run_settings = run_settings if isinstance(run_settings, dict) else {}
+            strategy = load_strategy(
+                strategy_class,
+                strategy_timeframe,
+                pair,
+                parameter_values=parameters if isinstance(parameters, dict) else None,
+                minimal_roi=(
+                    hyperopt.get("minimal_roi")
+                    if isinstance(hyperopt.get("minimal_roi"), dict)
+                    else None
+                ),
+                use_roi=(
+                    hyperopt.get("optimizeRoi")
+                    if isinstance(hyperopt.get("optimizeRoi"), bool)
+                    else None
+                ),
+            )
+            informative_candles: dict[str, pd.DataFrame] = {}
+            for informative_timeframe in strategy_required_informative_timeframes(
+                strategy, pair
+            ):
+                informative_count = strategy_informative_candle_count(
+                    strategy,
+                    informative_timeframe,
+                    len(signal_candles),
+                )
+                raw_informative = await client.get_candles(
+                    instrument_name,
+                    oanda_granularity(informative_timeframe),
+                    count=min(informative_count, 5000),
+                )
+                informative_candles[informative_timeframe] = completed_candle_frame(
+                    raw_informative
+                )
+            mtf_filter = hyperopt.get("mtfFilter", run_settings.get("mtfFilter"))
+            adapter = FreqtradeStrategyAdapter(
+                strategy,
+                pair,
+                informative_candles,
+                mtf_filter=mtf_filter if isinstance(mtf_filter, dict) else None,
+            )
+            strategy_signals = adapter.signal_series(signal_candles)
+            indicators = adapter.indicator_frame(signal_candles)
+            signals: list[dict[str, object]] = []
+            for index, signal in enumerate(strategy_signals):
+                signal_value = signal.value
+                row = signal_candles.iloc[index]
+                signal_time = pd.Timestamp(row["date"])
+                if signal_time.tzinfo is None:
+                    signal_time = signal_time.tz_localize("UTC")
+                else:
+                    signal_time = signal_time.tz_convert("UTC")
+                signal_time += pd.Timedelta(seconds=strategy_seconds)
+                if signal_value in {"long", "short"}:
+                    signals.append(
+                        {
+                            "signalType": (
+                                "entry_long" if signal_value == "long" else "entry_short"
+                            ),
+                            "signalTime": signal_time.isoformat(),
+                            "price": float(row["close"]),
+                        }
+                    )
+                indicator_row = indicators.iloc[index]
+                for direction in ("long", "short"):
+                    exit_value = indicator_row.get(f"exit_{direction}", False)
+                    if pd.notna(exit_value) and bool(exit_value):
+                        signals.append(
+                            {
+                                "signalType": f"exit_{direction}",
+                                "signalTime": signal_time.isoformat(),
+                                "price": float(row["close"]),
+                            }
+                        )
+            daily_threshold, hourly_threshold = optimize_auto_side_thresholds(
+                signals,
+                daily,
+                hourly,
+            )
+            return daily_threshold, hourly_threshold, daily, hourly
+
+        async def trailing_filter_for_instrument(
+            client: OandaClient,
+            instrument_name: str,
+            quote: object,
+        ) -> dict[str, object] | None:
+            pair = instrument_name.replace("_", "/").upper()
+            risk = risk_config_for_pair(pair)
+            source = "configured Auto side"
+            daily_threshold: int | float
+            hourly_threshold: int | float
+            revision_hash: str | None = None
+            daily: pd.DataFrame
+            hourly: pd.DataFrame
+            if str(risk.get("side", "")).upper() == "AUTO":
+                daily_threshold = validate_volatility_threshold(
+                    risk.get("autoSideDailyThresholdPercent", 0),
+                    "Daily threshold",
+                )
+                hourly_threshold = validate_volatility_threshold(
+                    risk.get("autoSideHourlyThresholdPercent", 100),
+                    "Hourly threshold",
+                )
+                daily = completed_candle_frame(
+                    await client.get_candles(instrument_name, "D", count=30)
+                )
+                hourly = completed_candle_frame(
+                    await client.get_candles(instrument_name, "H1", count=500)
+                )
+            else:
+                revision = approved_runtime_revision(pair)
+                if revision is None:
+                    calculations = app.state.trailing_direction_state["calculations"]
+                    if not isinstance(calculations, dict):
+                        raise RuntimeError("Trailing direction calculation state is invalid")
+                    cached = calculations.get(instrument_name)
+                    if (
+                        isinstance(cached, dict)
+                        and cached.get("revisionHash") == "no-approved-strategy"
+                    ):
+                        return None
+                    calculations[instrument_name] = {
+                        "revisionHash": "no-approved-strategy",
+                        "status": "failed",
+                        "error": "No approved strategy is configured",
+                        "failedAt": datetime.now(UTC).isoformat(),
+                    }
+                    persist_trailing_direction_state()
+                    queue_email_notification(
+                        "trailing_direction_changed",
+                        "Trailing volatility calculation unavailable",
+                        {
+                            "Pair": pair,
+                            "Status": "Fixed stop retained; directional trailing unavailable",
+                            "Reason": "No approved strategy is configured for Calculator history",
+                        },
+                    )
+                    return None
+                revision_hash = hashlib.sha256(
+                    json.dumps(revision, sort_keys=True, default=str).encode("utf-8")
+                ).hexdigest()
+                calculations = app.state.trailing_direction_state["calculations"]
+                if not isinstance(calculations, dict):
+                    raise RuntimeError("Trailing direction calculation state is invalid")
+                cached = calculations.get(instrument_name)
+                if (
+                    isinstance(cached, dict)
+                    and cached.get("revisionHash") == revision_hash
+                    and cached.get("status") == "ready"
+                ):
+                    daily_threshold = float(cached["dailyThreshold"])
+                    hourly_threshold = float(cached["hourlyThreshold"])
+                    daily = completed_candle_frame(
+                        await client.get_candles(instrument_name, "D", count=30)
+                    )
+                    hourly = completed_candle_frame(
+                        await client.get_candles(instrument_name, "H1", count=500)
+                    )
+                    source = "one-time Risk Calculator"
+                elif isinstance(cached, dict) and cached.get("revisionHash") == revision_hash:
+                    return None
+                else:
+                    retry_after = app.state.trailing_direction_retry_after.get(
+                        instrument_name, 0
+                    )
+                    if stdlib_time.monotonic() < retry_after:
+                        return None
+                    try:
+                        (
+                            optimized_daily,
+                            optimized_hourly,
+                            daily,
+                            hourly,
+                        ) = await calculate_trailing_thresholds(
+                            client,
+                            instrument_name,
+                            pair,
+                            revision,
+                        )
+                    except (OandaAPIError, OSError) as exc:
+                        app.state.trailing_direction_retry_after[instrument_name] = (
+                            stdlib_time.monotonic() + 300
+                        )
+                        logger.warning(
+                            "Could not calculate trailing volatility thresholds for %s: %s",
+                            pair,
+                            exc,
+                        )
+                        queue_email_notification(
+                            "trailing_direction_changed",
+                            "Trailing volatility calculation delayed",
+                            {
+                                "Pair": pair,
+                                "Status": "Retrying in 5 minutes",
+                                "Reason": str(exc),
+                            },
+                        )
+                        return None
+                    except (InvalidOperation, TypeError, ValueError) as exc:
+                        calculations[instrument_name] = {
+                            "revisionHash": revision_hash,
+                            "status": "failed",
+                            "error": str(exc),
+                            "failedAt": datetime.now(UTC).isoformat(),
+                        }
+                        persist_trailing_direction_state()
+                        logger.error(
+                            "Trailing volatility calculation failed for %s: %s",
+                            pair,
+                            exc,
+                        )
+                        queue_email_notification(
+                            "trailing_direction_changed",
+                            "Trailing volatility calculation failed",
+                            {
+                                "Pair": pair,
+                                "Status": "Fixed stop retained; directional trailing unavailable",
+                                "Reason": str(exc),
+                            },
+                        )
+                        return None
+                    calculations[instrument_name] = {
+                        "revisionHash": revision_hash,
+                        "status": "ready",
+                        "dailyThreshold": optimized_daily,
+                        "hourlyThreshold": optimized_hourly,
+                        "candleCount": 1200,
+                        "calculatedAt": datetime.now(UTC).isoformat(),
+                    }
+                    persist_trailing_direction_state()
+                    daily_threshold = optimized_daily
+                    hourly_threshold = optimized_hourly
+                    source = "one-time Risk Calculator"
+                    app.state.trailing_direction_retry_after.pop(instrument_name, None)
+                    queue_email_notification(
+                        "trailing_direction_changed",
+                        "Trailing volatility thresholds calculated",
+                        {
+                            "Pair": pair,
+                            "Daily threshold": f"{daily_threshold}%",
+                            "Hourly threshold": f"{hourly_threshold}%",
+                            "Completed strategy candles": "1200",
+                            "Allowed side": str(risk.get("side", "BOTH")),
+                        },
+                    )
+            analysis = analyze_volatility_side(
+                daily,
+                hourly,
+                float(getattr(quote, "midpoint")),
+                daily_threshold,
+                hourly_threshold,
+            )
+            return {
+                **analysis,
+                "source": source,
+                "revisionHash": revision_hash,
+            }
+
         async def open_trade_trailing_monitor_loop() -> None:
             configuration_warning_logged = False
             first_iteration = True
@@ -10321,6 +10674,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         cycle_minutes = int(config["trailingTimeCycleMinutes"])
                         now = datetime.now(UTC)
                         candle_frames: dict[str, pd.DataFrame] = {}
+                        direction_frames: dict[
+                            str, dict[str, object] | None
+                        ] = {}
                         for trade in trades:
                             trade_id = str(trade.get("id", ""))
                             instrument_name = str(trade.get("instrument", ""))
@@ -10363,106 +10719,118 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         unrealized_pl = None
                                 except (InvalidOperation, TypeError, ValueError):
                                     unrealized_pl = None
-                                close_reason = cycle_close_reason(
-                                    elapsed_seconds,
-                                    cycle_minutes,
-                                    unrealized_pl=unrealized_pl,
-                                    profit_pips=profit_pips,
-                                )
-                                if close_reason and quote.tradeable:
-                                    close_result = await client.close_trade(trade_id)
-                                    fill = close_result.get("orderFillTransaction") or {}
-                                    if not fill:
-                                        cancel = close_result.get("orderCancelTransaction") or {}
-                                        raise OandaAPIError(
-                                            "OANDA did not confirm cycle-based close: "
-                                            f"{cancel.get('reason') or 'close was not filled'}"
-                                        )
-                                    recovery = app.state.trailing_recovery_status.get(trade_id)
-                                    if isinstance(recovery, dict):
-                                        recovery.update(
-                                            {
-                                                "status": "closed",
-                                                "message": (
-                                                    "Position closed under the account-wide "
-                                                    "trailing cycle rules."
-                                                ),
-                                                "closedAt": now.isoformat(),
-                                                "fillPrice": fill.get("price"),
-                                            }
-                                        )
-                                    record_audit_event(
-                                        "positions.trailing_cycle.close",
-                                        details={
-                                            "tradeId": trade_id,
-                                            "instrument": instrument_name,
-                                            "reason": close_reason,
-                                            "profitPips": str(profit_pips),
-                                            "fillPrice": fill.get("price"),
-                                        },
-                                        username="system",
-                                        role="system",
-                                        allowed=True,
-                                    )
-                                    close_event = email_close_event_for_trade(trade)
-                                    if close_event is not None:
-                                        notify_trade_closed(
-                                            trade_id,
-                                            close_event,
-                                            "Automatic trade closed"
-                                            if close_event == "auto_trade_closed"
-                                            else "Manual trade closed",
-                                            {
-                                                "Pair": instrument_name,
-                                                "Trade ID": trade_id,
-                                                "Fill price": fill.get("price", "—"),
-                                                "Transaction ID": fill.get("id", "—"),
-                                                "Close reason": (
-                                                    "Account-wide trailing cycle rule."
-                                                ),
-                                                "Time": now.isoformat(),
-                                            },
-                                        )
-                                    continue
                                 if not quote.tradeable:
                                     continue
 
-                                minimum_distance = instrument.round_trailing_stop_distance(
-                                    max(
-                                        Decimal(1).scaleb(
-                                            -instrument.display_precision
+                                if instrument_name not in direction_frames:
+                                    try:
+                                        direction_frames[instrument_name] = (
+                                            await trailing_filter_for_instrument(
+                                                client,
+                                                instrument_name,
+                                                quote,
+                                            )
+                                        )
+                                    except (
+                                        AttributeError,
+                                        HTTPException,
+                                        InvalidOperation,
+                                        OandaAPIError,
+                                        OSError,
+                                        TypeError,
+                                        ValueError,
+                                    ) as exc:
+                                        app.state.trailing_direction_retry_after[
+                                            instrument_name
+                                        ] = stdlib_time.monotonic() + 300
+                                        logger.warning(
+                                            "Trailing volatility direction unavailable for %s: %s",
+                                            instrument_name,
+                                            exc,
+                                        )
+                                        queue_email_notification(
+                                            "trailing_direction_changed",
+                                            "Trailing volatility direction unavailable",
+                                            {
+                                                "Pair": instrument_name.replace("_", "/"),
+                                                "Status": "Existing fixed protection retained",
+                                                "Reason": str(exc),
+                                            },
+                                        )
+                                        direction_frames[instrument_name] = None
+                                filter_state = direction_frames[instrument_name]
+                                current_direction = (
+                                    str(filter_state["approvedSide"])
+                                    if isinstance(filter_state, dict)
+                                    and filter_state.get("approvedSide") in {"LONG", "SHORT"}
+                                    else None
+                                )
+                                trade_side = "LONG" if units > 0 else "SHORT"
+                                trade_states = app.state.trailing_direction_state["trades"]
+                                if not isinstance(trade_states, dict):
+                                    raise RuntimeError("Trailing direction trade state is invalid")
+                                trade_state = trade_states.get(trade_id)
+                                trailing_order = trade.get("trailingStopLossOrder")
+                                if not isinstance(trade_state, dict):
+                                    initial_phase = "trailing" if trailing_order else "waiting"
+                                    previous_direction = current_direction
+                                    if trailing_order and current_direction == trade_side:
+                                        previous_direction = (
+                                            "SHORT" if trade_side == "LONG" else "LONG"
+                                        )
+                                    trade_state = {
+                                        "instrument": instrument_name,
+                                        "side": trade_side,
+                                        "phase": initial_phase,
+                                        "direction": previous_direction,
+                                        "fixedStopPrice": (
+                                            (trade.get("stopLossOrder") or {}).get("price")
+                                            if isinstance(trade.get("stopLossOrder"), dict)
+                                            else None
                                         ),
-                                        instrument.minimum_trailing_stop_distance
-                                        or Decimal(0),
+                                        "startedAt": now.isoformat(),
+                                    }
+                                    trade_states[trade_id] = trade_state
+                                    persist_trailing_direction_state()
+
+                                phase = str(trade_state.get("phase", "waiting"))
+                                previous_direction = trade_state.get("direction")
+                                action = trailing_direction_action(
+                                    trade_side,
+                                    str(previous_direction) if previous_direction else None,
+                                    current_direction,
+                                    phase,
+                                    profit_pips,
+                                )
+                                if phase == "pending" and current_direction == trade_side:
+                                    trade_state["phase"] = "waiting"
+                                    phase = "waiting"
+                                    action = None
+                                    queue_email_notification(
+                                        "trailing_direction_changed",
+                                        "Trailing activation cancelled",
+                                        {
+                                            "Pair": instrument_name.replace("_", "/"),
+                                            "Trade ID": trade_id,
+                                            "Direction": current_direction,
+                                            "Status": "Waiting for another adverse reversal",
+                                        },
                                     )
-                                )
-                                activation_threshold = max(
-                                    profile.activation_offset_pips,
-                                    minimum_distance / instrument.pip_size,
-                                )
-                                needs_atr = bool(trade.get("trailingStopLossOrder")) or (
-                                    profit_pips >= activation_threshold
+
+                                should_trail = action in {"activate", "resume"} or (
+                                    phase == "trailing"
+                                    and current_direction
+                                    == ("SHORT" if trade_side == "LONG" else "LONG")
                                 )
                                 candles: pd.DataFrame | None = None
-                                if needs_atr:
+                                if should_trail:
                                     if instrument_name not in candle_frames:
-                                        raw_candles = await client.get_candles(
-                                            instrument_name, "M5", count=30
-                                        )
-                                        completed_candles = [
-                                            candle
-                                            for candle in raw_candles
-                                            if candle.complete
-                                        ]
-                                        candle_frames[instrument_name] = pd.DataFrame(
-                                            [
-                                                {
-                                                    "high": float(candle.high),
-                                                    "low": float(candle.low),
-                                                    "close": float(candle.close),
-                                                }
-                                                for candle in completed_candles
-                                            ]
+                                        candle_frames[instrument_name] = completed_candle_frame(
+                                            await client.get_candles(
+                                                instrument_name,
+                                                "M5",
+                                                count=30,
+                                            )
                                         )
                                     candles = candle_frames[instrument_name]
                                 update = position_protection_update(
@@ -10471,37 +10839,127 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     instrument,
                                     candles,
                                     profile=profile,
+                                    trailing_active=should_trail,
                                 )
-                                if update is not None:
-                                    if update.kind == "trailing":
-                                        await client.modify_trade_orders(
-                                            trade_id,
-                                            trailing_stop_loss_distance=update.value,
-                                            instrument=instrument_name,
+                                if action == "pause":
+                                    if not isinstance(trailing_order, dict):
+                                        raise ValueError(
+                                            "Active trailing order is missing while pausing"
                                         )
-                                    else:
+                                    frozen_stop = Decimal(
+                                        str(trailing_order.get("trailingStopValue", ""))
+                                    )
+                                    if not frozen_stop.is_finite() or frozen_stop <= 0:
+                                        raise ValueError(
+                                            "Active trailing stop has no valid stop price to freeze"
+                                        )
+                                    fixed_stop_value = format(
+                                        frozen_stop,
+                                        f".{instrument.display_precision}f",
+                                    )
+                                    await client.modify_trade_orders(
+                                        trade_id,
+                                        stop_loss_price=fixed_stop_value,
+                                    )
+                                    trade_state["phase"] = "paused"
+                                    trade_state["fixedStopPrice"] = fixed_stop_value
+                                    action_title = "Trailing stop paused at fixed protection"
+                                    action_status = "Paused"
+                                elif should_trail and update is not None:
+                                    if update.kind != "trailing":
+                                        raise RuntimeError(
+                                            "Directional trailing activation returned fixed protection"
+                                        )
+                                    await client.modify_trade_orders(
+                                        trade_id,
+                                        trailing_stop_loss_distance=update.value,
+                                        instrument=instrument_name,
+                                    )
+                                    trade_state["phase"] = "trailing"
+                                    action_title = (
+                                        "Trailing stop resumed after adverse reversal"
+                                        if action == "resume"
+                                        else "Trailing stop activated after adverse reversal"
+                                        if action == "activate"
+                                        else ""
+                                    )
+                                    action_status = "Active"
+                                elif should_trail and action in {"activate", "resume"}:
+                                    trade_state["phase"] = "pending"
+                                    action_title = (
+                                        "Trailing activation waiting for protected level"
+                                        if phase != "pending"
+                                        else ""
+                                    )
+                                    action_status = (
+                                        "Adverse direction detected; existing fixed stop retained"
+                                    )
+                                else:
+                                    update = position_protection_update(
+                                        trade,
+                                        quote,
+                                        instrument,
+                                        None,
+                                        profile=profile,
+                                    )
+                                    action_title = ""
+                                    action_status = ""
+                                    if update is not None:
                                         await client.modify_trade_orders(
                                             trade_id,
                                             stop_loss_price=update.value,
                                         )
+                                        trade_state["fixedStopPrice"] = update.value
+
+                                if current_direction is not None:
+                                    trade_state["direction"] = current_direction
+                                if action == "pause" or (
+                                    should_trail
+                                    and update is not None
+                                    and update.kind == "trailing"
+                                ):
                                     record_audit_event(
-                                        "positions.trailing_cycle.update",
+                                        "positions.trailing_direction.change",
                                         details={
                                             "tradeId": trade_id,
                                             "instrument": instrument_name,
-                                            "protectionType": update.kind,
-                                            "value": update.value,
-                                            "activationOffsetPips": str(
-                                                profile.activation_offset_pips
+                                            "action": action or "update",
+                                            "direction": current_direction,
+                                            "profitPips": str(profit_pips),
+                                            "filterSource": (
+                                                filter_state.get("source")
+                                                if isinstance(filter_state, dict)
+                                                else "unavailable"
                                             ),
-                                            "gapPips": str(profile.gap_pips),
-                                            "elapsedSeconds": int(elapsed_seconds),
                                         },
                                         username="system",
                                         role="system",
                                         allowed=True,
                                     )
-
+                                    persist_trailing_direction_state()
+                                elif trade_state.get("direction") != previous_direction:
+                                    persist_trailing_direction_state()
+                                if action_title:
+                                    queue_email_notification(
+                                        "trailing_direction_changed",
+                                        action_title,
+                                        {
+                                            "Pair": instrument_name.replace("_", "/"),
+                                            "Trade ID": trade_id,
+                                            "Direction": current_direction or "Unavailable",
+                                            "Status": action_status,
+                                            "Executable P/L": str(unrealized_pl)
+                                            if unrealized_pl is not None
+                                            else "Unavailable",
+                                            "Profit (pips)": str(profit_pips),
+                                            "Trailing gap (pips)": str(profile.gap_pips),
+                                            "Filter": (
+                                                filter_state.get("source")
+                                                if isinstance(filter_state, dict)
+                                                else "Unavailable"
+                                            ),
+                                        },
+                                    )
                                 recovery = app.state.trailing_recovery_status.get(trade_id)
                                 if isinstance(recovery, dict) and recovery.get("status") not in {
                                     "closed",
@@ -10529,13 +10987,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             if unrealized_pl is not None
                                             else recovery.get("currentPnl"),
                                             "trailingDistance": trailing_distance,
-                                            "trailingStopActive": bool(
-                                                trade.get("trailingStopLossOrder")
+                                            "trailingStopActive": str(
+                                                trade_state.get("phase", "waiting")
                                             )
-                                            or (
-                                                update is not None
-                                                and update.kind == "trailing"
-                                            ),
+                                            in {"trailing", "pending"},
                                             "elapsedSeconds": int(elapsed_seconds),
                                         }
                                     )

@@ -59,6 +59,11 @@ const emailEventDetails: Record<EmailNotificationEvent, { icon: string; title: s
     title: 'Manual trade closed',
     description: 'Dashboard or OANDA manual closes and broker-side stop-loss or take-profit closures.',
   },
+  trailing_direction_changed: {
+    icon: '🧭',
+    title: 'Trailing volatility direction changed',
+    description: 'Automatic threshold calculation and trailing activation, pause, or resume when the daily/hourly filter changes direction.',
+  },
 }
 
 function emptyEmailEvents(): Record<EmailNotificationEvent, boolean> {
@@ -73,6 +78,7 @@ function emptyEmailEvents(): Record<EmailNotificationEvent, boolean> {
     manual_order_submitted: false,
     manual_order_failed: false,
     manual_trade_closed: false,
+    trailing_direction_changed: false,
   }
 }
 

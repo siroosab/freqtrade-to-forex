@@ -540,6 +540,7 @@ class OandaClient:
         orders: dict[str, Any] = {}
         if stop_loss_price is not None:
             orders["stopLoss"] = {"timeInForce": "GTC", "price": stop_loss_price}
+            orders["trailingStopLoss"] = None
         if take_profit_price is not None:
             orders["takeProfit"] = {"timeInForce": "GTC", "price": take_profit_price}
         if trailing_stop_loss_distance is not None:

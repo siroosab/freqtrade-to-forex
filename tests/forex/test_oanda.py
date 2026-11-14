@@ -4809,6 +4809,7 @@ async def test_oanda_client_creates_and_modifies_limit_orders_and_trade_protecti
     assert requests[4].url.path.endswith("/trades/trade-1/orders")
     assert requests[4].content.decode() == (
         '{"stopLoss":{"timeInForce":"GTC","price":"1.0900"},'
+        '"trailingStopLoss":null,'
         '"takeProfit":{"timeInForce":"GTC","price":"1.0600"}}'
     )
     assert requests[6].url.path.endswith("/trades/trade-2/orders")

@@ -166,35 +166,47 @@ outside the dashboard. This protection is independent of Hyperopt's
 behavior, not to whether the account-wide manager runs.
 
 Configure **Trailing activation offset**, **Trailing gap**, and **Trailing
-distance time cycle** on `/risk`. The offset is the favorable executable
-profit, in pips, needed before the fixed stop is replaced with OANDA's native
-trailing stop. The gap is the base trailing distance. Both must be positive;
+distance time cycle** on `/risk`. The gap is the base trailing distance. Both must be positive;
 the cycle is 15 to 4320 minutes in 15-minute increments. Defaults are 2 pips
 for offset and gap, and 1440 minutes (24 hours) for the cycle. A saved legacy
 `trailingTimeCycleHours` value is migrated to minutes.
 
 The cycle starts at the trade's broker open time. Its first third uses the
 configured offset and gap at 1x. During the middle third they increase
-linearly to 2x, giving a trade more room; during the final third they narrow
-linearly back to 1x. For example, a 45-minute cycle has 15-minute phases and
-configured 2-pip values move through 2, 4, then 2 pips. This multiplier sets
-the profile used by the manager; the actual trailing distance is also shaped
-by current executable profit and volatility. Completed M5 candles provide a
-14-period ATR; the volatility-adjusted distance is capped at two ATRs, while
-profit determines how much of that distance is allowed. OANDA's minimum
-distance and instrument precision are also applied. The worker checks
-positions about every 15 seconds and only updates a trailing order when its
-calculated distance changes and the resulting stop advances further into
-profit; it will not widen the order in a way that moves the stop backwards.
+linearly to 2x; during the final third they narrow linearly back to 1x. For
+example, a 45-minute cycle has 15-minute phases and configured 2-pip values
+move through 2, 4, then 2 pips. This cycle shapes the profile; it does not
+close a position just because a cycle ended.
 
-An existing fixed stop remains in place until the activation threshold is
-reached. A trade with no fixed stop receives an emergency fixed stop while
-waiting for activation. If the quote is not tradeable, no protection update
-or cycle-based close is submitted. At or after one cycle, a trade with
-non-negative unrealized P/L is closed. A losing trade is not force-closed at
-that point; after more than two cycles it is closed only when its executable
-price is within 2 pips of entry. Broker confirmation is required for a close;
-otherwise the position remains open and the error is logged.
+Trailing activation is gated by the `/risk` **Daily + hourly volatility
+filter**. When **Allowed side** is `AUTO`, the saved daily/hourly thresholds
+are used. Otherwise, the manager calculates thresholds once, using the
+approved strategy's most recent 1200 completed candles plus the D1/H1 history
+needed by the Risk Calculator. The result is stored with that strategy
+revision and never changes **Allowed side**. If an approved strategy, history,
+or winning/losing validation signals are unavailable, the fixed stop remains
+in place and an email event reports the issue.
+
+The first observed direction establishes a baseline. A transition from a
+direction matching the position to the opposite direction starts OANDA's
+native trailing stop only while executable loss is less than 50 pips. The
+configured gap is adjusted by the completed M5 candles' 14-period ATR,
+instrument precision, and OANDA's minimum distance. The existing fixed stop
+is retained unless the new trailing level would improve its protection. If
+the filter changes back in favor of the trade, the native trailing order is
+replaced with a fixed stop at its current broker-reported stop price. A later
+adverse reversal may resume trailing, but only if it tightens that fixed
+level. This avoids closing simply because a timer expired and prevents a
+temporary favorable reversal from leaving an actively moving trailing order.
+The worker checks about every 15 seconds and emits the
+**Trailing volatility direction changed** email event for threshold
+calculation, activation, pause, and resume.
+
+An existing fixed stop remains in place until an adverse reversal qualifies.
+A trade with no fixed stop receives an emergency fixed stop while waiting.
+If the quote is not tradeable, no protection change is submitted. The
+account-wide **Global Stop Loss** distance now defaults to 25 pips; its
+enabled/disabled setting is unchanged.
 
 Dashboard **Trade monitor** labels fixed and trailing protection separately,
 shows the active stop and trailing gap, and displays the latest broker-data
@@ -204,11 +216,10 @@ sync time.
 
 For a losing position, **Trade monitor → Close → Try trailing recovery**
 records the executable-side broker price and P/L at selection, including the
-broker quote timestamp. It does not start a separate 10- or 15-minute timer
-and does not control the trailing stop: all open positions are already
-managed by the account-wide cycle above. The status shows the position's cycle
-phase and protection state. Its price/P&L comparison is informational and
-cannot guarantee a better execution price.
+broker quote timestamp. It does not start a separate timer or control the
+trailing stop: all open positions use the direction-gated manager above. Its
+price/P&L comparison is informational and cannot guarantee a better execution
+price.
 
 In **Dashboard → Broker positions → Trade monitor**, expand **Details** on a
 position to see its trailing time multiplier beside the OANDA mid-price range

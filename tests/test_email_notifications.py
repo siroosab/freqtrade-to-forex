@@ -49,6 +49,7 @@ def test_email_settings_are_validated_and_app_password_is_persisted(tmp_path):
 def test_auto_side_rejection_email_is_enabled_by_default_and_for_existing_settings(tmp_path):
     settings = default_email_notification_settings()
     assert settings["events"]["auto_side_rejected"] is True
+    assert settings["events"]["trailing_direction_changed"] is False
 
     path = tmp_path / "email-notifications.json"
     path.write_text(
@@ -423,7 +424,7 @@ def test_broker_closed_trade_sends_one_close_notification(
             type(self).poll_count += 1
             if type(self).poll_count >= 4:
                 reconciliation_finished.set()
-            if type(self).poll_count == 1:
+            if type(self).poll_count <= 2:
                 return [
                     {
                         "id": trade_id,
@@ -434,6 +435,9 @@ def test_broker_closed_trade_sends_one_close_notification(
                         },
                     }
                 ]
+            return []
+
+        async def get_prices(self, instruments):
             return []
 
         async def get_closed_trades(self, *, count):

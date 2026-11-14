@@ -3254,7 +3254,396 @@ def test_account_trailing_monitor_manages_manual_automatic_and_external_trades(
         "auto-short",
         "external-long",
     }
-    assert all(item[1] is None and item[2] is not None for item in modifications)
+    assert all(item[1] is not None and item[2] is None for item in modifications)
+
+
+@pytest.mark.parametrize("scenario", ["activate", "pause"])
+def test_account_trailing_monitor_responds_to_volatility_direction_reversals(
+    monkeypatch,
+    tmp_path,
+    scenario,
+):
+    modifications = []
+    opened_at = datetime.now(UTC).isoformat()
+    trade = {
+        "id": "manual-long",
+        "instrument": "EUR_USD",
+        "currentUnits": "1000",
+        "price": "1.1000",
+        "unrealizedPL": "-7",
+        "openTime": opened_at,
+        "clientExtensions": {"id": "manual-ui-long"},
+    }
+    if scenario == "activate":
+        trade["stopLossOrder"] = {"price": "1.0950"}
+    else:
+        trade["trailingStopLossOrder"] = {
+            "distance": "0.0002",
+            "trailingStopValue": "1.1002",
+        }
+
+    class FakeClient:
+        def __init__(self, token, account_id, environment):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def get_open_trades(self):
+            return [trade]
+
+        async def get_prices(self, instruments):
+            return [
+                SimpleNamespace(
+                    instrument="EUR_USD",
+                    time=opened_at,
+                    bid=Decimal("1.0993") if scenario == "activate" else Decimal("1.1005"),
+                    ask=Decimal("1.0995") if scenario == "activate" else Decimal("1.1007"),
+                    midpoint=Decimal("1.0994") if scenario == "activate" else Decimal("1.1006"),
+                    spread=Decimal("0.0002"),
+                    tradeable=True,
+                )
+            ]
+
+        async def get_instruments(self, instruments):
+            return [
+                OandaInstrument.from_payload(
+                    {
+                        "name": "EUR_USD",
+                        "pipLocation": -4,
+                        "displayPrecision": 5,
+                        "tradeUnitsPrecision": 0,
+                        "minimumTradeSize": "1",
+                        "minimumTrailingStopDistance": "0.0002",
+                    }
+                )
+            ]
+
+        async def get_candles(self, instrument, granularity, *, count):
+            assert instrument == "EUR_USD"
+            if granularity in {"D", "H1"}:
+                candle_count = 30 if granularity == "D" else 500
+                candle_step = (
+                    timedelta(days=1) if granularity == "D" else timedelta(hours=1)
+                )
+                start = datetime.now(UTC) - candle_step * candle_count
+                return [
+                    SimpleNamespace(
+                        time=(start + candle_step * index).isoformat(),
+                        complete=True,
+                        high=Decimal("1.1010"),
+                        low=Decimal("1.0990"),
+                        close=Decimal("1.1000"),
+                    )
+                    for index in range(candle_count)
+                ]
+            assert granularity == "M5"
+            return [
+                SimpleNamespace(
+                    time=opened_at,
+                    complete=True,
+                    high=Decimal("1.1003"),
+                    low=Decimal("1.0999"),
+                    close=Decimal("1.1001"),
+                ),
+                SimpleNamespace(
+                    time=opened_at,
+                    complete=True,
+                    high=Decimal("1.1004"),
+                    low=Decimal("1.1000"),
+                    close=Decimal("1.1002"),
+                ),
+            ]
+
+        async def modify_trade_orders(
+            self,
+            trade_id,
+            *,
+            stop_loss_price=None,
+            take_profit_price=None,
+            trailing_stop_loss_distance=None,
+            instrument=None,
+        ):
+            modifications.append((trade_id, stop_loss_price, trailing_stop_loss_distance))
+            return {"lastTransactionID": "trailing-activation"}
+
+    portfolio_path = tmp_path / "portfolio-trailing.json"
+    risk_path = tmp_path / "risk-config.json"
+    direction_state_path = tmp_path / "trailing-direction-state.json"
+    portfolio_path.write_text(json.dumps({}), encoding="utf-8")
+    risk_path.write_text(
+        json.dumps({
+            "EUR/USD": {
+                "pair": "EUR/USD",
+                "side": "AUTO",
+                "autoSideDailyThresholdPercent": 50,
+                "autoSideHourlyThresholdPercent": 50,
+            }
+        }),
+        encoding="utf-8",
+    )
+    direction_state_path.write_text(
+        json.dumps({
+            "calculations": {},
+            "trades": {
+                "manual-long": {
+                    "instrument": "EUR_USD",
+                    "side": "LONG",
+                    "phase": "waiting" if scenario == "activate" else "trailing",
+                    "direction": "LONG" if scenario == "activate" else "SHORT",
+                    "fixedStopPrice": "1.0950" if scenario == "activate" else None,
+                    "startedAt": opened_at,
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(portfolio_path))
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
+    settings = SimpleNamespace(
+        token="token",
+        account_id="account",
+        environment=SimpleNamespace(value="practice"),
+    )
+    monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaSettings.from_environment",
+        lambda: settings,
+    )
+
+    with TestClient(create_app(tmp_path / "directional-trailing.sqlite")):
+        deadline = time.monotonic() + 3
+        while not modifications and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    assert len(modifications) == 1
+    assert modifications[0][0] == "manual-long"
+    if scenario == "activate":
+        assert modifications[0][1] is None
+        assert modifications[0][2] is not None
+    else:
+        assert modifications[0][1] == "1.10020"
+        assert modifications[0][2] is None
+    assert json.loads(risk_path.read_text(encoding="utf-8"))["EUR/USD"]["side"] == "AUTO"
+    saved_state = json.loads(direction_state_path.read_text(encoding="utf-8"))
+    assert saved_state["trades"]["manual-long"]["phase"] == (
+        "trailing" if scenario == "activate" else "paused"
+    )
+    assert saved_state["trades"]["manual-long"]["direction"] == (
+        "SHORT" if scenario == "activate" else "LONG"
+    )
+
+
+def test_non_auto_trailing_calculates_thresholds_once_without_changing_allowed_side(
+    monkeypatch,
+    tmp_path,
+):
+    opened_at = datetime.now(UTC).isoformat()
+    trade = {
+        "id": "manual-long",
+        "instrument": "EUR_USD",
+        "currentUnits": "1000",
+        "price": "1.1000",
+        "unrealizedPL": "-7",
+        "openTime": opened_at,
+        "stopLossOrder": {"price": "1.0950"},
+        "clientExtensions": {"id": "manual-ui-long"},
+    }
+    candle_requests = []
+    open_trade_polls = 0
+
+    class FakeClient:
+        def __init__(self, token, account_id, environment):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def get_open_trades(self):
+            nonlocal open_trade_polls
+            open_trade_polls += 1
+            return [trade] if open_trade_polls == 1 else []
+
+        async def get_prices(self, instruments):
+            return [
+                SimpleNamespace(
+                    instrument="EUR_USD",
+                    time=opened_at,
+                    bid=Decimal("1.0993"),
+                    ask=Decimal("1.0995"),
+                    midpoint=Decimal("1.0994"),
+                    spread=Decimal("0.0002"),
+                    tradeable=True,
+                )
+            ]
+
+        async def get_instruments(self, instruments):
+            return [
+                OandaInstrument.from_payload(
+                    {
+                        "name": "EUR_USD",
+                        "pipLocation": -4,
+                        "displayPrecision": 5,
+                        "tradeUnitsPrecision": 0,
+                        "minimumTradeSize": "1",
+                        "minimumTrailingStopDistance": "0.0002",
+                    }
+                )
+            ]
+
+        async def get_candles(self, instrument, granularity, *, count):
+            candle_requests.append((granularity, count))
+            if granularity in {"M15", "D", "H1"}:
+                step = {
+                    "M15": timedelta(minutes=15),
+                    "D": timedelta(days=1),
+                    "H1": timedelta(hours=1),
+                }[granularity]
+                start = datetime.now(UTC) - step * count
+                return [
+                    SimpleNamespace(
+                        time=(start + step * index).isoformat(),
+                        complete=True,
+                        open=Decimal("1.1000"),
+                        high=Decimal("1.1010"),
+                        low=Decimal("1.0990"),
+                        close=Decimal("1.1000"),
+                    )
+                    for index in range(count)
+                ]
+            assert granularity == "M5"
+            return [
+                SimpleNamespace(
+                    time=opened_at,
+                    complete=True,
+                    high=Decimal("1.1003"),
+                    low=Decimal("1.0999"),
+                    close=Decimal("1.1001"),
+                ),
+                SimpleNamespace(
+                    time=opened_at,
+                    complete=True,
+                    high=Decimal("1.1004"),
+                    low=Decimal("1.1000"),
+                    close=Decimal("1.1002"),
+                ),
+            ]
+
+        async def modify_trade_orders(
+            self,
+            trade_id,
+            *,
+            stop_loss_price=None,
+            take_profit_price=None,
+            trailing_stop_loss_distance=None,
+            instrument=None,
+        ):
+            return {"lastTransactionID": "trailing-activation"}
+
+    class FakeStrategyAdapter:
+        def __init__(self, strategy, pair, informative_candles, *, mtf_filter=None):
+            pass
+
+        def signal_series(self, candles):
+            return [SimpleNamespace(value="none") for _ in range(len(candles))]
+
+        def indicator_frame(self, candles):
+            return pd.DataFrame(
+                {"exit_long": False, "exit_short": False},
+                index=candles.index,
+            )
+
+    config_path = tmp_path / "strategy-config.json"
+    config_path.write_text(
+        json.dumps({
+            "pair_approved_revisions": {
+                "EUR_USD": {
+                    "pair": "EUR/USD",
+                    "timeframe": "15m",
+                    "strategyClass": "TestStrategy",
+                }
+            },
+            "pair_strategies": {"EUR_USD": "TestStrategy"},
+            "pair_timeframes": {"EUR_USD": "15m"},
+        }),
+        encoding="utf-8",
+    )
+    portfolio_path = tmp_path / "portfolio-trailing.json"
+    risk_path = tmp_path / "risk-config.json"
+    direction_state_path = tmp_path / "trailing-direction-state.json"
+    portfolio_path.write_text(json.dumps({}), encoding="utf-8")
+    risk_path.write_text(
+        json.dumps({
+            "EUR/USD": {
+                "pair": "EUR/USD",
+                "side": "BOTH",
+                "autoSideDailyThresholdPercent": 37,
+                "autoSideHourlyThresholdPercent": 63,
+            }
+        }),
+        encoding="utf-8",
+    )
+    direction_state_path.write_text(
+        json.dumps({
+            "calculations": {},
+            "trades": {
+                "manual-long": {
+                    "instrument": "EUR_USD",
+                    "side": "LONG",
+                    "phase": "waiting",
+                    "direction": "LONG",
+                    "fixedStopPrice": "1.0950",
+                    "startedAt": opened_at,
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_CONFIG_PATH", str(config_path))
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(portfolio_path))
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
+    monkeypatch.setattr(forex_api, "OPEN_TRADE_TRAILING_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(forex_api, "OandaClient", FakeClient)
+    monkeypatch.setattr(
+        forex_api,
+        "OandaSettings",
+        SimpleNamespace(from_environment=lambda: SimpleNamespace(
+            token="token",
+            account_id="account",
+            environment=SimpleNamespace(value="practice"),
+        )),
+    )
+    monkeypatch.setattr(forex_api, "load_strategy", lambda *args, **kwargs: object())
+    monkeypatch.setattr(
+        forex_api,
+        "strategy_required_informative_timeframes",
+        lambda *args: (),
+    )
+    monkeypatch.setattr(forex_api, "FreqtradeStrategyAdapter", FakeStrategyAdapter)
+    monkeypatch.setattr(forex_api, "optimize_auto_side_thresholds", lambda *args: (50, 50))
+
+    with TestClient(create_app(tmp_path / "calculated-trailing.sqlite")):
+        deadline = time.monotonic() + 3
+        while open_trade_polls < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    assert open_trade_polls >= 2
+    assert candle_requests.count(("M15", 1201)) == 1
+    assert json.loads(risk_path.read_text(encoding="utf-8"))["EUR/USD"] == {
+        "pair": "EUR/USD",
+        "side": "BOTH",
+        "autoSideDailyThresholdPercent": 37,
+        "autoSideHourlyThresholdPercent": 63,
+    }
+    saved_state = json.loads(direction_state_path.read_text(encoding="utf-8"))
+    assert saved_state["calculations"]["EUR_USD"]["status"] == "ready"
+    assert saved_state["calculations"]["EUR_USD"]["candleCount"] == 1200
 
 
 def test_modify_endpoint_updates_manual_trade_protection_only(monkeypatch):

@@ -316,3 +316,196 @@ def analyze_volatility_side(
         "hourlyPermissionZones": historical_zones["hourly"],
         "permissionZones": historical_zones["approved"],
     }
+
+
+def optimize_auto_side_thresholds(
+    signals: list[dict[str, object]],
+    daily_candles: pd.DataFrame,
+    hourly_candles: pd.DataFrame,
+) -> tuple[int, int]:
+    """Choose daily/hourly thresholds using the same split and score as the Risk calculator."""
+    daily = daily_candles.sort_values("date").reset_index(drop=True)
+    hourly = hourly_candles.sort_values("date").reset_index(drop=True)
+    if daily.empty or hourly.empty:
+        raise ValueError("Calculator needs daily and hourly candles")
+
+    daily_times = pd.to_datetime(daily["date"], utc=True) + pd.Timedelta(days=1)
+    hourly_times = pd.to_datetime(hourly["date"], utc=True) + pd.Timedelta(hours=1)
+    daily_high = pd.to_numeric(daily["high"], errors="coerce")
+    daily_low = pd.to_numeric(daily["low"], errors="coerce")
+    hourly_high = pd.to_numeric(hourly["high"], errors="coerce")
+    hourly_low = pd.to_numeric(hourly["low"], errors="coerce")
+    hourly_close = pd.to_numeric(hourly["close"], errors="coerce")
+    if any(
+        series.isna().any()
+        for series in (daily_high, daily_low, hourly_high, hourly_low, hourly_close)
+    ):
+        raise ValueError("Calculator candle history contains invalid prices")
+
+    ordered_signals = []
+    for index, signal in enumerate(signals):
+        if signal.get("signalType") not in {
+            "entry_long",
+            "entry_short",
+            "exit_long",
+            "exit_short",
+        }:
+            continue
+        try:
+            timestamp = pd.to_datetime(
+                signal.get("signalTime", signal.get("time")),
+                utc=True,
+            )
+        except (OverflowError, TypeError, ValueError):
+            continue
+        if pd.isna(timestamp):
+            continue
+        ordered_signals.append((signal, timestamp, index))
+    ordered_signals.sort(key=lambda item: (item[1], item[2]))
+    trades: list[dict[str, float | str]] = []
+    open_trade: dict[str, float | str] | None = None
+
+    def historical_position(
+        price: float,
+        timestamp: pd.Timestamp,
+        period: str,
+    ) -> float | None:
+        dates = daily_times if period == "daily" else hourly_times
+        end = int((dates <= timestamp).sum())
+        lookback = 7 if period == "daily" else 30
+        if end < lookback:
+            return None
+        start = end - lookback
+        if period == "daily":
+            return _position_percent(
+                price,
+                float(daily_low.iloc[start:end].min()),
+                float(daily_high.iloc[start:end].max()),
+            )
+        ema_high = _ema_last([float(value) for value in hourly_high.iloc[start:end]], 4)
+        ema_low = _ema_last([float(value) for value in hourly_low.iloc[start:end]], 4)
+        return (
+            _position_percent(price, ema_low, ema_high)
+            if ema_high is not None and ema_low is not None
+            else None
+        )
+
+    def close_trade(price: float) -> None:
+        nonlocal open_trade
+        if open_trade is not None and math.isfinite(price) and price > 0:
+            entry_price = float(open_trade["entryPrice"])
+            result = (
+                (price / entry_price - 1) * 100
+                if open_trade["side"] == "LONG"
+                else (entry_price - price) / entry_price * 100
+            )
+            if math.isfinite(result) and result != 0:
+                trades.append({**open_trade, "returnPercent": result})
+        open_trade = None
+
+    for signal, timestamp, _ in ordered_signals:
+        signal_type = signal["signalType"]
+        try:
+            price = float(signal.get("price", float("nan")))
+        except (TypeError, ValueError):
+            continue
+        if signal_type in {"entry_long", "entry_short"}:
+            if signal.get("repeat") is True or not math.isfinite(price) or price <= 0:
+                continue
+            close_trade(price)
+            daily_position = historical_position(price, timestamp, "daily")
+            hourly_position = historical_position(price, timestamp, "hourly")
+            if daily_position is None or hourly_position is None:
+                continue
+            open_trade = {
+                "side": "LONG" if signal_type == "entry_long" else "SHORT",
+                "entryPrice": price,
+                "entryTime": timestamp.isoformat(),
+                "dailyPosition": daily_position,
+                "hourlyPosition": hourly_position,
+            }
+            continue
+        exit_side = "LONG" if signal_type == "exit_long" else "SHORT"
+        if (
+            open_trade is not None
+            and open_trade["side"] == exit_side
+            and timestamp > pd.Timestamp(str(open_trade["entryTime"]))
+        ):
+            close_trade(price)
+
+    split_index = int(len(trades) * 0.75)
+    training = trades[:split_index]
+    validation = trades[split_index:]
+
+    def validate_split(split: list[dict[str, float | str]]) -> None:
+        if not any(float(trade["returnPercent"]) > 0 for trade in split) or not any(
+            float(trade["returnPercent"]) < 0 for trade in split
+        ):
+            raise ValueError(
+                "Calculator needs winning and losing completed signals in both "
+                "the training and validation periods"
+            )
+
+    validate_split(training)
+    validate_split(validation)
+
+    def score(
+        split: list[dict[str, float | str]],
+        daily_threshold: int,
+        hourly_threshold: int,
+    ) -> tuple[float, int, int, int]:
+        losing = winning = filtered_losing = retained_winning = correct = 0
+        for trade in split:
+            daily_position = float(trade["dailyPosition"])
+            hourly_position = float(trade["hourlyPosition"])
+            long_approved = daily_position > daily_threshold and hourly_position > hourly_threshold
+            short_approved = (
+                daily_position < 100 - daily_threshold
+                and hourly_position < 100 - hourly_threshold
+            )
+            approved = long_approved != short_approved and (
+                (trade["side"] == "LONG" and long_approved)
+                or (trade["side"] == "SHORT" and short_approved)
+            )
+            is_winner = float(trade["returnPercent"]) > 0
+            if is_winner:
+                winning += 1
+                retained_winning += int(approved)
+                correct += int(approved)
+            else:
+                losing += 1
+                filtered_losing += int(not approved)
+                correct += int(not approved)
+        balanced_accuracy = (filtered_losing / losing + retained_winning / winning) / 2 * 100
+        return balanced_accuracy, correct, daily_threshold + hourly_threshold, daily_threshold
+
+    candidates = {
+        (daily_threshold, hourly_threshold)
+        for daily_threshold in range(0, 101, 5)
+        for hourly_threshold in range(0, 101, 5)
+    }
+
+    def candidate_key(candidate: tuple[int, int]) -> tuple[float, int, int, int, int]:
+        balanced_accuracy, correct, threshold_sum, daily_threshold = score(training, *candidate)
+        return (
+            -balanced_accuracy,
+            -correct,
+            threshold_sum,
+            daily_threshold,
+            candidate[1],
+        )
+
+    def best_candidate(values: set[tuple[int, int]]) -> tuple[int, int]:
+        return min(
+            values,
+            key=candidate_key,
+        )
+
+    coarse_best = sorted(candidates, key=candidate_key)[:5]
+    for daily_threshold, hourly_threshold in coarse_best:
+        for daily_candidate in range(max(0, daily_threshold - 5), min(100, daily_threshold + 5) + 1):
+            for hourly_candidate in range(max(0, hourly_threshold - 5), min(100, hourly_threshold + 5) + 1):
+                candidates.add((daily_candidate, hourly_candidate))
+    best = best_candidate(candidates)
+    score(validation, *best)
+    return best

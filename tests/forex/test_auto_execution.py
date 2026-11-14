@@ -136,7 +136,7 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         assert initial.json()["orderBookLevel"] == 1
         assert initial.json()["trailingProfitBufferPips"] == "2"
         assert initial.json()["globalStopLossEnabled"] is False
-        assert initial.json()["globalStopLossPips"] == "50"
+        assert initial.json()["globalStopLossPips"] == "25"
 
         headers = _auth_headers(client)
         saved = client.post(
@@ -203,6 +203,26 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
     assert after_restart.json()["trailingProfitBufferPips"] == "2.5"
     assert after_restart.json()["globalStopLossEnabled"] is True
     assert after_restart.json()["globalStopLossPips"] == "65.5"
+
+
+def test_legacy_global_stop_loss_default_is_migrated_to_25_pips(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    config_path = tmp_path / "portfolio-risk.json"
+    config_path.write_text(
+        json.dumps({"globalStopLossEnabled": True, "globalStopLossPips": "50"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(config_path))
+
+    with TestClient(create_app(tmp_path / "api.sqlite")) as client:
+        response = client.get("/api/v1/account/risk/portfolio/config")
+
+    assert response.status_code == 200
+    assert response.json()["globalStopLossEnabled"] is True
+    assert response.json()["globalStopLossPips"] == "25"
+    assert json.loads(config_path.read_text(encoding="utf-8"))["globalStopLossPips"] == "25"
 
 
 def test_global_stop_loss_is_attached_to_new_manual_market_orders(

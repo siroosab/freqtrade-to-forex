@@ -97,6 +97,7 @@ export const EMAIL_NOTIFICATION_EVENT_KEYS = [
   'manual_order_submitted',
   'manual_order_failed',
   'manual_trade_closed',
+  'trailing_direction_changed',
 ] as const
 export type EmailNotificationEvent = (typeof EMAIL_NOTIFICATION_EVENT_KEYS)[number]
 export type EmailNotificationSettings = {
