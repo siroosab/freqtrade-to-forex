@@ -392,10 +392,11 @@ export function RiskPage() {
     percent: number
   } | null>(null)
   const autoSideCalculatorMutation = useMutation({
-    mutationFn: async ({ chart, pair, chartTimeframe }: {
+    mutationFn: async ({ chart, pair, chartTimeframe, currentThresholds }: {
       chart: ForexChartData
       pair: string
       chartTimeframe: string
+      currentThresholds: { dailyThreshold: number; hourlyThreshold: number }
     }) => {
       if (!chart.candles.length) throw new Error('The selected chart has no candles to analyze.')
       const firstTime = Date.parse(chart.candles[0].time)
@@ -423,6 +424,7 @@ export function RiskPage() {
         chart,
         dailyChart,
         hourlyChart,
+        currentThresholds,
         (progress) => setAutoSideCalculatorProgress({
           pair,
           timeframe: chartTimeframe,
@@ -432,7 +434,8 @@ export function RiskPage() {
     },
     onSuccess: (result, variables) => {
       if (form?.side !== 'AUTO' || variables.pair !== selectedPair
-        || variables.chartTimeframe !== timeframe || variables.chart !== chartQuery.data) return
+        || variables.chartTimeframe !== timeframe || variables.chart !== chartQuery.data
+        || result.method === 'current-settings') return
       updateAutoSideThreshold('daily', result.dailyThreshold)
       updateAutoSideThreshold('hourly', result.hourlyThreshold)
     },
@@ -440,7 +443,15 @@ export function RiskPage() {
   const chartResultMatches = autoSideCalculatorMutation.variables?.pair === selectedPair
     && autoSideCalculatorMutation.variables?.chartTimeframe === timeframe
     && autoSideCalculatorMutation.variables?.chart === chartQuery.data
+  const calculatorResultThresholdsMatch = autoSideCalculatorMutation.data?.method !== 'current-settings'
+    || (autoSideCalculatorMutation.data.dailyThreshold
+      === autoSideCalculatorMutation.variables?.currentThresholds.dailyThreshold
+      && autoSideCalculatorMutation.data.hourlyThreshold
+      === autoSideCalculatorMutation.variables?.currentThresholds.hourlyThreshold
+      && autoSideCalculatorMutation.variables?.currentThresholds.dailyThreshold === autoSideDailyThreshold
+      && autoSideCalculatorMutation.variables?.currentThresholds.hourlyThreshold === autoSideHourlyThreshold)
   const autoSideCalculation = chartResultMatches
+    && calculatorResultThresholdsMatch
     ? {
       isPending: autoSideCalculatorMutation.isPending,
       result: autoSideCalculatorMutation.data,
@@ -460,6 +471,10 @@ export function RiskPage() {
       chart: chartQuery.data,
       pair: selectedPair,
       chartTimeframe: timeframe,
+      currentThresholds: {
+        dailyThreshold: autoSideDailyThreshold,
+        hourlyThreshold: autoSideHourlyThreshold,
+      },
     })
   }
   const trades = useMemo(

@@ -15,12 +15,21 @@ export type AutoSideOptimizationMetrics = {
   approvedGrossReturnPercent: number
 }
 
-export type AutoSideOptimizationResult = {
+export type AutoSideThresholds = {
   dailyThreshold: number
   hourlyThreshold: number
-  training: AutoSideOptimizationMetrics
-  validation: AutoSideOptimizationMetrics
 }
+
+export type AutoSideOptimizationResult = AutoSideThresholds & (
+  | {
+    method: 'completed-signals'
+    training: AutoSideOptimizationMetrics
+    validation: AutoSideOptimizationMetrics
+  }
+  | {
+    method: 'current-settings'
+  }
+)
 
 type HistoricalTrade = {
   side: 'LONG' | 'SHORT'
@@ -306,18 +315,17 @@ function candidateNeighborhood(candidate: ThresholdCandidate): ThresholdCandidat
   return neighbors
 }
 
-function validateSplit(trades: HistoricalTrade[]): void {
+function hasBothOutcomes(trades: HistoricalTrade[]): boolean {
   const hasWinners = trades.some((trade) => trade.returnPercent > 0)
   const hasLosers = trades.some((trade) => trade.returnPercent < 0)
-  if (!hasWinners || !hasLosers) {
-    throw new Error('Calculator needs both winning and losing completed signals in the training and validation periods.')
-  }
+  return hasWinners && hasLosers
 }
 
 export async function optimizeAutoSideThresholds(
   chart: ForexChartData,
   dailyChart: ForexChartData,
   hourlyChart: ForexChartData,
+  currentThresholds: AutoSideThresholds,
   onProgress: (progress: AutoSideOptimizationProgress) => void = () => {},
 ): Promise<AutoSideOptimizationResult> {
   onProgress({ stage: 'Preparing historical signals', percent: 2 })
@@ -330,8 +338,16 @@ export async function optimizeAutoSideThresholds(
   const splitIndex = Math.floor(trades.length * 0.75)
   const trainingTrades = trades.slice(0, splitIndex)
   const validationTrades = trades.slice(splitIndex)
-  validateSplit(trainingTrades)
-  validateSplit(validationTrades)
+  if (!hasBothOutcomes(trainingTrades) || !hasBothOutcomes(validationTrades)) {
+    onProgress({
+      stage: 'Insufficient winning and losing outcomes; keeping current thresholds',
+      percent: 100,
+    })
+    return {
+      ...currentThresholds,
+      method: 'current-settings',
+    }
+  }
 
   const coarseCandidates: ThresholdCandidate[] = []
   for (let dailyThreshold = 0; dailyThreshold <= 100; dailyThreshold += COARSE_STEP) {
@@ -402,6 +418,7 @@ export async function optimizeAutoSideThresholds(
   return {
     dailyThreshold: best.dailyThreshold,
     hourlyThreshold: best.hourlyThreshold,
+    method: 'completed-signals',
     training: best.metrics,
     validation,
   }

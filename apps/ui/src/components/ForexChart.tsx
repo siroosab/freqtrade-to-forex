@@ -730,11 +730,16 @@ export function ForexChart({
             {autoSideCalculation?.isPending ? 'Calculating…' : 'Calculator'}
           </button>}
           {autoSideCalculation?.result && <small className="auto-side-calculator-feedback" role="status" aria-live="polite">
-            Suggested: Daily {autoSideCalculation.result.dailyThreshold}% · Hourly {autoSideCalculation.result.hourlyThreshold}%.
-            {' '}Later-signal validation: {autoSideCalculation.result.validation.filteredLosingTrades}/{autoSideCalculation.result.validation.losingTrades} losing signals filtered,
-            {' '}{autoSideCalculation.result.validation.retainedWinningTrades}/{autoSideCalculation.result.validation.winningTrades} winning signals kept,
-            {' '}gross approved return {autoSideCalculation.result.validation.approvedGrossReturnPercent >= 0 ? '+' : ''}{autoSideCalculation.result.validation.approvedGrossReturnPercent.toFixed(2)}% before costs.
-            {' '}Training: {autoSideCalculation.result.training.evaluatedTrades}; validation: {autoSideCalculation.result.validation.evaluatedTrades} trades.
+            {autoSideCalculation.result.method === 'completed-signals' ? 'Suggested' : 'Current settings kept'}:
+            {' '}Daily {autoSideCalculation.result.dailyThreshold}% · Hourly {autoSideCalculation.result.hourlyThreshold}%.
+            {autoSideCalculation.result.method === 'completed-signals'
+              ? <>
+                {' '}Later-signal validation: {autoSideCalculation.result.validation.filteredLosingTrades}/{autoSideCalculation.result.validation.losingTrades} losing signals filtered,
+                {' '}{autoSideCalculation.result.validation.retainedWinningTrades}/{autoSideCalculation.result.validation.winningTrades} winning signals kept,
+                {' '}gross approved return {autoSideCalculation.result.validation.approvedGrossReturnPercent >= 0 ? '+' : ''}{autoSideCalculation.result.validation.approvedGrossReturnPercent.toFixed(2)}% before costs.
+                {' '}Training: {autoSideCalculation.result.training.evaluatedTrades}; validation: {autoSideCalculation.result.validation.evaluatedTrades} trades.
+              </>
+              : <> Insufficient balanced outcomes in both periods; kept current thresholds. No performance estimate was produced.</>}
           </small>}
           {autoSideCalculation?.progress && <div className="auto-side-calculator-progress" role="status" aria-live="polite">
             <span>{autoSideCalculation.progress.stage}</span>

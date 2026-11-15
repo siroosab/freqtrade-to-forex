@@ -71,9 +71,11 @@ test('coarse search and refinement generalize to later losing and winning signal
     ]),
     history(dailyCandles),
     history(hourlyCandles),
+    { dailyThreshold: 10, hourlyThreshold: 90 },
     (update) => progress.push(update),
   )
 
+  assert.equal(result.method, 'completed-signals')
   assert.ok(result.dailyThreshold % 1 === 0)
   assert.ok(result.hourlyThreshold % 1 === 0)
   assert.equal(result.training.evaluatedTrades, 6)
@@ -92,16 +94,43 @@ test('coarse search and refinement generalize to later losing and winning signal
   assert.equal(progress.at(-1).percent, 100)
 })
 
-test('rejects a sample without both outcomes in its chronological training and validation periods', async () => {
-  await assert.rejects(
-    optimizeAutoSideThresholds(
-      chart([
-        signal('entry_long', 1, 60, true),
-        signal('entry_short', 2, 40),
-      ]),
-      history(dailyCandles),
-      history(hourlyCandles),
-    ),
-    /both winning and losing completed signals in the training and validation periods/,
+test('preserves current thresholds when completed signals lack both outcomes per split', async () => {
+  const signals = Array.from({ length: 8 }, (_, index) => [
+    signal('entry_long', 1 + index * 2, 60),
+    signal('exit_long', 2 + index * 2, 61),
+  ]).flat()
+  const progress = []
+  const result = await optimizeAutoSideThresholds(
+    chart(signals),
+    history(dailyCandles),
+    history(hourlyCandles),
+    { dailyThreshold: 37, hourlyThreshold: 61 },
+    (update) => progress.push(update),
   )
+
+  assert.deepEqual(result, {
+    dailyThreshold: 37,
+    hourlyThreshold: 61,
+    method: 'current-settings',
+  })
+  assert.match(progress.at(-1).stage, /keeping current thresholds/)
+  assert.equal(progress.at(-1).percent, 100)
+})
+
+test('preserves current thresholds when there are no completed trades', async () => {
+  const result = await optimizeAutoSideThresholds(
+    chart([
+      signal('entry_long', 1, 60, true),
+      signal('entry_short', 2, 40),
+    ]),
+    history(dailyCandles),
+    history(hourlyCandles),
+    { dailyThreshold: 25, hourlyThreshold: 75 },
+  )
+
+  assert.deepEqual(result, {
+    dailyThreshold: 25,
+    hourlyThreshold: 75,
+    method: 'current-settings',
+  })
 })
