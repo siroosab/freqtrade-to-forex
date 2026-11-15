@@ -5,6 +5,7 @@ import pytest
 
 from freqtrade.forex.models import OandaInstrument, OandaPrice
 from freqtrade.forex.trailing_manager import (
+    analyze_swing_structure,
     favorable_profit_pips,
     position_protection_update,
     trailing_direction_action,
@@ -24,6 +25,77 @@ def instrument() -> OandaInstrument:
         minimum_trade_size=Decimal(1),
         minimum_trailing_stop_distance=Decimal("0.0002"),
     )
+
+
+def _swing_candles(direction: str) -> pd.DataFrame:
+    highs = [4.0] * 15
+    lows = [2.5] * 15
+    if direction == "LONG":
+        swing_highs = (5.0, 6.0, 7.0)
+        swing_lows = (1.0, 1.5, 2.0)
+    else:
+        swing_highs = (7.0, 6.0, 5.0)
+        swing_lows = (2.0, 1.5, 1.0)
+    for index, value in zip((2, 6, 10), swing_highs, strict=True):
+        highs[index] = value
+    for index, value in zip((4, 8, 12), swing_lows, strict=True):
+        lows[index] = value
+    return pd.DataFrame({
+        "date": pd.date_range("2026-01-01", periods=len(highs), freq="h", tz="UTC"),
+        "high": highs,
+        "low": lows,
+    })
+
+
+@pytest.mark.parametrize("direction", ["LONG", "SHORT"])
+def test_swing_structure_requires_daily_and_hourly_confirmation(direction: str) -> None:
+    analysis = analyze_swing_structure(
+        _swing_candles(direction),
+        _swing_candles(direction),
+    )
+
+    assert analysis.daily_direction == direction
+    assert analysis.hourly_direction == direction
+    assert analysis.approved_side == direction
+
+
+def test_swing_structure_rejects_mixed_timeframe_directions() -> None:
+    analysis = analyze_swing_structure(
+        _swing_candles("LONG"),
+        _swing_candles("SHORT"),
+    )
+
+    assert analysis.daily_direction == "LONG"
+    assert analysis.hourly_direction == "SHORT"
+    assert analysis.approved_side is None
+
+
+def test_swing_structure_returns_no_direction_without_enough_confirmed_pivots() -> None:
+    analysis = analyze_swing_structure(
+        _swing_candles("LONG").iloc[:4],
+        pd.DataFrame(columns=["date", "high", "low"]),
+    )
+
+    assert analysis.daily_direction is None
+    assert analysis.hourly_direction is None
+    assert analysis.approved_side is None
+
+
+def test_swing_structure_does_not_use_an_unconfirmed_final_extreme() -> None:
+    candles = _swing_candles("LONG")
+    candles.loc[candles.index[-1], "high"] = 100
+
+    analysis = analyze_swing_structure(candles, candles)
+
+    assert analysis.approved_side == "LONG"
+
+
+def test_swing_structure_reports_invalid_candle_prices() -> None:
+    candles = _swing_candles("LONG")
+    candles.loc[candles.index[0], "low"] = 0
+
+    with pytest.raises(ValueError, match="invalid candle prices"):
+        analyze_swing_structure(candles, candles)
 
 
 @pytest.mark.parametrize(

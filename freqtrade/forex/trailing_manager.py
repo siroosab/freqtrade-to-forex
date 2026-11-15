@@ -25,6 +25,77 @@ class ProtectionUpdate:
     value: str
 
 
+@dataclass(frozen=True)
+class SwingStructureAnalysis:
+    daily_direction: str | None
+    hourly_direction: str | None
+    approved_side: str | None
+
+
+def _confirmed_swing_direction(candles: pd.DataFrame) -> str | None:
+    if candles.empty:
+        return None
+    if not {"high", "low"}.issubset(candles.columns):
+        raise ValueError("Swing analysis requires candle high and low prices")
+
+    ordered = candles.sort_values("date") if "date" in candles.columns else candles
+    highs = pd.to_numeric(ordered["high"], errors="coerce").tolist()
+    lows = pd.to_numeric(ordered["low"], errors="coerce").tolist()
+    if any(
+        not math.isfinite(float(high))
+        or not math.isfinite(float(low))
+        or float(low) <= 0
+        or float(high) < float(low)
+        for high, low in zip(highs, lows, strict=True)
+    ):
+        raise ValueError("Swing analysis received invalid candle prices")
+
+    confirmed_highs: list[float] = []
+    confirmed_lows: list[float] = []
+    confirmation_bars = 2
+    for index in range(confirmation_bars, len(ordered) - confirmation_bars):
+        left = index - confirmation_bars
+        right = index + confirmation_bars + 1
+        neighbor_highs = highs[left:index] + highs[index + 1:right]
+        neighbor_lows = lows[left:index] + lows[index + 1:right]
+        high = float(highs[index])
+        low = float(lows[index])
+        if high > max(float(value) for value in neighbor_highs):
+            confirmed_highs.append(high)
+        if low < min(float(value) for value in neighbor_lows):
+            confirmed_lows.append(low)
+
+    if len(confirmed_highs) < 2 or len(confirmed_lows) < 2:
+        return None
+    higher_highs = confirmed_highs[-1] > confirmed_highs[-2]
+    higher_lows = confirmed_lows[-1] > confirmed_lows[-2]
+    lower_highs = confirmed_highs[-1] < confirmed_highs[-2]
+    lower_lows = confirmed_lows[-1] < confirmed_lows[-2]
+    if higher_highs and higher_lows:
+        return "LONG"
+    if lower_highs and lower_lows:
+        return "SHORT"
+    return None
+
+
+def analyze_swing_structure(
+    daily_candles: pd.DataFrame,
+    hourly_candles: pd.DataFrame,
+) -> SwingStructureAnalysis:
+    daily_direction = _confirmed_swing_direction(daily_candles)
+    hourly_direction = _confirmed_swing_direction(hourly_candles)
+    approved_side = (
+        daily_direction
+        if daily_direction is not None and daily_direction == hourly_direction
+        else None
+    )
+    return SwingStructureAnalysis(
+        daily_direction=daily_direction,
+        hourly_direction=hourly_direction,
+        approved_side=approved_side,
+    )
+
+
 def trailing_time_multiplier(elapsed_seconds: float, cycle_minutes: int) -> Decimal:
     if cycle_minutes <= 0:
         raise ValueError("Trailing time cycle must be positive")

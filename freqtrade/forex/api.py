@@ -44,7 +44,6 @@ from freqtrade.forex.auto_execution import (
 )
 from freqtrade.forex.auto_side import (
     analyze_volatility_side,
-    optimize_auto_side_thresholds,
     validate_volatility_threshold,
 )
 from freqtrade.forex.backtest import ForexBacktester
@@ -111,6 +110,7 @@ from freqtrade.forex.strategy_hyperopt import (
     run_strategy_hyperopt,
 )
 from freqtrade.forex.trailing_manager import (
+    analyze_swing_structure,
     favorable_profit_pips,
     position_protection_update,
     trailing_direction_action,
@@ -10363,308 +10363,31 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             ]
             return df_from_raw_candles(complete)
 
-        async def calculate_trailing_thresholds(
-            client: OandaClient,
-            instrument_name: str,
-            pair: str,
-            revision: dict[str, object],
-        ) -> tuple[int, int, pd.DataFrame, pd.DataFrame]:
-            approved_timeframe = str(revision.get("timeframe", "M15")).upper()
-            strategy_class = str(
-                revision.get("strategyClass", "ForexMasterStrategy")
-            )
-            strategy_timeframe = freqtrade_timeframe(approved_timeframe)
-            strategy_granularity = oanda_granularity(strategy_timeframe)
-            strategy_seconds = (
-                30 * 86400
-                if strategy_timeframe == "1M"
-                else timeframe_to_seconds(strategy_timeframe)
-            )
-            signal_candles = completed_candle_frame(
-                await client.get_candles(
-                    instrument_name,
-                    strategy_granularity,
-                    count=1201,
-                )
-            )
-            if len(signal_candles) < 1200:
-                raise ValueError(
-                    f"Calculator needs at least 1200 completed {approved_timeframe} "
-                    f"candles; OANDA returned {len(signal_candles)}"
-                )
-            span_seconds = strategy_seconds * 1200
-            daily_count = int(math.ceil(span_seconds / 86400)) + 8
-            hourly_count = int(math.ceil(span_seconds / 3600)) + 31
-            if hourly_count > 5000 or daily_count > 5000:
-                raise ValueError(
-                    "Calculator candle range exceeds OANDA's 5000-candle history limit"
-                )
-            daily = completed_candle_frame(
-                await client.get_candles(instrument_name, "D", count=daily_count)
-            )
-            hourly = completed_candle_frame(
-                await client.get_candles(instrument_name, "H1", count=hourly_count)
-            )
-            hyperopt = revision.get("hyperopt", {})
-            hyperopt = hyperopt if isinstance(hyperopt, dict) else {}
-            parameters = hyperopt.get("parameters", {})
-            run_settings = hyperopt.get("runSettings", {})
-            run_settings = run_settings if isinstance(run_settings, dict) else {}
-            strategy = load_strategy(
-                strategy_class,
-                strategy_timeframe,
-                pair,
-                parameter_values=parameters if isinstance(parameters, dict) else None,
-                minimal_roi=(
-                    hyperopt.get("minimal_roi")
-                    if isinstance(hyperopt.get("minimal_roi"), dict)
-                    else None
-                ),
-                use_roi=(
-                    hyperopt.get("optimizeRoi")
-                    if isinstance(hyperopt.get("optimizeRoi"), bool)
-                    else None
-                ),
-            )
-            informative_candles: dict[str, pd.DataFrame] = {}
-            for informative_timeframe in strategy_required_informative_timeframes(
-                strategy, pair
-            ):
-                informative_count = strategy_informative_candle_count(
-                    strategy,
-                    informative_timeframe,
-                    len(signal_candles),
-                )
-                raw_informative = await client.get_candles(
-                    instrument_name,
-                    oanda_granularity(informative_timeframe),
-                    count=min(informative_count, 5000),
-                )
-                informative_candles[informative_timeframe] = completed_candle_frame(
-                    raw_informative
-                )
-            mtf_filter = hyperopt.get("mtfFilter", run_settings.get("mtfFilter"))
-            adapter = FreqtradeStrategyAdapter(
-                strategy,
-                pair,
-                informative_candles,
-                mtf_filter=mtf_filter if isinstance(mtf_filter, dict) else None,
-            )
-            strategy_signals = adapter.signal_series(signal_candles)
-            indicators = adapter.indicator_frame(signal_candles)
-            signals: list[dict[str, object]] = []
-            for index, signal in enumerate(strategy_signals):
-                signal_value = signal.value
-                row = signal_candles.iloc[index]
-                signal_time = pd.Timestamp(row["date"])
-                if signal_time.tzinfo is None:
-                    signal_time = signal_time.tz_localize("UTC")
-                else:
-                    signal_time = signal_time.tz_convert("UTC")
-                signal_time += pd.Timedelta(seconds=strategy_seconds)
-                if signal_value in {"long", "short"}:
-                    signals.append(
-                        {
-                            "signalType": (
-                                "entry_long" if signal_value == "long" else "entry_short"
-                            ),
-                            "signalTime": signal_time.isoformat(),
-                            "price": float(row["close"]),
-                        }
-                    )
-                indicator_row = indicators.iloc[index]
-                for direction in ("long", "short"):
-                    exit_value = indicator_row.get(f"exit_{direction}", False)
-                    if pd.notna(exit_value) and bool(exit_value):
-                        signals.append(
-                            {
-                                "signalType": f"exit_{direction}",
-                                "signalTime": signal_time.isoformat(),
-                                "price": float(row["close"]),
-                            }
-                        )
-            daily_threshold, hourly_threshold = optimize_auto_side_thresholds(
-                signals,
-                daily,
-                hourly,
-            )
-            return daily_threshold, hourly_threshold, daily, hourly
-
         async def trailing_filter_for_instrument(
             client: OandaClient,
             instrument_name: str,
-            quote: object,
         ) -> dict[str, object] | None:
-            pair = instrument_name.replace("_", "/").upper()
-            risk = risk_config_for_pair(pair)
-            source = "configured Auto side"
-            daily_threshold: int | float
-            hourly_threshold: int | float
-            revision_hash: str | None = None
-            daily: pd.DataFrame
-            hourly: pd.DataFrame
-            if str(risk.get("side", "")).upper() == "AUTO":
-                daily_threshold = validate_volatility_threshold(
-                    risk.get("autoSideDailyThresholdPercent", 0),
-                    "Daily threshold",
-                )
-                hourly_threshold = validate_volatility_threshold(
-                    risk.get("autoSideHourlyThresholdPercent", 100),
-                    "Hourly threshold",
-                )
-                daily = completed_candle_frame(
-                    await client.get_candles(instrument_name, "D", count=30)
-                )
-                hourly = completed_candle_frame(
-                    await client.get_candles(instrument_name, "H1", count=500)
-                )
-            else:
-                revision = approved_runtime_revision(pair)
-                if revision is None:
-                    calculations = app.state.trailing_direction_state["calculations"]
-                    if not isinstance(calculations, dict):
-                        raise RuntimeError("Trailing direction calculation state is invalid")
-                    cached = calculations.get(instrument_name)
-                    if (
-                        isinstance(cached, dict)
-                        and cached.get("revisionHash") == "no-approved-strategy"
-                    ):
-                        return None
-                    calculations[instrument_name] = {
-                        "revisionHash": "no-approved-strategy",
-                        "status": "failed",
-                        "error": "No approved strategy is configured",
-                        "failedAt": datetime.now(UTC).isoformat(),
-                    }
-                    persist_trailing_direction_state()
-                    queue_email_notification(
-                        "trailing_direction_changed",
-                        "Trailing volatility calculation unavailable",
-                        {
-                            "Pair": pair,
-                            "Status": "Fixed stop retained; directional trailing unavailable",
-                            "Reason": "No approved strategy is configured for Calculator history",
-                        },
-                    )
-                    return None
-                revision_hash = hashlib.sha256(
-                    json.dumps(revision, sort_keys=True, default=str).encode("utf-8")
-                ).hexdigest()
-                calculations = app.state.trailing_direction_state["calculations"]
-                if not isinstance(calculations, dict):
-                    raise RuntimeError("Trailing direction calculation state is invalid")
-                cached = calculations.get(instrument_name)
-                if (
-                    isinstance(cached, dict)
-                    and cached.get("revisionHash") == revision_hash
-                    and cached.get("status") == "ready"
-                ):
-                    daily_threshold = float(cached["dailyThreshold"])
-                    hourly_threshold = float(cached["hourlyThreshold"])
-                    daily = completed_candle_frame(
-                        await client.get_candles(instrument_name, "D", count=30)
-                    )
-                    hourly = completed_candle_frame(
-                        await client.get_candles(instrument_name, "H1", count=500)
-                    )
-                    source = "one-time Risk Calculator"
-                elif isinstance(cached, dict) and cached.get("revisionHash") == revision_hash:
-                    return None
-                else:
-                    retry_after = app.state.trailing_direction_retry_after.get(
-                        instrument_name, 0
-                    )
-                    if stdlib_time.monotonic() < retry_after:
-                        return None
-                    try:
-                        (
-                            optimized_daily,
-                            optimized_hourly,
-                            daily,
-                            hourly,
-                        ) = await calculate_trailing_thresholds(
-                            client,
-                            instrument_name,
-                            pair,
-                            revision,
-                        )
-                    except (OandaAPIError, OSError) as exc:
-                        app.state.trailing_direction_retry_after[instrument_name] = (
-                            stdlib_time.monotonic() + 300
-                        )
-                        logger.warning(
-                            "Could not calculate trailing volatility thresholds for %s: %s",
-                            pair,
-                            exc,
-                        )
-                        queue_email_notification(
-                            "trailing_direction_changed",
-                            "Trailing volatility calculation delayed",
-                            {
-                                "Pair": pair,
-                                "Status": "Retrying in 5 minutes",
-                                "Reason": str(exc),
-                            },
-                        )
-                        return None
-                    except (InvalidOperation, TypeError, ValueError) as exc:
-                        calculations[instrument_name] = {
-                            "revisionHash": revision_hash,
-                            "status": "failed",
-                            "error": str(exc),
-                            "failedAt": datetime.now(UTC).isoformat(),
-                        }
-                        persist_trailing_direction_state()
-                        logger.error(
-                            "Trailing volatility calculation failed for %s: %s",
-                            pair,
-                            exc,
-                        )
-                        queue_email_notification(
-                            "trailing_direction_changed",
-                            "Trailing volatility calculation failed",
-                            {
-                                "Pair": pair,
-                                "Status": "Fixed stop retained; directional trailing unavailable",
-                                "Reason": str(exc),
-                            },
-                        )
-                        return None
-                    calculations[instrument_name] = {
-                        "revisionHash": revision_hash,
-                        "status": "ready",
-                        "dailyThreshold": optimized_daily,
-                        "hourlyThreshold": optimized_hourly,
-                        "candleCount": 1200,
-                        "calculatedAt": datetime.now(UTC).isoformat(),
-                    }
-                    persist_trailing_direction_state()
-                    daily_threshold = optimized_daily
-                    hourly_threshold = optimized_hourly
-                    source = "one-time Risk Calculator"
-                    app.state.trailing_direction_retry_after.pop(instrument_name, None)
-                    queue_email_notification(
-                        "trailing_direction_changed",
-                        "Trailing volatility thresholds calculated",
-                        {
-                            "Pair": pair,
-                            "Daily threshold": f"{daily_threshold}%",
-                            "Hourly threshold": f"{hourly_threshold}%",
-                            "Completed strategy candles": "1200",
-                            "Allowed side": str(risk.get("side", "BOTH")),
-                        },
-                    )
-            analysis = analyze_volatility_side(
+            retry_after = app.state.trailing_direction_retry_after.get(
+                instrument_name, 0
+            )
+            if stdlib_time.monotonic() < retry_after:
+                return None
+            daily = completed_candle_frame(
+                await client.get_candles(instrument_name, "D", count=90)
+            )
+            hourly = completed_candle_frame(
+                await client.get_candles(instrument_name, "H1", count=500)
+            )
+            analysis = analyze_swing_structure(
                 daily,
                 hourly,
-                float(getattr(quote, "midpoint")),
-                daily_threshold,
-                hourly_threshold,
             )
+            app.state.trailing_direction_retry_after.pop(instrument_name, None)
             return {
-                **analysis,
-                "source": source,
-                "revisionHash": revision_hash,
+                "approvedSide": analysis.approved_side,
+                "dailySwingDirection": analysis.daily_direction,
+                "hourlySwingDirection": analysis.hourly_direction,
+                "source": "confirmed D1/H1 swing structure",
             }
 
         async def open_trade_trailing_monitor_loop() -> None:
@@ -10774,7 +10497,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             await trailing_filter_for_instrument(
                                                 client,
                                                 instrument_name,
-                                                quote,
                                             )
                                         )
                                     except (
@@ -10790,13 +10512,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             instrument_name
                                         ] = stdlib_time.monotonic() + 300
                                         logger.warning(
-                                            "Trailing volatility direction unavailable for %s: %s",
+                                            "Trailing swing direction unavailable for %s: %s",
                                             instrument_name,
                                             exc,
                                         )
                                         queue_email_notification(
                                             "trailing_direction_changed",
-                                            "Trailing volatility direction unavailable",
+                                            "Trailing swing-structure direction unavailable",
                                             {
                                                 "Pair": instrument_name.replace("_", "/"),
                                                 "Status": "Existing fixed protection retained",
