@@ -453,11 +453,11 @@ function TradeDetailsPanel({
       <div className="trade-details-grid">
         <section className="trade-detail-chart-block">
           <div className="trade-detail-chart-heading">
-            <div><h5>Trailing distance cycle</h5><p>Time multiplier; profit and volatility also shape the live gap.</p></div>
+            <div><h5>Trailing distance cycle</h5><p>Profit trailing starts at the configured buffer; time expands the gap to its peak, then contracts it.</p></div>
             <strong>{ageHours === null ? '—' : `${Math.round(trailingTimeMultiplier(ageHours * 60, cycleMinutes) * 100)}%`}</strong>
           </div>
           <TradeCycleChart ageHours={ageHours} closed={trade.status === 'closed'} cycleMinutes={cycleMinutes} />
-          <p className="trade-chart-caption">Base gap at open · peaks at {formatCycleDuration(cycleMinutes * 2 / 3)} · returns to base at {formatCycleDuration(cycleMinutes)}</p>
+          <p className="trade-chart-caption">Base gap at open · 2× peak at {formatCycleDuration(cycleMinutes * 2 / 3)} · contracts to base by {formatCycleDuration(cycleMinutes)}</p>
         </section>
         <section className="trade-detail-chart-block">
           <div className="trade-detail-chart-heading">
@@ -542,6 +542,57 @@ function formatTrailingRecoveryStatus(
   if (recovery.status === 'completed') return '✅ Cycle complete · broker trailing remains active'
   if (recovery.status === 'interrupted') return '⚠️ Request monitor stopped · broker trailing remains active'
   return `⚠️ Trailing management failed: ${recovery.message}`
+}
+
+function formatTrailingManagementReason(position: BrokerTrade): string {
+  const management = position.trailingManagement
+  if (!management) return '🔄 Waiting for the broker trailing monitor to report its decision.'
+
+  const profitPips = Number(management.profitPips)
+  const profit = Number.isFinite(profitPips)
+    ? `${profitPips > 0 ? '+' : ''}${profitPips.toFixed(1)} pips`
+    : 'unavailable'
+  const activationOffset = management.activationOffsetPips
+    ? `${management.activationOffsetPips} pips`
+    : 'the configured profit buffer'
+  const gapPips = Number(management.brokerGapPips ?? management.gapPips)
+  const gap = Number.isFinite(gapPips) ? `${gapPips.toFixed(1)} pips` : 'the current adaptive gap'
+  const stop = management.stopLossPrice ?? position.stopLoss
+  const stopText = stop ? ` Stop: ${stop}.` : ''
+  const tradeSide = management.tradeSide ?? (position.side === 'BUY' ? 'LONG' : 'SHORT')
+  const oppositeSide = tradeSide === 'LONG' ? 'SHORT' : 'LONG'
+  const approvedSide = management.approvedSide
+
+  switch (management.reasonCode) {
+    case 'profit_trailing_active':
+      return `🛡️ Profit buffer reached (${profit} / ${activationOffset}). Broker trailing is active with a ${gap} gap; still open until price reaches its stop.${stopText}`
+    case 'profit_trailing_pending':
+      return `⏳ Profit buffer reached (${profit} / ${activationOffset}), but the tighter trailing stop is not active at the broker yet; existing protection is retained.${stopText}`
+    case 'profit_waiting_offset':
+      return `⏳ Waiting for the configured profit buffer (${activationOffset}); current favorable move: ${profit}.`
+    case 'loss_trailing_active':
+      return `🛡️ Daily + hourly filter approves ${approvedSide ?? oppositeSide}, opposite this ${tradeSide} trade. Broker trailing is active (${gap}); still open until its stop is reached.${stopText}`
+    case 'existing_trailing_active':
+      return `🛡️ Broker trailing is active (${gap}); this trade remains open until price reaches its stop.${stopText}`
+    case 'loss_filter_disabled':
+      return '⚠️ Loss trailing is waiting because this pair is not using the AUTO Daily + hourly filter.'
+    case 'loss_filter_unavailable':
+      return '⚠️ Loss trailing is waiting because the Pair Daily + hourly filter is unavailable.'
+    case 'loss_waiting_approval':
+      return `⏳ No unique Daily + hourly direction is approved; waiting for ${oppositeSide} approval before trailing this losing trade.`
+    case 'loss_waiting_reversal':
+      return `⏳ ${approvedSide ?? tradeSide} entries are still approved; waiting for the filter to switch to ${oppositeSide} before trailing this losing trade.`
+    case 'loss_limit_exceeded':
+      return `🚫 ${oppositeSide} is approved, but the loss is at or beyond the ${management.maximumLossPips ?? '50'}-pip activation limit; the trailing close was not started.${stopText}`
+    case 'loss_reversal_pending':
+      return `🔄 ${oppositeSide} is approved, but the proposed trail cannot tighten protection yet; the existing stop remains in place.${stopText}`
+    case 'market_unavailable':
+      return '🌙 The broker reports that this market is not currently tradeable; stop management is waiting.'
+    case 'management_error':
+      return `⚠️ The trailing monitor could not update this trade: ${management.error ?? 'see the server log'}.`
+    default:
+      return '🔄 Waiting for the broker trailing monitor to report its decision.'
+  }
 }
 
 function formatTrailingRecoveryOutcome(
@@ -1587,6 +1638,11 @@ export function DashboardPage() {
                           {position.stopLossType === 'trailing' && position.trailingStopDistance && (
                             <small>Gap {position.trailingStopDistance}</small>
                           )}
+                          {positionView === 'open' && (
+                            <small className="trailing-management-note">
+                              {formatTrailingManagementReason(position)}
+                            </small>
+                          )}
                           {position.trailingRecovery && (
                             <small className={position.trailingRecovery.status === 'failed' || position.trailingRecovery.status === 'interrupted' ? 'negative' : 'trailing-recovery-status'}>
                               {formatTrailingRecoveryStatus(
@@ -2288,10 +2344,10 @@ export function DashboardPage() {
             <h3>Close {closeTarget.symbol} {closeTarget.side}?</h3>
             {Number(closeTarget.pnl) < 0 && (
               <>
-                <p>This position is currently losing ({closeTarget.pnl}). The account-wide Daily + hourly volatility filter manages trailing protection for all open positions, including manual trades. Keep it open to wait for an adverse direction reversal, or close it at the broker’s current market price.</p>
+                <p>This position is currently losing ({closeTarget.pnl}). Keep it open to wait for the Pair Daily + hourly filter to approve the opposite direction and activate trailing protection, or close it at the broker’s current market price.</p>
                 <label className="trailing-recovery-option">
                   <input type="checkbox" checked={closeFollowEnabled} onChange={(event) => setCloseFollowEnabled(event.target.checked)} />
-                  <span>Keep open under account-wide trailing <small>(enabled by default)</small></span>
+                  <span>Wait for Pair Daily + hourly reversal and trail <small>(enabled by default)</small></span>
                 </label>
               </>
             )}

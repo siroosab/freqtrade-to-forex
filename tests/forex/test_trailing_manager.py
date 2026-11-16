@@ -122,12 +122,31 @@ def test_cycle_multiplier_rejects_non_positive_duration() -> None:
         trailing_time_multiplier(0, 0)
 
 
-def test_trailing_profile_scales_activation_offset_and_gap_together() -> None:
-    profile = trailing_profile(1800, 45, Decimal("2"), Decimal("2"))
+def test_trailing_profile_keeps_profit_buffer_fixed_and_scales_gap() -> None:
+    profile = trailing_profile(1800, 45, Decimal(2), Decimal(2))
 
-    assert profile.time_multiplier == Decimal("2")
-    assert profile.activation_offset_pips == Decimal("4")
-    assert profile.gap_pips == Decimal("4")
+    assert profile.time_multiplier == Decimal(2)
+    assert profile.activation_offset_pips == Decimal(2)
+    assert profile.gap_pips == Decimal(4)
+
+
+@pytest.mark.parametrize(
+    ("elapsed_seconds", "expected_gap"),
+    [(900, "2"), (1350, "3"), (1800, "4"), (2250, "3"), (2700, "2"), (5400, "2")],
+)
+def test_trailing_gap_expands_to_peak_then_contracts(
+    elapsed_seconds: int,
+    expected_gap: str,
+) -> None:
+    profile = trailing_profile(
+        elapsed_seconds,
+        45,
+        Decimal(2),
+        Decimal(2),
+    )
+
+    assert profile.gap_pips == Decimal(expected_gap)
+    assert profile.activation_offset_pips == Decimal(2)
 
 
 @pytest.mark.parametrize(

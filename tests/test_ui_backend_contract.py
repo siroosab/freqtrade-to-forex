@@ -1040,6 +1040,26 @@ def test_broker_positions_returns_open_and_closed_trade_details(monkeypatch):
         },
     )
     monkeypatch.setitem(
+        app.state.trailing_management_status,
+        "open-1",
+        {
+            "reasonCode": "profit_trailing_active",
+            "tradeSide": "LONG",
+            "approvedSide": "LONG",
+            "filterEnabled": True,
+            "filterAvailable": True,
+            "profitPips": "12",
+            "activationOffsetPips": "2",
+            "gapPips": "3",
+            "brokerGapPips": "3.5",
+            "timeMultiplier": "1.5",
+            "maximumLossPips": "50",
+            "trailingActive": True,
+            "stopLossPrice": "1.0998",
+            "updatedAt": "2026-09-28T09:01:00+00:00",
+        },
+    )
+    monkeypatch.setitem(
         app.state.trailing_recovery_status,
         "closed-1",
         {
@@ -1069,10 +1089,13 @@ def test_broker_positions_returns_open_and_closed_trade_details(monkeypatch):
     assert payload["open"][0]["trailingRecovery"]["priceChange"] == "0.0010"
     assert payload["open"][0]["trailingRecovery"]["priceImproved"] is True
     assert payload["open"][0]["trailingRecovery"]["pnlChange"] == "7.00"
+    assert payload["open"][0]["trailingManagement"]["reasonCode"] == "profit_trailing_active"
+    assert payload["open"][0]["trailingManagement"]["brokerGapPips"] == "3.5"
     assert payload["open"][0]["manual"] is True
     assert payload["open"][0]["stopLoss"] == "1.0895"
     assert payload["closed"][0]["side"] == "SELL"
     assert payload["closed"][0]["exitPrice"] == "1.0970"
+    assert "trailingManagement" not in payload["closed"][0]
     assert payload["closed"][0]["pnl"] == "-1.50"
     assert payload["closed"][0]["financing"] == "-0.10"
     assert payload["closed"][0]["trailingRecovery"]["currentPrice"] == "1.0970"
@@ -3137,8 +3160,8 @@ def test_account_trailing_monitor_manages_manual_automatic_and_external_trades(
             "id": "manual-long",
             "instrument": "EUR_USD",
             "currentUnits": "1000",
-            "price": "1.1000",
-            "unrealizedPL": "10",
+            "price": "1.1002",
+            "unrealizedPL": "3",
             "openTime": opened_at,
             "clientExtensions": {"id": "manual-ui-long"},
         },
@@ -3205,12 +3228,14 @@ def test_account_trailing_monitor_manages_manual_automatic_and_external_trades(
             assert (instrument, granularity) == ("EUR_USD", "M5")
             return [
                 SimpleNamespace(
+                    time=opened_at,
                     complete=True,
                     high=Decimal("1.1003"),
                     low=Decimal("1.0999"),
                     close=Decimal("1.1001"),
                 ),
                 SimpleNamespace(
+                    time=opened_at,
                     complete=True,
                     high=Decimal("1.1004"),
                     low=Decimal("1.1000"),
@@ -3244,7 +3269,8 @@ def test_account_trailing_monitor_manages_manual_automatic_and_external_trades(
         str(tmp_path / "portfolio-trailing-cycle.json"),
     )
 
-    with TestClient(create_app(tmp_path / "account-trailing.sqlite")):
+    trailing_app = create_app(tmp_path / "account-trailing.sqlite")
+    with TestClient(trailing_app):
         deadline = time.monotonic() + 3
         while len(modifications) < len(trades) and time.monotonic() < deadline:
             time.sleep(0.01)
@@ -3254,7 +3280,21 @@ def test_account_trailing_monitor_manages_manual_automatic_and_external_trades(
         "auto-short",
         "external-long",
     }
-    assert all(item[1] is not None and item[2] is None for item in modifications)
+    modifications_by_id = {item[0]: item[1:] for item in modifications}
+    assert modifications_by_id["manual-long"][0] is not None
+    assert modifications_by_id["manual-long"][1] is None
+    assert modifications_by_id["auto-short"][0] is None
+    assert modifications_by_id["auto-short"][1] is not None
+    assert modifications_by_id["external-long"][0] is None
+    assert modifications_by_id["external-long"][1] is not None
+    assert {
+        trade_id: trailing_app.state.trailing_management_status[trade_id]["reasonCode"]
+        for trade_id in ("manual-long", "auto-short", "external-long")
+    } == {
+        "manual-long": "profit_waiting_offset",
+        "auto-short": "profit_trailing_active",
+        "external-long": "profit_trailing_active",
+    }
 
 
 @pytest.mark.parametrize("scenario", ["activate", "pause"])
@@ -3279,7 +3319,7 @@ def test_account_trailing_monitor_responds_to_volatility_direction_reversals(
     else:
         trade["trailingStopLossOrder"] = {
             "distance": "0.0002",
-            "trailingStopValue": "1.1002",
+            "trailingStopValue": "1.0988",
         }
 
     class FakeClient:
@@ -3300,9 +3340,9 @@ def test_account_trailing_monitor_responds_to_volatility_direction_reversals(
                 SimpleNamespace(
                     instrument="EUR_USD",
                     time=opened_at,
-                    bid=Decimal("1.0993") if scenario == "activate" else Decimal("1.1005"),
-                    ask=Decimal("1.0995") if scenario == "activate" else Decimal("1.1007"),
-                    midpoint=Decimal("1.0994") if scenario == "activate" else Decimal("1.1006"),
+                    bid=Decimal("1.0993"),
+                    ask=Decimal("1.0995"),
+                    midpoint=Decimal("1.0994"),
                     spread=Decimal("0.0002"),
                     tradeable=True,
                 )
@@ -3334,8 +3374,8 @@ def test_account_trailing_monitor_responds_to_volatility_direction_reversals(
                     SimpleNamespace(
                         time=(start + candle_step * index).isoformat(),
                         complete=True,
-                        high=Decimal("1.1010"),
-                        low=Decimal("1.0990"),
+                        high=Decimal("1.1010") if scenario == "activate" else Decimal("1.1000"),
+                        low=Decimal("1.0990") if scenario == "activate" else Decimal("1.0980"),
                         close=Decimal("1.1000"),
                     )
                     for index in range(candle_count)
@@ -3425,7 +3465,7 @@ def test_account_trailing_monitor_responds_to_volatility_direction_reversals(
         assert modifications[0][1] is None
         assert modifications[0][2] is not None
     else:
-        assert modifications[0][1] == "1.10020"
+        assert modifications[0][1] == "1.09880"
         assert modifications[0][2] is None
     assert json.loads(risk_path.read_text(encoding="utf-8"))["EUR/USD"]["side"] == "AUTO"
     saved_state = json.loads(direction_state_path.read_text(encoding="utf-8"))

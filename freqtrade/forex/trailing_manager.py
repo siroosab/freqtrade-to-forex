@@ -120,7 +120,7 @@ def trailing_profile(
 ) -> TrailingProfile:
     multiplier = trailing_time_multiplier(elapsed_seconds, cycle_minutes)
     return TrailingProfile(
-        activation_offset_pips=activation_offset_pips * multiplier,
+        activation_offset_pips=activation_offset_pips,
         gap_pips=gap_pips * multiplier,
         time_multiplier=multiplier,
     )

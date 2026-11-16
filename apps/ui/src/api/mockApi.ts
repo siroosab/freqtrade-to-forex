@@ -63,7 +63,37 @@ export type TrailingRecoveryStatus = {
   closedAt?: string
   fillPrice?: string
 }
-export type BrokerTrade = { id: string; symbol: string; side: 'BUY' | 'SELL'; units: string; entryPrice: string; currentPrice: string | null; exitPrice: string | null; stopLoss: string | null; stopLossType?: 'fixed' | 'trailing' | 'none'; trailingStopDistance?: string | null; takeProfit: string | null; pnl: string; financing?: string | null; trailingRecovery?: TrailingRecoveryStatus; openedAt: string | null; closedAt: string | null; status: 'open' | 'closed'; manual: boolean; source: string; clientOrderId: string | null; fastTradeActive?: boolean; fastTradeDueAt?: string | null }
+export type TrailingManagementStatus = {
+  reasonCode:
+    | 'profit_trailing_active'
+    | 'profit_trailing_pending'
+    | 'profit_waiting_offset'
+    | 'loss_trailing_active'
+    | 'existing_trailing_active'
+    | 'loss_filter_disabled'
+    | 'loss_filter_unavailable'
+    | 'loss_waiting_approval'
+    | 'loss_waiting_reversal'
+    | 'loss_limit_exceeded'
+    | 'loss_reversal_pending'
+    | 'market_unavailable'
+    | 'management_error'
+  tradeSide?: 'LONG' | 'SHORT'
+  approvedSide?: 'LONG' | 'SHORT' | null
+  filterEnabled?: boolean
+  filterAvailable?: boolean
+  profitPips?: string
+  activationOffsetPips?: string
+  gapPips?: string
+  brokerGapPips?: string | null
+  timeMultiplier?: string
+  maximumLossPips?: string
+  trailingActive?: boolean
+  stopLossPrice?: string | null
+  updatedAt?: string
+  error?: string
+}
+export type BrokerTrade = { id: string; symbol: string; side: 'BUY' | 'SELL'; units: string; entryPrice: string; currentPrice: string | null; exitPrice: string | null; stopLoss: string | null; stopLossType?: 'fixed' | 'trailing' | 'none'; trailingStopDistance?: string | null; trailingManagement?: TrailingManagementStatus; takeProfit: string | null; pnl: string; financing?: string | null; trailingRecovery?: TrailingRecoveryStatus; openedAt: string | null; closedAt: string | null; status: 'open' | 'closed'; manual: boolean; source: string; clientOrderId: string | null; fastTradeActive?: boolean; fastTradeDueAt?: string | null }
 export type TradePriceHistory = {
   pair: string
   granularity: string
