@@ -10914,6 +10914,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         instrument,
                                         best_price,
                                         unrealized_pl,
+                                        activation_offset_pips=activation_offset_pips,
                                     )
                                     if peak_history_available
                                     else None

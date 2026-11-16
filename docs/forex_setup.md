@@ -178,6 +178,12 @@ example, a 45-minute cycle has 15-minute phases and configured 2-pip values
 move through 2, 4, then 2 pips. This cycle shapes the profile; it does not
 close a position just because a cycle ended.
 
+Near-peak profit protection also respects the activation offset: the current
+executable price must still be at least that many pips in profit before the
+manager can tighten or close a position because OANDA's minimum trailing
+distance cannot lock profit. Before activation, the existing stop remains in
+place.
+
 Trailing activation is gated by the `/risk` **Daily + hourly volatility
 filter**. When **Allowed side** is `AUTO`, the saved daily/hourly thresholds
 are used. Otherwise, the manager calculates thresholds once, using the

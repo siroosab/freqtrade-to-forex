@@ -232,6 +232,7 @@ def test_near_peak_profit_rule_uses_minimum_distance_and_positive_pnl(
         instrument,
         Decimal(best_price),
         Decimal(unrealized_pl),
+        activation_offset_pips=Decimal(1),
     )
 
     assert (decision.action if decision else None) == expected_action
@@ -244,6 +245,37 @@ def test_near_peak_profit_rule_uses_minimum_distance_and_positive_pnl(
             else decision.stop_price < Decimal("1.1000")
         )
         assert locks_profit
+
+
+@pytest.mark.parametrize(
+    ("units", "bid", "ask", "best_price"),
+    [
+        ("1000", "1.10007", "1.10027", "1.10020"),
+        ("-1000", "1.09973", "1.09993", "1.09980"),
+    ],
+)
+def test_near_peak_does_not_close_before_activation_offset(
+    instrument: OandaInstrument,
+    units: str,
+    bid: str,
+    ask: str,
+    best_price: str,
+) -> None:
+    decision = near_peak_profit_protection(
+        {"currentUnits": units, "price": "1.1000"},
+        OandaPrice(
+            instrument="EUR_USD",
+            time="2026-10-13T12:00:00Z",
+            bid=Decimal(bid),
+            ask=Decimal(ask),
+        ),
+        instrument,
+        Decimal(best_price),
+        Decimal(1),
+        activation_offset_pips=Decimal(2),
+    )
+
+    assert decision is None
 
 
 def test_near_peak_keeps_an_existing_stop_that_locks_more_profit(
@@ -263,7 +295,8 @@ def test_near_peak_keeps_an_existing_stop_that_locks_more_profit(
         ),
         instrument,
         Decimal("1.1006"),
-        Decimal("5"),
+        Decimal(5),
+        activation_offset_pips=Decimal(1),
     )
 
     assert decision is not None
