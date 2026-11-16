@@ -77,7 +77,14 @@ export type TrailingManagementStatus = {
     | 'loss_limit_exceeded'
     | 'loss_reversal_pending'
     | 'market_unavailable'
+    | 'market_data_unavailable'
+    | 'monitor_pending'
+    | 'monitor_paused'
+    | 'monitor_error'
+    | 'monitor_stopped'
     | 'management_error'
+  monitorState?: string
+  openTradeCount?: number
   tradeSide?: 'LONG' | 'SHORT'
   approvedSide?: 'LONG' | 'SHORT' | null
   filterEnabled?: boolean

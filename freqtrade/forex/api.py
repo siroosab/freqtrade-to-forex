@@ -631,6 +631,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     app.state.strategy_execution_task = None
     app.state.trailing_recovery_status = {}
     app.state.trailing_management_status = {}
+    app.state.trailing_monitor_status = {
+        "state": "starting",
+        "reasonCode": "monitor_starting",
+        "updatedAt": None,
+    }
     app.state.email_notification_tasks = set()
     app.state.email_notification_sent_at = {}
     strategy_execution_state_path = Path(
@@ -2542,8 +2547,35 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "clientOrderId": client_order_id or None,
         }
         management = app.state.trailing_management_status.get(str(trade.get("id", "")))
-        if management is not None and not closed:
+        monitor_task = getattr(app.state, "open_trade_trailing_monitor_task", None)
+        monitor_stopped = monitor_task is not None and monitor_task.done()
+        if monitor_stopped and not closed:
+            monitor_error = None
+            if not monitor_task.cancelled():
+                task_error = monitor_task.exception()
+                monitor_error = str(task_error) if task_error is not None else None
+            row["trailingManagement"] = {
+                "reasonCode": "monitor_stopped",
+                "error": monitor_error,
+                "trailingActive": bool(trailing_stop_loss),
+                "updatedAt": app.state.trailing_monitor_status.get("updatedAt"),
+            }
+        elif management is not None and not closed:
             row["trailingManagement"] = dict(management)
+        elif not closed:
+            monitor_status = app.state.trailing_monitor_status
+            monitor_state = str(monitor_status.get("state", "starting"))
+            reason_code = {
+                "error": "monitor_error",
+                "paused": "monitor_paused",
+                "stopped": "monitor_stopped",
+            }.get(monitor_state, "monitor_pending")
+            row["trailingManagement"] = {
+                "reasonCode": reason_code,
+                "monitorState": monitor_state,
+                "error": monitor_status.get("error"),
+                "updatedAt": monitor_status.get("updatedAt"),
+            }
         recovery = app.state.trailing_recovery_status.get(str(trade.get("id", "")))
         if recovery is not None:
             recovery_view = dict(recovery)
@@ -10414,6 +10446,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 if not first_iteration:
                     await asyncio.sleep(OPEN_TRADE_TRAILING_INTERVAL_SECONDS)
                 first_iteration = False
+                app.state.trailing_monitor_status = {
+                    "state": "checking",
+                    "reasonCode": "monitor_checking",
+                    "updatedAt": datetime.now(UTC).isoformat(),
+                }
                 try:
                     settings = OandaSettings.from_environment()
                 except ValueError as exc:
@@ -10421,8 +10458,20 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "OANDA token is required",
                         "OANDA account ID is required",
                     }:
+                        app.state.trailing_monitor_status = {
+                            "state": "error",
+                            "reasonCode": "monitor_error",
+                            "error": str(exc),
+                            "updatedAt": datetime.now(UTC).isoformat(),
+                        }
                         logger.exception("Open-trade trailing monitor configuration is invalid")
                         continue
+                    app.state.trailing_monitor_status = {
+                        "state": "paused",
+                        "reasonCode": "monitor_paused",
+                        "error": str(exc),
+                        "updatedAt": datetime.now(UTC).isoformat(),
+                    }
                     if not configuration_warning_logged:
                         logger.warning(
                             "Open-trade trailing management is paused: %s. Configure OANDA "
@@ -10437,6 +10486,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         settings.token, settings.account_id, environment=settings.environment
                     ) as client:
                         trades = await client.get_open_trades()
+                        now = datetime.now(UTC)
+                        app.state.trailing_monitor_status = {
+                            "state": "running",
+                            "reasonCode": "monitor_active",
+                            "openTradeCount": len(trades),
+                            "updatedAt": now.isoformat(),
+                        }
                         open_trade_ids = {
                             str(trade.get("id", ""))
                             for trade in trades
@@ -10470,7 +10526,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         }
                         config = load_portfolio_risk_state()
                         cycle_minutes = int(config["trailingTimeCycleMinutes"])
-                        now = datetime.now(UTC)
                         candle_frames: dict[str, pd.DataFrame] = {}
                         direction_frames: dict[
                             str, dict[str, object] | None
@@ -10480,11 +10535,34 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             instrument_name = str(trade.get("instrument", ""))
                             quote = quotes.get(instrument_name)
                             instrument = instruments.get(instrument_name)
-                            if not trade_id or quote is None or instrument is None:
+                            if not trade_id:
+                                continue
+                            if quote is None or instrument is None:
+                                missing = []
+                                if quote is None:
+                                    missing.append("broker quote")
+                                if instrument is None:
+                                    missing.append("instrument metadata")
+                                app.state.trailing_management_status[trade_id] = {
+                                    "reasonCode": "market_data_unavailable",
+                                    "error": f"Missing {' and '.join(missing)} for {instrument_name}.",
+                                    "trailingActive": bool(
+                                        trade.get("trailingStopLossOrder")
+                                    ),
+                                    "updatedAt": now.isoformat(),
+                                }
                                 continue
                             try:
                                 units = Decimal(str(trade.get("currentUnits", "0")))
                                 if not units:
+                                    app.state.trailing_management_status[trade_id] = {
+                                        "reasonCode": "management_error",
+                                        "error": "The broker returned zero current units; protection was not evaluated.",
+                                        "trailingActive": bool(
+                                            trade.get("trailingStopLossOrder")
+                                        ),
+                                        "updatedAt": now.isoformat(),
+                                    }
                                     continue
                                 opened_at_value = trade.get("openTime")
                                 try:
@@ -10913,11 +10991,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     )
                             except (
                                 AttributeError,
+                                KeyError,
                                 OandaAPIError,
                                 InvalidOperation,
                                 OSError,
+                                RuntimeError,
                                 TypeError,
                                 ValueError,
+                                ZeroDivisionError,
                             ) as exc:
                                 app.state.trailing_management_status[trade_id] = {
                                     "reasonCode": "management_error",
@@ -10937,11 +11018,20 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     AttributeError,
                     HTTPException,
                     InvalidOperation,
+                    KeyError,
                     OandaAPIError,
                     OSError,
+                    RuntimeError,
                     TypeError,
                     ValueError,
-                ):
+                    ZeroDivisionError,
+                ) as exc:
+                    app.state.trailing_monitor_status = {
+                        "state": "error",
+                        "reasonCode": "monitor_error",
+                        "error": str(exc),
+                        "updatedAt": datetime.now(UTC).isoformat(),
+                    }
                     logger.exception("Open-trade trailing monitor cycle failed")
 
         async def auto_hyperopt_scheduler_loop() -> None:

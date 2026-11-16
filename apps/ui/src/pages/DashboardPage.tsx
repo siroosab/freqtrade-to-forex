@@ -588,6 +588,16 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
       return `🔄 ${oppositeSide} is approved, but the proposed trail cannot tighten protection yet; the existing stop remains in place.${stopText}`
     case 'market_unavailable':
       return '🌙 The broker reports that this market is not currently tradeable; stop management is waiting.'
+    case 'market_data_unavailable':
+      return `⚠️ Trailing protection was not evaluated: ${management.error ?? 'broker quote or instrument details are unavailable'}.`
+    case 'monitor_pending':
+      return '⏳ The server has not reported a broker trailing decision for this position yet. Confirm the updated API service is running; check its logs if this persists.'
+    case 'monitor_paused':
+      return `⏸️ The broker trailing monitor is paused: ${management.error ?? 'check the OANDA configuration'}.`
+    case 'monitor_error':
+      return `⚠️ The broker trailing monitor encountered an error: ${management.error ?? 'see the server log'}.`
+    case 'monitor_stopped':
+      return `🛑 The broker trailing monitor has stopped: ${management.error ?? 'restart the API service and check its logs'}.`
     case 'management_error':
       return `⚠️ The trailing monitor could not update this trade: ${management.error ?? 'see the server log'}.`
     default:

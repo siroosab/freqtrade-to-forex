@@ -1104,6 +1104,14 @@ def test_broker_positions_returns_open_and_closed_trade_details(monkeypatch):
     assert payload["closed"][0]["trailingRecovery"]["pnlChange"] == "1.50"
     assert payload["accountCurrency"] == "GBP"
 
+    monkeypatch.delitem(app.state.trailing_management_status, "open-1")
+    monkeypatch.setitem(app.state.trailing_monitor_status, "state", "paused")
+    monkeypatch.setitem(app.state.trailing_monitor_status, "error", "OANDA token is required")
+    response = client.get("/api/v1/positions")
+    assert response.status_code == 200, response.text
+    assert response.json()["open"][0]["trailingManagement"]["reasonCode"] == "monitor_paused"
+    assert response.json()["open"][0]["trailingManagement"]["error"] == "OANDA token is required"
+
 
 def test_risk_protection_is_applied_to_the_open_oanda_trade(monkeypatch):
     modifications = []
@@ -3183,6 +3191,15 @@ def test_account_trailing_monitor_manages_manual_automatic_and_external_trades(
             "openTime": opened_at,
             "clientExtensions": {"id": "external-trade"},
         },
+        {
+            "id": "missing-market-data",
+            "instrument": "GBP_USD",
+            "currentUnits": "1000",
+            "price": "1.2700",
+            "unrealizedPL": "0",
+            "openTime": opened_at,
+            "clientExtensions": {"id": "manual-ui-missing-data"},
+        },
     ]
 
     class FakeClient:
@@ -3272,7 +3289,7 @@ def test_account_trailing_monitor_manages_manual_automatic_and_external_trades(
     trailing_app = create_app(tmp_path / "account-trailing.sqlite")
     with TestClient(trailing_app):
         deadline = time.monotonic() + 3
-        while len(modifications) < len(trades) and time.monotonic() < deadline:
+        while len(modifications) < 3 and time.monotonic() < deadline:
             time.sleep(0.01)
 
     assert {item[0] for item in modifications} == {
@@ -3289,12 +3306,21 @@ def test_account_trailing_monitor_manages_manual_automatic_and_external_trades(
     assert modifications_by_id["external-long"][1] is not None
     assert {
         trade_id: trailing_app.state.trailing_management_status[trade_id]["reasonCode"]
-        for trade_id in ("manual-long", "auto-short", "external-long")
+        for trade_id in (
+            "manual-long",
+            "auto-short",
+            "external-long",
+            "missing-market-data",
+        )
     } == {
         "manual-long": "profit_waiting_offset",
         "auto-short": "profit_trailing_active",
         "external-long": "profit_trailing_active",
+        "missing-market-data": "market_data_unavailable",
     }
+    assert "GBP_USD" in trailing_app.state.trailing_management_status[
+        "missing-market-data"
+    ]["error"]
 
 
 @pytest.mark.parametrize("scenario", ["activate", "pause"])
