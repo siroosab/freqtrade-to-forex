@@ -4369,7 +4369,11 @@ async def test_oanda_client_supports_stop_take_profit_modify_and_cancel_orders()
         if request.method == "PUT":
             return httpx.Response(
                 200,
-                json={"orderCreateTransaction": {"id": "stop-1"}, "lastTransactionID": "modify-tx"},
+                json={
+                    "orderCancelTransaction": {"id": "cancel-stop-tx", "orderID": "stop-1"},
+                    "orderCreateTransaction": {"id": "stop-2"},
+                    "lastTransactionID": "modify-tx",
+                },
             )
         body = request.content.decode()
         order_type = "STOP" if '"price":"1.0990"' in body else "TAKE_PROFIT"
@@ -4393,14 +4397,37 @@ async def test_oanda_client_supports_stop_take_profit_modify_and_cancel_orders()
             target = await client.create_take_profit_order(
                 "EUR_USD", 1000, "1.1050", client_order_id="target-1"
             )
-            modified = await client.modify_order("stop-1", price="1.0985")
+            modified = await client.modify_order(
+                "stop-1",
+                existing_order={
+                    "type": "STOP",
+                    "instrument": "EUR_USD",
+                    "units": "1000",
+                    "price": "1.0990",
+                    "timeInForce": "GTC",
+                    "positionFill": "DEFAULT",
+                },
+                price="1.0985",
+            )
             canceled = await client.cancel_order("stop-1")
 
     assert stop.order_id == "stop-1"
     assert target.order_id == "take_profit-1"
+    assert modified.order_id == "stop-2"
     assert modified.transaction_id == "modify-tx"
     assert canceled.order_id == "stop-1"
     assert [request.method for request in requests] == ["POST", "POST", "PUT", "PUT"]
+    assert requests[2].url.path.endswith("/orders/stop-1")
+    assert json.loads(requests[2].content) == {
+        "order": {
+            "type": "STOP",
+            "instrument": "EUR_USD",
+            "units": "1000",
+            "price": "1.0985",
+            "timeInForce": "GTC",
+            "positionFill": "DEFAULT",
+        }
+    }
     assert requests[3].url.path.endswith("/orders/stop-1/cancel")
     assert '"type":"STOP"' in requests[0].content.decode()
     assert '"timeInForce":"GTC"' in requests[1].content.decode()
@@ -4744,7 +4771,23 @@ async def test_oanda_client_creates_and_modifies_limit_orders_and_trade_protecti
                 },
             )
         if request.method == "GET":
-            return httpx.Response(200, json={"orders": [{"id": "limit-1", "type": "LIMIT"}]})
+            return httpx.Response(
+                200,
+                json={
+                    "orders": [
+                        {
+                            "id": "limit-1",
+                            "type": "LIMIT",
+                            "instrument": "EUR_USD",
+                            "units": "-1200",
+                            "price": "1.0800",
+                            "timeInForce": "GTC",
+                            "positionFill": "DEFAULT",
+                            "clientExtensions": {"id": "manual-ui-limit-1"},
+                        }
+                    ]
+                },
+            )
         if "/trades/" in request.url.path and request.url.path.endswith("/orders"):
             return httpx.Response(
                 200,
@@ -4758,7 +4801,8 @@ async def test_oanda_client_creates_and_modifies_limit_orders_and_trade_protecti
             return httpx.Response(
                 200,
                 json={
-                    "orderCreateTransaction": {"id": "limit-1", "units": "900"},
+                    "orderCancelTransaction": {"id": "cancel-limit-tx", "orderID": "limit-1"},
+                    "orderCreateTransaction": {"id": "limit-2", "units": "900"},
                     "lastTransactionID": "order-modify-tx",
                 },
             )
@@ -4784,7 +4828,12 @@ async def test_oanda_client_creates_and_modifies_limit_orders_and_trade_protecti
                 client_order_id="manual-ui-limit-1",
             )
             pending = await client.get_pending_orders()
-            modified = await client.modify_order("limit-1", price="1.0750", units=-900)
+            modified = await client.modify_order(
+                "limit-1",
+                existing_order=pending[0],
+                price="1.0750",
+                units=-900,
+            )
             protection = await client.modify_trade_orders(
                 "trade-1", stop_loss_price="1.0900", take_profit_price="1.0600"
             )
@@ -4803,6 +4852,7 @@ async def test_oanda_client_creates_and_modifies_limit_orders_and_trade_protecti
 
     assert created.order_id == "limit-1"
     assert pending[0]["type"] == "LIMIT"
+    assert modified.order_id == "limit-2"
     assert modified.transaction_id == "order-modify-tx"
     assert protection["lastTransactionID"] == "trade-modify-tx"
     assert trailing_protection["lastTransactionID"] == "trade-modify-tx"
@@ -4816,7 +4866,16 @@ async def test_oanda_client_creates_and_modifies_limit_orders_and_trade_protecti
         "PUT",
     ]
     assert '"type":"LIMIT"' in requests[1].content.decode()
-    assert '"units":"-900"' in requests[3].content.decode()
+    assert json.loads(requests[3].content) == {
+        "order": {
+            "type": "LIMIT",
+            "instrument": "EUR_USD",
+            "units": "-900",
+            "price": "1.0750",
+            "timeInForce": "GTC",
+            "positionFill": "DEFAULT",
+        }
+    }
     assert requests[4].url.path.endswith("/trades/trade-1/orders")
     assert requests[4].content.decode() == (
         '{"stopLoss":{"timeInForce":"GTC","price":"1.0900"},'

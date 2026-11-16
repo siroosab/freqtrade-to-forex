@@ -412,8 +412,36 @@ class FakeOandaClient:
             order for order in self.pending_orders if str(order.get("id")) != order_id
         ]
 
-    async def modify_order(self, order_id: str, **kwargs) -> None:
-        self.modified_orders.append((order_id, kwargs))
+    async def modify_order(
+        self,
+        order_id: str,
+        *,
+        existing_order: dict,
+        **kwargs,
+    ) -> SimpleNamespace:
+        self.modified_orders.append((order_id, {"existing_order": existing_order, **kwargs}))
+        replacement_id = f"{order_id}-replacement-{len(self.modified_orders)}"
+        replacement_order = {
+            **existing_order,
+            "id": replacement_id,
+            "price": kwargs.get("price", existing_order.get("price")),
+            "units": str(kwargs.get("units", existing_order.get("units"))),
+        }
+        if kwargs.get("stop_loss_price") is not None:
+            replacement_order["stopLossOnFill"] = {
+                "timeInForce": "GTC",
+                "price": kwargs["stop_loss_price"],
+            }
+        if kwargs.get("take_profit_price") is not None:
+            replacement_order["takeProfitOnFill"] = {
+                "timeInForce": "GTC",
+                "price": kwargs["take_profit_price"],
+            }
+        self.pending_orders = [
+            replacement_order if str(order.get("id")) == order_id else order
+            for order in self.pending_orders
+        ]
+        return SimpleNamespace(order_id=replacement_id, transaction_id="replace-tx")
 
     async def close_trade(self, trade_id: str) -> dict:
         self.closed_trade_ids.append(trade_id)
@@ -1017,7 +1045,26 @@ async def test_order_book_entry_reprices_every_ten_minutes_then_uses_market(
         **kwargs,
     ) -> OandaOrderResult:
         client.orders.append(((instrument, units), {"price": price, **kwargs}))
-        client.pending_orders = [{"id": "row-order", "instrument": instrument}]
+        client.pending_orders = [
+            {
+                "id": "row-order",
+                "type": "LIMIT",
+                "instrument": instrument,
+                "units": str(units),
+                "price": price,
+                "timeInForce": "GTC",
+                "positionFill": "DEFAULT",
+                "stopLossOnFill": {
+                    "timeInForce": "GTC",
+                    "price": kwargs["stop_loss_price"],
+                },
+                "takeProfitOnFill": {
+                    "timeInForce": "GTC",
+                    "price": kwargs["take_profit_price"],
+                },
+                "clientExtensions": {"id": kwargs["client_order_id"]},
+            }
+        ]
         return OandaOrderResult(
             order_id="row-order",
             transaction_id="row-tx",
@@ -1044,19 +1091,24 @@ async def test_order_book_entry_reprices_every_ten_minutes_then_uses_market(
     second_row = await executor.run_cycle()
     assert second_row[0]["status"] == "entry_repriced"
     assert second_row[0]["row"] == 2
+    assert second_row[0]["orderId"] == "row-order-replacement-1"
+    assert retries["EUR_USD"]["orderId"] == "row-order-replacement-1"
+    assert client.modified_orders[-1][1]["existing_order"]["type"] == "LIMIT"
     assert client.modified_orders[-1][1]["price"] == "1.09980"
 
     current_time += timedelta(minutes=10)
     first_row = await executor.run_cycle()
     assert first_row[0]["status"] == "entry_repriced"
     assert first_row[0]["row"] == 1
+    assert client.modified_orders[-1][0] == "row-order-replacement-1"
+    assert first_row[0]["orderId"] == "row-order-replacement-1-replacement-2"
     assert client.modified_orders[-1][1]["price"] == "1.10000"
 
     current_time += timedelta(minutes=10)
     final = await executor.run_cycle()
     assert final[0]["status"] == "filled"
     assert final[0]["finalMarketOrder"] is True
-    assert client.cancelled_order_ids == ["row-order"]
+    assert client.cancelled_order_ids == ["row-order-replacement-1-replacement-2"]
     assert len(client.orders) == 2
     assert retries == {}
 

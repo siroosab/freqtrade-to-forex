@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -16,6 +17,61 @@ from freqtrade.forex.transactions import (
     OandaTransaction,
     OrderStateMachine,
 )
+
+
+@pytest.mark.asyncio
+async def test_modify_pending_order_sends_typed_replacement_and_returns_new_id() -> None:
+    requests: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            201,
+            json={
+                "orderCancelTransaction": {"orderID": "old-order"},
+                "orderCreateTransaction": {"id": "replacement-order", "units": "900"},
+                "lastTransactionID": "replacement-tx",
+            },
+        )
+
+    existing_order = {
+        "id": "old-order",
+        "type": "LIMIT",
+        "instrument": "EUR_USD",
+        "units": "1000",
+        "price": "1.1000",
+        "timeInForce": "GTC",
+        "positionFill": "DEFAULT",
+        "clientExtensions": {"id": "auto-order"},
+        "stopLossOnFill": {"timeInForce": "GTC", "price": "1.0900"},
+    }
+    async with httpx.AsyncClient(
+        base_url=OandaEnvironment.PRACTICE.rest_url,
+        transport=httpx.MockTransport(handler),
+    ) as http_client:
+        async with OandaClient("token", "account", http_client=http_client) as client:
+            result = await client.modify_order(
+                "old-order",
+                existing_order=existing_order,
+                price="1.1002",
+                units=900,
+            )
+
+    assert result.order_id == "replacement-order"
+    assert result.transaction_id == "replacement-tx"
+    assert requests[0].method == "PUT"
+    assert requests[0].url.path.endswith("/orders/old-order")
+    assert json.loads(requests[0].content) == {
+        "order": {
+            "type": "LIMIT",
+            "instrument": "EUR_USD",
+            "units": "900",
+            "price": "1.1002",
+            "timeInForce": "GTC",
+            "positionFill": "DEFAULT",
+            "stopLossOnFill": {"timeInForce": "GTC", "price": "1.0900"},
+        }
+    }
 
 
 @pytest.mark.asyncio

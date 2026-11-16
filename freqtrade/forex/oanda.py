@@ -769,6 +769,7 @@ class OandaClient:
         self,
         order_id: str,
         *,
+        existing_order: dict[str, Any],
         price: str | None = None,
         units: int | None = None,
         stop_loss_price: str | None = None,
@@ -776,7 +777,35 @@ class OandaClient:
     ) -> OandaOrderActionResult:
         if not order_id:
             raise ValueError("order_id is required")
-        order: dict[str, Any] = {}
+        if all(
+            value is None
+            for value in (price, units, stop_loss_price, take_profit_price)
+        ):
+            raise ValueError("at least one order field is required")
+        order = {
+            field: existing_order[field]
+            for field in (
+                "type",
+                "instrument",
+                "units",
+                "price",
+                "priceBound",
+                "timeInForce",
+                "positionFill",
+                "triggerCondition",
+                "gtdTime",
+                "tradeID",
+                "clientTradeID",
+                "tradeClientExtensions",
+                "stopLossOnFill",
+                "takeProfitOnFill",
+                "trailingStopLossOnFill",
+                "guaranteedStopLossOnFill",
+            )
+            if field in existing_order
+        }
+        if not isinstance(order.get("type"), str) or not order["type"]:
+            raise ValueError("existing_order must include its OANDA order type")
         if price is not None:
             order["price"] = price
         if units is not None:
@@ -787,8 +816,6 @@ class OandaClient:
             order["stopLossOnFill"] = {"timeInForce": "GTC", "price": stop_loss_price}
         if take_profit_price is not None:
             order["takeProfitOnFill"] = {"timeInForce": "GTC", "price": take_profit_price}
-        if not order:
-            raise ValueError("at least one order field is required")
         payload = await self._request(
             "PUT", f"/v3/accounts/{self.account_id}/orders/{order_id}", json={"order": order}
         )

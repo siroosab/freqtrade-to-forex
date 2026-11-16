@@ -4052,9 +4052,12 @@ def test_pending_orders_support_manual_modification_and_broker_cancellation(monk
             return [
                 {
                     "id": "pending-1",
+                    "type": "LIMIT",
                     "instrument": "EUR_USD",
                     "units": "-1200",
                     "price": "1.0800",
+                    "timeInForce": "GTC",
+                    "positionFill": "DEFAULT",
                     "createTime": "2026-09-28T10:00:00Z",
                     "clientExtensions": {"id": "manual-ui-1"},
                 },
@@ -4067,9 +4070,13 @@ def test_pending_orders_support_manual_modification_and_broker_cancellation(monk
                 },
             ]
 
-        async def modify_order(self, order_id, *, price=None, units=None):
-            modified.append((order_id, price, units))
-            return type("Result", (), {"order_id": order_id, "transaction_id": "modify-order-tx"})()
+        async def modify_order(self, order_id, *, existing_order, price=None, units=None):
+            modified.append((order_id, price, units, existing_order["type"]))
+            return type(
+                "Result",
+                (),
+                {"order_id": "pending-1-replaced", "transaction_id": "modify-order-tx"},
+            )()
 
         async def cancel_order(self, order_id):
             cancelled.append(order_id)
@@ -4112,6 +4119,7 @@ def test_pending_orders_support_manual_modification_and_broker_cancellation(monk
     assert response.json()[0]["side"] == "SELL"
     assert response.json()[0]["manual"] is True
     assert changed.status_code == 200, changed.text
+    assert changed.json()["orderId"] == "pending-1-replaced"
     assert denied.status_code == 403
     assert cancelled_strategy_order.status_code == 200, cancelled_strategy_order.text
     assert cancelled_strategy_order.json() == {
@@ -4120,7 +4128,7 @@ def test_pending_orders_support_manual_modification_and_broker_cancellation(monk
         "transactionId": "cancel-order-tx",
     }
     assert cancelled_missing_order.status_code == 404
-    assert modified == [("pending-1", "1.0750", -900)]
+    assert modified == [("pending-1", "1.0750", -900, "LIMIT")]
     assert cancelled == ["pending-strategy"]
 
 

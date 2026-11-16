@@ -5202,6 +5202,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 price, units = parse_pending_order_modification(payload, order)
                 result = await client.modify_order(
                     order_id,
+                    existing_order=order,
                     price=price,
                     units=units,
                 )

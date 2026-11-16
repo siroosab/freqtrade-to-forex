@@ -1173,7 +1173,11 @@ class OandaAutoStrategyExecutor:
             or not isinstance(retry.get("clientOrderId"), str)
         ):
             raise AutoExecutionError(f"Saved order-book retry state for {pair} is invalid")
-        if not any(str(order.get("id", "")) == order_id for order in pending_orders):
+        existing_order = next(
+            (order for order in pending_orders if str(order.get("id", "")) == order_id),
+            None,
+        )
+        if existing_order is None:
             self._clear_entry_retry(instrument)
             return {
                 "pair": pair,
@@ -1217,6 +1221,7 @@ class OandaAutoStrategyExecutor:
                 account,
                 retry,
                 order_id,
+                existing_order,
                 row - 1,
                 side,
                 signal_value,
@@ -1247,6 +1252,7 @@ class OandaAutoStrategyExecutor:
         account: Any,
         retry: dict[str, object],
         order_id: str,
+        existing_order: dict[str, Any],
         next_row: int,
         side: object,
         signal_value: object,
@@ -1275,8 +1281,9 @@ class OandaAutoStrategyExecutor:
                 entry_price_override=limit_price,
                 include_depth_cap=_has_order_depth_capacity(price, str(side)),
             )
-            await self.client.modify_order(
+            result = await self.client.modify_order(
                 order_id,
+                existing_order=existing_order,
                 price=_format_order_price(limit_price, metadata),
                 units=units if side == "long" else -units,
                 stop_loss_price=str(stop_price),
@@ -1296,6 +1303,7 @@ class OandaAutoStrategyExecutor:
                 "orderId": order_id,
                 "reason": str(exc),
             }
+        retry["orderId"] = result.order_id
         retry["row"] = next_row
         retry["nextAttemptAt"] = (now + ORDER_BOOK_RETRY_INTERVAL).isoformat()
         if self.checkpoint:
@@ -1306,7 +1314,7 @@ class OandaAutoStrategyExecutor:
             "signal": signal_value,
             "candleTime": candle_time,
             "status": "entry_repriced",
-            "orderId": order_id,
+            "orderId": result.order_id,
             "row": next_row,
             "entryPrice": _format_order_price(limit_price, metadata),
             "fallbackPrice": fallback_used,
