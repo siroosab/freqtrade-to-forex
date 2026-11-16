@@ -569,7 +569,9 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
     case 'profit_trailing_pending':
       return `⏳ Profit buffer reached (${profit} / ${activationOffset}), but the tighter trailing stop is not active at the broker yet; existing protection is retained.${stopText}`
     case 'profit_waiting_offset':
-      return `⏳ Waiting for the configured profit buffer (${activationOffset}); current favorable move: ${profit}.`
+      return management.peakHistoryAvailable === false
+        ? `⏳ Waiting for the configured profit buffer (${activationOffset}); current favorable move: ${profit}. Historical peak data is unavailable, so the near-high rule has not been applied.`
+        : `⏳ Waiting for the configured profit buffer (${activationOffset}); current favorable move: ${profit}.`
     case 'loss_trailing_active':
       return `🛡️ Daily + hourly filter approves ${approvedSide ?? oppositeSide}, opposite this ${tradeSide} trade. Broker trailing is active (${gap}); still open until its stop is reached.${stopText}`
     case 'existing_trailing_active':
@@ -586,6 +588,12 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
       return `🚫 ${oppositeSide} is approved, but the loss is at or beyond the ${management.maximumLossPips ?? '50'}-pip activation limit; the trailing close was not started.${stopText}`
     case 'loss_reversal_pending':
       return `🔄 ${oppositeSide} is approved, but the proposed trail cannot tighten protection yet; the existing stop remains in place.${stopText}`
+    case 'peak_profit_trailing_active':
+      return `🏁 Price is within ${management.distanceToBestPricePips ?? 'the broker minimum'} pips of its best favorable level (${management.bestFavorablePrice ?? 'recorded peak'}). Minimum broker trailing distance (${management.minimumTrailingDistancePips ?? gapPips} pips) is active to lock profit.${stopText}`
+    case 'peak_profit_already_protected':
+      return `🛡️ Near the best favorable price (${management.bestFavorablePrice ?? 'recorded peak'}); the existing stop already locks profit.${stopText}`
+    case 'peak_profit_closed':
+      return `🔒 Near the best favorable price, but the minimum broker trailing distance could not lock profit. A market close was sent while OANDA reported positive P/L.`
     case 'market_unavailable':
       return '🌙 The broker reports that this market is not currently tradeable; stop management is waiting.'
     case 'market_data_unavailable':

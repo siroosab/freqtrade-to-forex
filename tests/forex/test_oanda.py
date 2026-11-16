@@ -708,6 +708,17 @@ def test_fx_candle_and_market_session_model_timezones_and_completion() -> None:
 def test_market_data_provider_maps_timeframes_and_filters_incomplete_candles() -> None:
     from freqtrade.forex.models import OandaCandle
 
+    ask_candle = OandaCandle.from_payload(
+        {
+            "time": "2026-09-17T00:00:00Z",
+            "complete": True,
+            "ask": {"o": "1.1002", "h": "1.1010", "l": "1.0998", "c": "1.1005"},
+            "volume": 42,
+        }
+    )
+    assert ask_candle.high == Decimal("1.1010")
+    assert ask_candle.low == Decimal("1.0998")
+
     assert OandaMarketDataProvider.to_oanda_granularity("1m") == "M1"
     assert OandaMarketDataProvider.to_oanda_granularity("5m") == "M5"
     assert OandaMarketDataProvider.to_oanda_granularity("15m") == "M15"

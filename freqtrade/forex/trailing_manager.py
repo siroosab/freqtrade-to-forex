@@ -26,6 +26,14 @@ class ProtectionUpdate:
 
 
 @dataclass(frozen=True)
+class PeakProtectionDecision:
+    action: str
+    distance_to_peak_pips: Decimal
+    minimum_distance: Decimal
+    stop_price: Decimal | None = None
+
+
+@dataclass(frozen=True)
 class SwingStructureAnalysis:
     daily_direction: str | None
     hourly_direction: str | None
@@ -140,6 +148,122 @@ def favorable_profit_pips(
     return signed_move / instrument.pip_size
 
 
+def best_favorable_price(
+    trade_side: str,
+    current_price: Decimal,
+    candle_extremes: list[Decimal],
+    previous_peak: Decimal | None = None,
+) -> Decimal:
+    normalized_side = trade_side.upper()
+    if normalized_side not in {"LONG", "SHORT"}:
+        raise ValueError("Trade side must be LONG or SHORT")
+    prices = [current_price, *candle_extremes]
+    if previous_peak is not None:
+        prices.append(previous_peak)
+    if any(not price.is_finite() or price <= 0 for price in prices):
+        raise ValueError("Favorable peak prices must be finite and positive")
+    return max(prices) if normalized_side == "LONG" else min(prices)
+
+
+def minimum_trailing_stop_distance(instrument: OandaInstrument) -> Decimal:
+    precision_step = Decimal(1).scaleb(-instrument.display_precision)
+    return instrument.round_trailing_stop_distance(
+        max(
+            precision_step,
+            instrument.minimum_trailing_stop_distance or Decimal(0),
+        )
+    )
+
+
+def near_peak_profit_protection(
+    trade: dict[str, Any],
+    quote: OandaPrice,
+    instrument: OandaInstrument,
+    best_price: Decimal,
+    unrealized_pl: Decimal | None,
+) -> PeakProtectionDecision | None:
+    units = Decimal(str(trade.get("currentUnits", "0")))
+    if not units or unrealized_pl is None or not unrealized_pl.is_finite() or unrealized_pl <= 0:
+        return None
+
+    entry_price = Decimal(str(trade.get("price", "")))
+    if not entry_price.is_finite() or entry_price <= 0:
+        raise ValueError("OANDA returned an invalid trade entry price")
+    is_long = units > 0
+    executable_price = quote.bid if is_long else quote.ask
+    precision_step = Decimal(1).scaleb(-instrument.display_precision)
+    requested_minimum = max(
+        precision_step,
+        instrument.minimum_trailing_stop_distance or Decimal(0),
+    )
+    maximum_distance = instrument.maximum_trailing_stop_distance
+    can_place_trailing_stop = (
+        maximum_distance is None or requested_minimum <= maximum_distance
+    )
+    minimum_distance = (
+        minimum_trailing_stop_distance(instrument)
+        if can_place_trailing_stop
+        else requested_minimum.quantize(precision_step, rounding=ROUND_CEILING)
+    )
+    if not best_price.is_finite() or best_price <= 0:
+        raise ValueError("OANDA returned an invalid favorable peak price")
+    pullback = max(
+        Decimal(0),
+        best_price - executable_price if is_long else executable_price - best_price,
+    )
+    distance_to_peak_pips = pullback / instrument.pip_size
+    if pullback > minimum_distance:
+        return None
+
+    stop_price = (
+        executable_price - minimum_distance
+        if is_long
+        else executable_price + minimum_distance
+    )
+    stop_price = stop_price.quantize(
+        precision_step,
+        rounding=ROUND_FLOOR if is_long else ROUND_CEILING,
+    )
+    stop_locks_profit = stop_price > entry_price if is_long else stop_price < entry_price
+    existing_order = trade.get("trailingStopLossOrder") or trade.get("stopLossOrder") or {}
+    existing_stop = None
+    if isinstance(existing_order, dict):
+        raw_stop = existing_order.get(
+            "trailingStopValue" if trade.get("trailingStopLossOrder") else "price"
+        )
+        if raw_stop is not None:
+            existing_stop = Decimal(str(raw_stop))
+            if not existing_stop.is_finite() or existing_stop <= 0:
+                raise ValueError("OANDA returned an invalid existing stop price")
+    existing_locks_profit = (
+        existing_stop is not None
+        and (existing_stop > entry_price if is_long else existing_stop < entry_price)
+    )
+    if existing_locks_profit and (
+        not stop_locks_profit
+        or (existing_stop >= stop_price if is_long else existing_stop <= stop_price)
+    ):
+        return PeakProtectionDecision(
+            "already_protected",
+            distance_to_peak_pips,
+            minimum_distance,
+            existing_stop,
+        )
+    if not stop_locks_profit or not can_place_trailing_stop:
+        return PeakProtectionDecision(
+            "close",
+            distance_to_peak_pips,
+            minimum_distance,
+            stop_price,
+        )
+    return PeakProtectionDecision(
+        "trail",
+        distance_to_peak_pips,
+        minimum_distance,
+        stop_price,
+    )
+
+
 def adaptive_trailing_distance(
     candles: pd.DataFrame,
     instrument: OandaInstrument,
@@ -167,12 +291,7 @@ def adaptive_trailing_distance(
         raise ValueError("A valid ATR could not be calculated for the trailing stop")
 
     precision_step = Decimal(1).scaleb(-instrument.display_precision)
-    minimum_distance = instrument.round_trailing_stop_distance(
-        max(
-            precision_step,
-            instrument.minimum_trailing_stop_distance or Decimal(0),
-        )
-    )
+    minimum_distance = minimum_trailing_stop_distance(instrument)
     configured_distance = gap_pips * instrument.pip_size
     volatility_distance = min(configured_distance, Decimal(str(atr)) * 2)
     profit_progress = min(max(Decimal(0), profit_pips) / (gap_pips * 4), Decimal(1))
@@ -211,12 +330,7 @@ def position_protection_update(
     if not units:
         return None
     profit_pips = favorable_profit_pips(trade, quote, instrument)
-    minimum_distance = instrument.round_trailing_stop_distance(
-        max(
-            Decimal(1).scaleb(-instrument.display_precision),
-            instrument.minimum_trailing_stop_distance or Decimal(0),
-        )
-    )
+    minimum_distance = minimum_trailing_stop_distance(instrument)
     activation_offset = max(
         profile.activation_offset_pips,
         minimum_distance / instrument.pip_size,

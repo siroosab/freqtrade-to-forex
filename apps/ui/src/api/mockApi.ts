@@ -76,6 +76,9 @@ export type TrailingManagementStatus = {
     | 'loss_waiting_reversal'
     | 'loss_limit_exceeded'
     | 'loss_reversal_pending'
+    | 'peak_profit_trailing_active'
+    | 'peak_profit_already_protected'
+    | 'peak_profit_closed'
     | 'market_unavailable'
     | 'market_data_unavailable'
     | 'monitor_pending'
@@ -85,6 +88,11 @@ export type TrailingManagementStatus = {
     | 'management_error'
   monitorState?: string
   openTradeCount?: number
+  bestFavorablePrice?: string
+  peakHistoryAvailable?: boolean
+  distanceToBestPricePips?: string
+  minimumTrailingDistancePips?: string
+  closeReason?: string
   tradeSide?: 'LONG' | 'SHORT'
   approvedSide?: 'LONG' | 'SHORT' | null
   filterEnabled?: boolean

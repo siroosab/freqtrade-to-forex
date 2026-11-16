@@ -6,7 +6,9 @@ import pytest
 from freqtrade.forex.models import OandaInstrument, OandaPrice
 from freqtrade.forex.trailing_manager import (
     analyze_swing_structure,
+    best_favorable_price,
     favorable_profit_pips,
+    near_peak_profit_protection,
     position_protection_update,
     trailing_direction_action,
     trailing_profile,
@@ -176,6 +178,96 @@ def test_profit_uses_executable_side_of_quote(
         quote,
         instrument,
     ) == Decimal(expected_profit_pips)
+
+
+@pytest.mark.parametrize(
+    ("side", "current", "extremes", "previous", "expected"),
+    [
+        ("LONG", "1.1005", ["1.1008", "1.1006"], "1.1007", "1.1008"),
+        ("SHORT", "1.0995", ["1.0992", "1.0994"], "1.0993", "1.0992"),
+    ],
+)
+def test_best_favorable_price_tracks_executable_directional_extreme(
+    side: str,
+    current: str,
+    extremes: list[str],
+    previous: str,
+    expected: str,
+) -> None:
+    assert best_favorable_price(
+        side,
+        Decimal(current),
+        [Decimal(value) for value in extremes],
+        Decimal(previous),
+    ) == Decimal(expected)
+
+
+@pytest.mark.parametrize(
+    ("units", "bid", "ask", "best_price", "unrealized_pl", "expected_action"),
+    [
+        ("1000", "1.1005", "1.1007", "1.1006", "5", "trail"),
+        ("-1000", "1.0993", "1.0995", "1.0994", "5", "trail"),
+        ("1000", "1.1001", "1.1003", "1.1002", "1", "close"),
+        ("1000", "1.1005", "1.1007", "1.1010", "5", None),
+        ("1000", "1.1001", "1.1003", "1.1002", "-1", None),
+    ],
+)
+def test_near_peak_profit_rule_uses_minimum_distance_and_positive_pnl(
+    instrument: OandaInstrument,
+    units: str,
+    bid: str,
+    ask: str,
+    best_price: str,
+    unrealized_pl: str,
+    expected_action: str | None,
+) -> None:
+    decision = near_peak_profit_protection(
+        {"currentUnits": units, "price": "1.1000"},
+        OandaPrice(
+            instrument="EUR_USD",
+            time="2026-10-13T12:00:00Z",
+            bid=Decimal(bid),
+            ask=Decimal(ask),
+        ),
+        instrument,
+        Decimal(best_price),
+        Decimal(unrealized_pl),
+    )
+
+    assert (decision.action if decision else None) == expected_action
+    if expected_action == "trail":
+        assert decision.minimum_distance == instrument.minimum_trailing_stop_distance
+        assert decision.stop_price is not None
+        locks_profit = (
+            decision.stop_price > Decimal("1.1000")
+            if units == "1000"
+            else decision.stop_price < Decimal("1.1000")
+        )
+        assert locks_profit
+
+
+def test_near_peak_keeps_an_existing_stop_that_locks_more_profit(
+    instrument: OandaInstrument,
+) -> None:
+    decision = near_peak_profit_protection(
+        {
+            "currentUnits": "1000",
+            "price": "1.1000",
+            "stopLossOrder": {"price": "1.1004"},
+        },
+        OandaPrice(
+            instrument="EUR_USD",
+            time="2026-10-13T12:00:00Z",
+            bid=Decimal("1.1005"),
+            ask=Decimal("1.1007"),
+        ),
+        instrument,
+        Decimal("1.1006"),
+        Decimal("5"),
+    )
+
+    assert decision is not None
+    assert decision.action == "already_protected"
 
 
 @pytest.mark.parametrize(

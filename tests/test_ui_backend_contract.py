@@ -3162,6 +3162,7 @@ def test_account_trailing_monitor_manages_manual_automatic_and_external_trades(
     tmp_path,
 ):
     modifications = []
+    closes = []
     opened_at = datetime.now(UTC).isoformat()
     trades = [
         {
@@ -3241,20 +3242,29 @@ def test_account_trailing_monitor_manages_manual_automatic_and_external_trades(
                 )
             ]
 
-        async def get_candles(self, instrument, granularity, *, count):
+        async def get_candles(
+            self,
+            instrument,
+            granularity,
+            *,
+            count=None,
+            from_time=None,
+            to_time=None,
+            price="M",
+        ):
             assert (instrument, granularity) == ("EUR_USD", "M5")
             return [
                 SimpleNamespace(
                     time=opened_at,
                     complete=True,
-                    high=Decimal("1.1003"),
+                    high=Decimal("1.1010"),
                     low=Decimal("1.0999"),
                     close=Decimal("1.1001"),
                 ),
                 SimpleNamespace(
                     time=opened_at,
                     complete=True,
-                    high=Decimal("1.1004"),
+                    high=Decimal("1.1011"),
                     low=Decimal("1.1000"),
                     close=Decimal("1.1002"),
                 ),
@@ -3273,6 +3283,10 @@ def test_account_trailing_monitor_manages_manual_automatic_and_external_trades(
                 (trade_id, stop_loss_price, trailing_stop_loss_distance, instrument)
             )
             return {"lastTransactionID": f"trailing-{trade_id}"}
+
+        async def close_trade(self, trade_id):
+            closes.append(trade_id)
+            return {"lastTransactionID": f"closed-{trade_id}"}
 
     settings = SimpleNamespace(
         token="token",
@@ -3297,6 +3311,7 @@ def test_account_trailing_monitor_manages_manual_automatic_and_external_trades(
         "auto-short",
         "external-long",
     }
+    assert closes == []
     modifications_by_id = {item[0]: item[1:] for item in modifications}
     assert modifications_by_id["manual-long"][0] is not None
     assert modifications_by_id["manual-long"][1] is None
@@ -3321,6 +3336,171 @@ def test_account_trailing_monitor_manages_manual_automatic_and_external_trades(
     assert "GBP_USD" in trailing_app.state.trailing_management_status[
         "missing-market-data"
     ]["error"]
+
+
+@pytest.mark.parametrize(
+    ("scenario", "bid", "unrealized_pl", "peak", "expected_action"),
+    [
+        ("trail", "1.1005", "5", "1.1006", "trail"),
+        ("close", "1.1001", "1", "1.1002", "close"),
+        ("not-near", "1.1005", "5", "1.1010", "none"),
+        ("not-profitable", "1.0999", "-1", "1.1000", "none"),
+    ],
+)
+def test_near_peak_monitor_protects_or_closes_only_profitable_near_high_trades(
+    monkeypatch,
+    tmp_path,
+    scenario,
+    bid,
+    unrealized_pl,
+    peak,
+    expected_action,
+):
+    opened_at = (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
+    trade = {
+        "id": f"peak-{scenario}",
+        "instrument": "EUR_USD",
+        "currentUnits": "1000",
+        "price": "1.1000",
+        "unrealizedPL": unrealized_pl,
+        "openTime": opened_at,
+        "stopLossOrder": {"price": "1.0950"},
+        "clientExtensions": {"id": f"auto-{scenario}"},
+    }
+    modifications = []
+    closes = []
+
+    class FakeClient:
+        def __init__(self, token, account_id, environment):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def get_open_trades(self):
+            return [trade]
+
+        async def get_prices(self, instruments):
+            return [
+                SimpleNamespace(
+                    instrument="EUR_USD",
+                    time=opened_at,
+                    bid=Decimal(bid),
+                    ask=Decimal(bid) + Decimal("0.0002"),
+                    midpoint=Decimal(bid) + Decimal("0.0001"),
+                    spread=Decimal("0.0002"),
+                    tradeable=True,
+                )
+            ]
+
+        async def get_instruments(self, instruments):
+            return [
+                OandaInstrument.from_payload(
+                    {
+                        "name": "EUR_USD",
+                        "pipLocation": -4,
+                        "displayPrecision": 5,
+                        "tradeUnitsPrecision": 0,
+                        "minimumTradeSize": "1",
+                        "minimumTrailingStopDistance": "0.0002",
+                    }
+                )
+            ]
+
+        async def get_candles(
+            self,
+            instrument,
+            granularity,
+            *,
+            count=None,
+            from_time=None,
+            to_time=None,
+            price="M",
+        ):
+            return [
+                SimpleNamespace(
+                    time=opened_at,
+                    complete=True,
+                    high=Decimal(peak),
+                    low=Decimal("1.0990"),
+                    close=Decimal(bid),
+                )
+            ]
+
+        async def modify_trade_orders(
+            self,
+            trade_id,
+            *,
+            stop_loss_price=None,
+            take_profit_price=None,
+            trailing_stop_loss_distance=None,
+            instrument=None,
+        ):
+            modifications.append((trade_id, trailing_stop_loss_distance, instrument))
+            return {"lastTransactionID": "peak-trailing-tx"}
+
+        async def close_trade(self, trade_id):
+            closes.append(trade_id)
+            return {"lastTransactionID": "peak-close-tx"}
+
+    settings = SimpleNamespace(
+        token="token",
+        account_id="account",
+        environment=SimpleNamespace(value="practice"),
+    )
+    portfolio_path = tmp_path / f"portfolio-{scenario}.json"
+    portfolio_path.write_text(
+        json.dumps(
+            {
+                "trailingActivationOffsetPips": 10,
+                "trailingGapPips": 5,
+                "trailingTimeCycleMinutes": 90,
+            }
+        ),
+        encoding="utf-8",
+    )
+    risk_path = tmp_path / f"risk-{scenario}.json"
+    risk_path.write_text(
+        json.dumps({"EUR/USD": {"pair": "EUR/USD", "side": "BOTH"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(portfolio_path))
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
+    monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
+    monkeypatch.setattr("freqtrade.forex.api.OandaSettings.from_environment", lambda: settings)
+
+    trailing_app = create_app(tmp_path / f"near-peak-{scenario}.sqlite")
+    with TestClient(trailing_app):
+        deadline = time.monotonic() + 3
+        while (
+            f"peak-{scenario}" not in trailing_app.state.trailing_management_status
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.01)
+
+    if expected_action == "trail":
+        assert modifications == [(f"peak-{scenario}", "0.0002", "EUR_USD")]
+        assert closes == []
+        assert (
+            trailing_app.state.trailing_management_status[f"peak-{scenario}"]["reasonCode"]
+            == "peak_profit_trailing_active"
+        )
+    elif expected_action == "close":
+        assert closes == [f"peak-{scenario}"]
+        assert modifications == []
+        assert (
+            trailing_app.state.trailing_management_status[f"peak-{scenario}"]["reasonCode"]
+            == "peak_profit_closed"
+        )
+    else:
+        assert closes == []
+        assert modifications == []
+        assert trailing_app.state.trailing_management_status[f"peak-{scenario}"][
+            "reasonCode"
+        ] != "peak_profit_trailing_active"
 
 
 @pytest.mark.parametrize("scenario", ["activate", "pause"])
@@ -3388,7 +3568,16 @@ def test_account_trailing_monitor_responds_to_volatility_direction_reversals(
                 )
             ]
 
-        async def get_candles(self, instrument, granularity, *, count):
+        async def get_candles(
+            self,
+            instrument,
+            granularity,
+            *,
+            count=None,
+            from_time=None,
+            to_time=None,
+            price="M",
+        ):
             assert instrument == "EUR_USD"
             if granularity in {"D", "H1"}:
                 candle_count = 30 if granularity == "D" else 500
@@ -3563,7 +3752,16 @@ def test_non_auto_trailing_calculates_thresholds_once_without_changing_allowed_s
                 )
             ]
 
-        async def get_candles(self, instrument, granularity, *, count):
+        async def get_candles(
+            self,
+            instrument,
+            granularity,
+            *,
+            count=None,
+            from_time=None,
+            to_time=None,
+            price="M",
+        ):
             candle_requests.append((granularity, count))
             if granularity in {"M15", "D", "H1"}:
                 step = {

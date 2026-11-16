@@ -352,9 +352,9 @@ class OandaCandle:
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "OandaCandle":
-        price = payload.get("mid", payload.get("bid"))
+        price = payload.get("mid") or payload.get("bid") or payload.get("ask")
         if price is None:
-            raise ValueError("OANDA candle has no mid or bid price")
+            raise ValueError("OANDA candle has no mid, bid, or ask price")
         return cls(
             time=payload["time"],
             complete=bool(payload["complete"]),

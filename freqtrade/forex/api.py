@@ -83,7 +83,7 @@ from freqtrade.forex.market_calendar import (
     set_active_calendar,
 )
 from freqtrade.forex.market_hours import market_open_cooldown, market_schedule
-from freqtrade.forex.models import OandaEnvironment, OandaInstrument, OandaPrice
+from freqtrade.forex.models import OandaCandle, OandaEnvironment, OandaInstrument, OandaPrice
 from freqtrade.forex.mtf.strategy import normalize_mtf_filter
 from freqtrade.forex.oanda import (
     ORDER_REJECTION_TRANSACTION_TYPES,
@@ -110,7 +110,10 @@ from freqtrade.forex.strategy_hyperopt import (
     run_strategy_hyperopt,
 )
 from freqtrade.forex.trailing_manager import (
+    PeakProtectionDecision,
+    best_favorable_price,
     favorable_profit_pips,
+    near_peak_profit_protection,
     position_protection_update,
     trailing_direction_action,
     trailing_profile,
@@ -636,6 +639,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         "reasonCode": "monitor_starting",
         "updatedAt": None,
     }
+    app.state.trailing_monitor_epoch = datetime.now(UTC).isoformat()
     app.state.email_notification_tasks = set()
     app.state.email_notification_sent_at = {}
     strategy_execution_state_path = Path(
@@ -10398,6 +10402,32 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             ]
             return df_from_raw_candles(complete)
 
+        def favorable_peak_granularity(elapsed_seconds: float) -> str:
+            if elapsed_seconds <= timedelta(days=7).total_seconds():
+                return "M5"
+            if elapsed_seconds <= timedelta(days=120).total_seconds():
+                return "H1"
+            if elapsed_seconds <= timedelta(days=730).total_seconds():
+                return "H4"
+            if elapsed_seconds <= timedelta(days=3650).total_seconds():
+                return "D"
+            return "W"
+
+        def candle_extremes_after_open(
+            candles: list[OandaCandle],
+            trade_side: str,
+            opened_at: datetime,
+        ) -> list[Decimal]:
+            field = "high" if trade_side == "LONG" else "low"
+            extremes = []
+            for candle in candles:
+                candle_time = datetime.fromisoformat(candle.time.replace("Z", "+00:00"))
+                if candle_time.tzinfo is None:
+                    candle_time = candle_time.replace(tzinfo=UTC)
+                if candle_time >= opened_at:
+                    extremes.append(Decimal(str(getattr(candle, field))))
+            return extremes
+
         async def trailing_filter_for_instrument(
             client: OandaClient,
             instrument_name: str,
@@ -10438,6 +10468,58 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "hourlyThresholdPercent": analysis["hourlyThresholdPercent"],
                 "source": "Pair Daily + hourly filter",
             }
+
+        async def close_near_peak_profitable_trade(
+            client: OandaClient,
+            trade_id: str,
+            instrument_name: str,
+            instrument: OandaInstrument,
+            trade_side: str,
+            best_price: Decimal,
+            profit_pips: Decimal,
+            decision: PeakProtectionDecision,
+            now: datetime,
+            reason: str,
+        ) -> None:
+            result = await client.close_trade(trade_id)
+            trade_states = app.state.trailing_direction_state["trades"]
+            if isinstance(trade_states, dict):
+                trade_states.pop(trade_id, None)
+                persist_trailing_direction_state()
+            app.state.trailing_management_status[trade_id] = {
+                "reasonCode": "peak_profit_closed",
+                "tradeSide": trade_side,
+                "profitPips": str(profit_pips),
+                "bestFavorablePrice": str(best_price),
+                "distanceToBestPricePips": str(decision.distance_to_peak_pips),
+                "minimumTrailingDistancePips": str(
+                    decision.minimum_distance / instrument.pip_size
+                ),
+                "closeReason": reason,
+                "trailingActive": False,
+                "transactionId": (
+                    result.get("lastTransactionID")
+                    if isinstance(result, dict)
+                    else None
+                ),
+                "updatedAt": now.isoformat(),
+            }
+            record_audit_event(
+                "positions.trailing_near_peak.close_profit",
+                details={
+                    "tradeId": trade_id,
+                    "instrument": instrument_name,
+                    "side": trade_side,
+                    "bestFavorablePrice": str(best_price),
+                    "profitPips": str(profit_pips),
+                    "distanceToBestPricePips": str(decision.distance_to_peak_pips),
+                    "minimumTrailingDistance": str(decision.minimum_distance),
+                    "reason": reason,
+                },
+                username="system",
+                role="system",
+                allowed=True,
+            )
 
         async def open_trade_trailing_monitor_loop() -> None:
             configuration_warning_logged = False
@@ -10527,6 +10609,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         config = load_portfolio_risk_state()
                         cycle_minutes = int(config["trailingTimeCycleMinutes"])
                         candle_frames: dict[str, pd.DataFrame] = {}
+                        peak_candle_cache: dict[
+                            tuple[str, str], list[OandaCandle]
+                        ] = {}
                         direction_frames: dict[
                             str, dict[str, object] | None
                         ] = {}
@@ -10694,6 +10779,96 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     })
                                     persist_trailing_direction_state()
 
+                                previous_peak_value = trade_state.get("bestFavorablePrice")
+                                previous_peak = None
+                                if previous_peak_value is not None:
+                                    try:
+                                        candidate_peak = Decimal(str(previous_peak_value))
+                                        if candidate_peak.is_finite() and candidate_peak > 0:
+                                            previous_peak = candidate_peak
+                                    except (InvalidOperation, TypeError, ValueError):
+                                        previous_peak = None
+                                history_was_initialized = (
+                                    trade_state.get("peakHistoryInitialized") is True
+                                    and previous_peak is not None
+                                    and trade_state.get("peakMonitorEpoch")
+                                    == app.state.trailing_monitor_epoch
+                                )
+                                candle_price_component = "B" if units > 0 else "A"
+                                peak_candles: list[OandaCandle] = []
+                                peak_history_available = history_was_initialized
+                                try:
+                                    if history_was_initialized:
+                                        peak_key = (
+                                            instrument_name,
+                                            candle_price_component,
+                                        )
+                                        if peak_key not in peak_candle_cache:
+                                            peak_candle_cache[peak_key] = (
+                                                await client.get_candles(
+                                                    instrument_name,
+                                                    "M5",
+                                                    count=2,
+                                                    price=candle_price_component,
+                                                )
+                                            )
+                                        peak_candles = peak_candle_cache[peak_key]
+                                    else:
+                                        peak_candles = await client.get_candles(
+                                            instrument_name,
+                                            favorable_peak_granularity(elapsed_seconds),
+                                            from_time=opened_at.isoformat(),
+                                            to_time=now.isoformat(),
+                                            price=candle_price_component,
+                                        )
+                                        peak_history_available = bool(peak_candles)
+                                except (
+                                    OandaAPIError,
+                                    OSError,
+                                    TypeError,
+                                    ValueError,
+                                ) as exc:
+                                    logger.warning(
+                                        "Could not refresh favorable-price history for "
+                                        "broker trade %s: %s",
+                                        trade_id,
+                                        exc,
+                                    )
+                                executable_price = quote.bid if units > 0 else quote.ask
+                                candle_extremes = candle_extremes_after_open(
+                                    peak_candles,
+                                    trade_side,
+                                    opened_at,
+                                )
+                                best_price = best_favorable_price(
+                                    trade_side,
+                                    executable_price,
+                                    candle_extremes,
+                                    previous_peak,
+                                )
+                                formatted_best_price = format(
+                                    best_price,
+                                    f".{instrument.display_precision}f",
+                                )
+                                peak_state_changed = (
+                                    str(previous_peak_value or "") != formatted_best_price
+                                    or trade_state.get("peakHistoryInitialized")
+                                    is not peak_history_available
+                                    or (
+                                        peak_history_available
+                                        and trade_state.get("peakMonitorEpoch")
+                                        != app.state.trailing_monitor_epoch
+                                    )
+                                )
+                                trade_state["bestFavorablePrice"] = formatted_best_price
+                                trade_state["peakHistoryInitialized"] = (
+                                    peak_history_available
+                                )
+                                if peak_history_available:
+                                    trade_state["peakMonitorEpoch"] = (
+                                        app.state.trailing_monitor_epoch
+                                    )
+
                                 phase = str(trade_state.get("phase", "waiting"))
                                 previous_direction = trade_state.get("direction")
                                 activation_offset_pips = Decimal(
@@ -10729,6 +10904,112 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             "Status": "Waiting for another adverse reversal",
                                         },
                                     )
+
+                                peak_protection_reason = None
+                                peak_decision = (
+                                    near_peak_profit_protection(
+                                        trade,
+                                        quote,
+                                        instrument,
+                                        best_price,
+                                        unrealized_pl,
+                                    )
+                                    if peak_history_available
+                                    else None
+                                )
+                                if peak_decision is not None:
+                                    peak_details = {
+                                        "tradeId": trade_id,
+                                        "instrument": instrument_name,
+                                        "side": trade_side,
+                                        "bestFavorablePrice": str(best_price),
+                                        "profitPips": str(profit_pips),
+                                        "distanceToBestPricePips": str(
+                                            peak_decision.distance_to_peak_pips
+                                        ),
+                                        "minimumTrailingDistance": str(
+                                            peak_decision.minimum_distance
+                                        ),
+                                    }
+                                    if peak_decision.action == "close":
+                                        await close_near_peak_profitable_trade(
+                                            client,
+                                            trade_id,
+                                            instrument_name,
+                                            instrument,
+                                            trade_side,
+                                            best_price,
+                                            profit_pips,
+                                            peak_decision,
+                                            now,
+                                            "Minimum broker trailing distance cannot lock profit",
+                                        )
+                                        continue
+                                    if peak_decision.action == "trail":
+                                        trailing_distance = (
+                                            instrument.format_trailing_stop_distance(
+                                                peak_decision.minimum_distance
+                                            )
+                                        )
+                                        try:
+                                            await client.modify_trade_orders(
+                                                trade_id,
+                                                trailing_stop_loss_distance=trailing_distance,
+                                                instrument=instrument_name,
+                                            )
+                                        except OandaAPIError as exc:
+                                            if not str(exc).startswith("OANDA 400:"):
+                                                raise
+                                            await close_near_peak_profitable_trade(
+                                                client,
+                                                trade_id,
+                                                instrument_name,
+                                                instrument,
+                                                trade_side,
+                                                best_price,
+                                                profit_pips,
+                                                peak_decision,
+                                                now,
+                                                f"Broker rejected minimum-distance trailing protection: {exc}",
+                                            )
+                                            continue
+                                        trade_state["phase"] = "trailing"
+                                        trade_state["direction"] = current_direction or trade_side
+                                        app.state.trailing_management_status[trade_id] = {
+                                            "reasonCode": "peak_profit_trailing_active",
+                                            "tradeSide": trade_side,
+                                            "approvedSide": current_direction,
+                                            "profitPips": str(profit_pips),
+                                            "bestFavorablePrice": str(best_price),
+                                            "distanceToBestPricePips": str(
+                                                peak_decision.distance_to_peak_pips
+                                            ),
+                                            "minimumTrailingDistancePips": str(
+                                                peak_decision.minimum_distance
+                                                / instrument.pip_size
+                                            ),
+                                            "brokerGapPips": str(
+                                                peak_decision.minimum_distance
+                                                / instrument.pip_size
+                                            ),
+                                            "trailingActive": True,
+                                            "stopLossPrice": (
+                                                str(peak_decision.stop_price)
+                                                if peak_decision.stop_price is not None
+                                                else None
+                                            ),
+                                            "updatedAt": now.isoformat(),
+                                        }
+                                        record_audit_event(
+                                            "positions.trailing_near_peak.trailing_stop",
+                                            details=peak_details,
+                                            username="system",
+                                            role="system",
+                                            allowed=True,
+                                        )
+                                        persist_trailing_direction_state()
+                                        continue
+                                    peak_protection_reason = "peak_profit_already_protected"
 
                                 should_trail = (
                                     profit_trailing_active
@@ -10878,6 +11159,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     reason_code = "loss_limit_exceeded"
                                 else:
                                     reason_code = "loss_reversal_pending"
+                                if peak_protection_reason is not None:
+                                    reason_code = peak_protection_reason
                                 trailing_management_status = {
                                     "reasonCode": reason_code,
                                     "tradeSide": trade_side,
@@ -10888,6 +11171,19 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     ),
                                     "filterAvailable": filter_state is not None,
                                     "profitPips": str(profit_pips),
+                                    "bestFavorablePrice": str(best_price),
+                                    "peakHistoryAvailable": peak_history_available,
+                                    "distanceToBestPricePips": str(
+                                        max(
+                                            Decimal(0),
+                                            (
+                                                best_price - executable_price
+                                                if units > 0
+                                                else executable_price - best_price
+                                            ),
+                                        )
+                                        / instrument.pip_size
+                                    ),
                                     "activationOffsetPips": str(activation_offset_pips),
                                     "gapPips": str(profile.gap_pips),
                                     "brokerGapPips": (
@@ -10932,7 +11228,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         allowed=True,
                                     )
                                     persist_trailing_direction_state()
-                                elif trade_state.get("direction") != previous_direction:
+                                elif (
+                                    trade_state.get("direction") != previous_direction
+                                    or peak_state_changed
+                                ):
                                     persist_trailing_direction_state()
                                 if action_title:
                                     queue_email_notification(
