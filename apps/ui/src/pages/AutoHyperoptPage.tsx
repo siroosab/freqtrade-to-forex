@@ -7,6 +7,7 @@ import {
   type AutoHyperoptResult,
   type AutoHyperoptSchedule,
 } from '../api/mockApi'
+import { useUiStore } from '../store/useUiStore'
 
 const WEEKDAYS = [
   { value: 0, label: 'Monday', short: 'Mon' },
@@ -29,6 +30,10 @@ type ScheduleDraft = {
 
 function pairKey(item: AutoHyperoptPair): string {
   return `${item.pair}|${item.timeframe}|${item.strategyClass}`
+}
+
+function normalizeInstrumentPair(pair: string): string {
+  return pair.trim().toUpperCase().replace(/_/g, '/')
 }
 
 function scheduleDraft(schedule: AutoHyperoptSchedule): ScheduleDraft {
@@ -125,6 +130,7 @@ function resultLabel(result: AutoHyperoptResult | null | undefined): string {
 
 export function AutoHyperoptPage() {
   const queryClient = useQueryClient()
+  const setupInstruments = useUiStore((state) => state.selectedInstruments)
   const scheduleQuery = useQuery({
     queryKey: ['auto-hyperopt-schedule'],
     queryFn: getAutoHyperoptSchedule,
@@ -144,6 +150,11 @@ export function AutoHyperoptPage() {
   const currentSelectedPairs = currentDraft?.pairs ?? []
 
   const approvedPairs = scheduleQuery.data?.availablePairs ?? []
+  const setupInstrumentSet = new Set(setupInstruments.map(normalizeInstrumentPair))
+  const sortedApprovedPairs = [...approvedPairs].sort((left, right) => (
+    Number(setupInstrumentSet.has(normalizeInstrumentPair(right.pair)))
+    - Number(setupInstrumentSet.has(normalizeInstrumentPair(left.pair)))
+  ))
   const selectedPairDetails = currentSelectedPairs.flatMap((key) => {
     const item = approvedPairs.find((candidate) => pairKey(candidate) === key)
     return item ? [{ pair: item.pair, timeframe: item.timeframe, strategyClass: item.strategyClass }] : []
@@ -475,7 +486,8 @@ export function AutoHyperoptPage() {
               </div>
             ) : (
               <div className="auto-hyperopt-pair-list">
-                {schedule.availablePairs.map((item) => {
+                {sortedApprovedPairs.map((item) => {
+                  const selectedInSetup = setupInstrumentSet.has(normalizeInstrumentPair(item.pair))
                   const result = item.lastHyperopt
                   const netPl = result?.netPl
                   const numericNetPl = netPl == null ? null : Number(netPl)
@@ -494,7 +506,19 @@ export function AutoHyperoptPage() {
                         disabled={activeQueue}
                       />
                       <span className="auto-hyperopt-pair-main">
-                        <strong>{item.pair}</strong>
+                        <strong>
+                          {selectedInSetup && (
+                            <span
+                              className="auto-hyperopt-setup-pair-marker"
+                              role="img"
+                              aria-label="Selected in Setup"
+                              title="Selected in Setup"
+                            >
+                              💱
+                            </span>
+                          )}
+                          {item.pair}
+                        </strong>
                         <small>{item.timeframe} · {item.strategyClass}</small>
                       </span>
                       <span className="auto-hyperopt-pair-settings">

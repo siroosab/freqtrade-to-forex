@@ -7333,6 +7333,10 @@
   font-size: 0.85rem;
 }
 
+.auto-hyperopt-setup-pair-marker {
+  margin-inline-end: 5px;
+}
+
 .auto-hyperopt-pair-main small,
 .auto-hyperopt-pair-settings small,
 .auto-hyperopt-last-result small {
