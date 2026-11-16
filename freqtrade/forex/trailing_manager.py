@@ -182,7 +182,7 @@ def near_peak_profit_protection(
     best_price: Decimal,
     unrealized_pl: Decimal | None,
     *,
-    activation_offset_pips: Decimal,
+    cycle_complete: bool,
 ) -> PeakProtectionDecision | None:
     units = Decimal(str(trade.get("currentUnits", "0")))
     if not units or unrealized_pl is None or not unrealized_pl.is_finite() or unrealized_pl <= 0:
@@ -195,15 +195,6 @@ def near_peak_profit_protection(
         raise ValueError("OANDA returned an invalid favorable peak price")
     is_long = units > 0
     executable_price = quote.bid if is_long else quote.ask
-    if not activation_offset_pips.is_finite() or activation_offset_pips <= 0:
-        raise ValueError("Trailing activation offset must be finite and positive")
-    current_profit_pips = (
-        (executable_price - entry_price if is_long else entry_price - executable_price)
-        / instrument.pip_size
-    )
-    if current_profit_pips < activation_offset_pips:
-        return None
-
     precision_step = Decimal(1).scaleb(-instrument.display_precision)
     requested_minimum = max(
         precision_step,
@@ -261,6 +252,13 @@ def near_peak_profit_protection(
             existing_stop,
         )
     if not stop_locks_profit or not can_place_trailing_stop:
+        if not cycle_complete:
+            return PeakProtectionDecision(
+                "wait",
+                distance_to_peak_pips,
+                minimum_distance,
+                stop_price,
+            )
         return PeakProtectionDecision(
             "close",
             distance_to_peak_pips,

@@ -10907,6 +10907,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     )
 
                                 peak_protection_reason = None
+                                cycle_complete = elapsed_seconds >= cycle_minutes * 60
                                 peak_decision = (
                                     near_peak_profit_protection(
                                         trade,
@@ -10914,7 +10915,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         instrument,
                                         best_price,
                                         unrealized_pl,
-                                        activation_offset_pips=activation_offset_pips,
+                                        cycle_complete=cycle_complete,
                                     )
                                     if peak_history_available
                                     else None
@@ -10961,6 +10962,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             )
                                         except OandaAPIError as exc:
                                             if not str(exc).startswith("OANDA 400:"):
+                                                raise
+                                            if not cycle_complete:
                                                 raise
                                             await close_near_peak_profitable_trade(
                                                 client,
@@ -11011,7 +11014,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         )
                                         persist_trailing_direction_state()
                                         continue
-                                    peak_protection_reason = "peak_profit_already_protected"
+                                    peak_protection_reason = (
+                                        "peak_profit_waiting_cycle"
+                                        if peak_decision.action == "wait"
+                                        else "peak_profit_already_protected"
+                                    )
 
                                 should_trail = (
                                     profit_trailing_active

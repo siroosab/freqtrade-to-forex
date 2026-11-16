@@ -593,7 +593,9 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
     case 'peak_profit_already_protected':
       return `🛡️ Near the best favorable price (${management.bestFavorablePrice ?? 'recorded peak'}); the existing stop already locks profit.${stopText}`
     case 'peak_profit_closed':
-      return `🔒 Near the best favorable price, but the minimum broker trailing distance could not lock profit. A market close was sent while OANDA reported positive P/L.`
+      return `🔒 At the end of the configured trailing cycle, price was near its best favorable level, but the minimum broker trailing distance could not lock profit. A market close was sent while OANDA reported positive P/L.`
+    case 'peak_profit_waiting_cycle':
+      return `⏳ Near a profitable peak, but the minimum broker trailing distance cannot lock profit. The position remains open until the configured trailing cycle ends.`
     case 'market_unavailable':
       return '🌙 The broker reports that this market is not currently tradeable; stop management is waiting.'
     case 'market_data_unavailable':

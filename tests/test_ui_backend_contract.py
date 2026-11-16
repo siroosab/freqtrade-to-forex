@@ -3339,24 +3339,26 @@ def test_account_trailing_monitor_manages_manual_automatic_and_external_trades(
 
 
 @pytest.mark.parametrize(
-    ("scenario", "bid", "unrealized_pl", "peak", "expected_action"),
+    ("scenario", "bid", "unrealized_pl", "peak", "trade_age_minutes", "expected_action"),
     [
-        ("trail", "1.1005", "5", "1.1006", "trail"),
-        ("close", "1.1001", "1", "1.1002", "close"),
-        ("not-near", "1.1005", "5", "1.1010", "none"),
-        ("not-profitable", "1.0999", "-1", "1.1000", "none"),
+        ("trail", "1.1005", "5", "1.1006", 10, "trail"),
+        ("close", "1.1001", "1", "1.1002", 90, "close"),
+        ("close-before-cycle", "1.1001", "1", "1.1002", 10, "wait"),
+        ("not-near", "1.1005", "5", "1.1010", 10, "none"),
+        ("not-profitable", "1.0999", "-1", "1.1000", 10, "none"),
     ],
 )
-def test_near_peak_monitor_protects_or_closes_only_profitable_near_high_trades(
+def test_near_peak_monitor_observes_cycle_gate_for_profitable_near_high_trades(
     monkeypatch,
     tmp_path,
     scenario,
     bid,
     unrealized_pl,
     peak,
+    trade_age_minutes,
     expected_action,
 ):
-    opened_at = (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
+    opened_at = (datetime.now(UTC) - timedelta(minutes=trade_age_minutes)).isoformat()
     trade = {
         "id": f"peak-{scenario}",
         "instrument": "EUR_USD",
@@ -3494,6 +3496,13 @@ def test_near_peak_monitor_protects_or_closes_only_profitable_near_high_trades(
         assert (
             trailing_app.state.trailing_management_status[f"peak-{scenario}"]["reasonCode"]
             == "peak_profit_closed"
+        )
+    elif expected_action == "wait":
+        assert closes == []
+        assert modifications == []
+        assert (
+            trailing_app.state.trailing_management_status[f"peak-{scenario}"]["reasonCode"]
+            == "peak_profit_waiting_cycle"
         )
     else:
         assert closes == []

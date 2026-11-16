@@ -982,7 +982,7 @@ export function RiskPage() {
                 aria-describedby="account-trailing-time-cycle-help"
               />
               <small id="account-trailing-time-cycle-help">
-                Starts at trade open. In the first third values stay at base; in the middle third they rise to 2×; in the final third they return to base. At cycle end, breakeven or profitable positions close. Losing positions stay protected and may close after two cycles only when price is within 2 pips of entry. Use 15-minute steps (15–4320 minutes).
+                Starts at trade open. In the first third values stay at base; in the middle third they rise to 2×; in the final third they return to base. At cycle end, profitable positions near their best price may close if OANDA's minimum trailing distance cannot lock profit. Losing positions stay protected and may close after two cycles only when price is within 2 pips of entry. Use 15-minute steps (15–4320 minutes).
               </small>
             </div>
             <div className="portfolio-risk-control portfolio-risk-buffer-control">

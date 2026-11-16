@@ -79,6 +79,7 @@ export type TrailingManagementStatus = {
     | 'peak_profit_trailing_active'
     | 'peak_profit_already_protected'
     | 'peak_profit_closed'
+    | 'peak_profit_waiting_cycle'
     | 'market_unavailable'
     | 'market_data_unavailable'
     | 'monitor_pending'

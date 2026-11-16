@@ -232,7 +232,7 @@ def test_near_peak_profit_rule_uses_minimum_distance_and_positive_pnl(
         instrument,
         Decimal(best_price),
         Decimal(unrealized_pl),
-        activation_offset_pips=Decimal(1),
+        cycle_complete=True,
     )
 
     assert (decision.action if decision else None) == expected_action
@@ -250,32 +250,46 @@ def test_near_peak_profit_rule_uses_minimum_distance_and_positive_pnl(
 @pytest.mark.parametrize(
     ("units", "bid", "ask", "best_price"),
     [
-        ("1000", "1.10007", "1.10027", "1.10020"),
-        ("-1000", "1.09973", "1.09993", "1.09980"),
+        ("1000", "1.1001", "1.1003", "1.1002"),
+        ("-1000", "1.0997", "1.0999", "1.0998"),
     ],
 )
-def test_near_peak_does_not_close_before_activation_offset(
+def test_near_peak_waits_before_cycle_end_and_closes_at_cycle_end(
     instrument: OandaInstrument,
     units: str,
     bid: str,
     ask: str,
     best_price: str,
 ) -> None:
-    decision = near_peak_profit_protection(
-        {"currentUnits": units, "price": "1.1000"},
-        OandaPrice(
-            instrument="EUR_USD",
-            time="2026-10-13T12:00:00Z",
-            bid=Decimal(bid),
-            ask=Decimal(ask),
-        ),
+    trade = {"currentUnits": units, "price": "1.1000"}
+    quote = OandaPrice(
+        instrument="EUR_USD",
+        time="2026-10-13T12:00:00Z",
+        bid=Decimal(bid),
+        ask=Decimal(ask),
+    )
+
+    before_cycle_end = near_peak_profit_protection(
+        trade,
+        quote,
         instrument,
         Decimal(best_price),
         Decimal(1),
-        activation_offset_pips=Decimal(2),
+        cycle_complete=False,
+    )
+    at_cycle_end = near_peak_profit_protection(
+        trade,
+        quote,
+        instrument,
+        Decimal(best_price),
+        Decimal(1),
+        cycle_complete=True,
     )
 
-    assert decision is None
+    assert before_cycle_end is not None
+    assert before_cycle_end.action == "wait"
+    assert at_cycle_end is not None
+    assert at_cycle_end.action == "close"
 
 
 def test_near_peak_keeps_an_existing_stop_that_locks_more_profit(
@@ -296,7 +310,7 @@ def test_near_peak_keeps_an_existing_stop_that_locks_more_profit(
         instrument,
         Decimal("1.1006"),
         Decimal(5),
-        activation_offset_pips=Decimal(1),
+        cycle_complete=False,
     )
 
     assert decision is not None
