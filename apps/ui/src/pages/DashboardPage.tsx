@@ -217,63 +217,66 @@ function formatCycleDuration(minutes: number): string {
 }
 
 function trailingTimeMultiplier(elapsedMinutes: number, cycleMinutes: number): number {
-  const phaseMinutes = cycleMinutes / 3
-  if (elapsedMinutes <= phaseMinutes) return 1
-  if (elapsedMinutes <= phaseMinutes * 2) {
-    return 1 + (elapsedMinutes - phaseMinutes) / phaseMinutes
-  }
-  if (elapsedMinutes <= cycleMinutes) {
-    return 2 - (elapsedMinutes - phaseMinutes * 2) / phaseMinutes
-  }
-  return 1
+  return Math.max(0, 1 - elapsedMinutes / cycleMinutes)
 }
 
 function TradeCycleChart({
   ageHours,
   closed,
   cycleMinutes,
+  initialActivationOffsetPips,
 }: {
   ageHours: number | null
   closed: boolean
   cycleMinutes: number
+  initialActivationOffsetPips: string | null
 }) {
   const width = 360
-  const left = 30
+  const left = 54
   const right = 340
   const top = 18
   const bottom = 105
-  const phaseMinutes = cycleMinutes / 3
+  const initialOffset = initialActivationOffsetPips === null
+    ? Number.NaN
+    : Number(initialActivationOffsetPips)
+  const hasOffset = Number.isFinite(initialOffset) && initialOffset > 0
   const x = (minute: number) => left + (minute / cycleMinutes) * (right - left)
-  const y = (factor: number) => bottom - (factor - 1) * (bottom - top)
-  const wave = Array.from({ length: 49 }, (_, index) => {
-    const minute = cycleMinutes * index / 48
-    return `${index === 0 ? 'M' : 'L'} ${x(minute)} ${y(trailingTimeMultiplier(minute, cycleMinutes))}`
-  }).join(' ')
+  const y = (pips: number) => bottom - (pips / initialOffset) * (bottom - top)
+  const wave = hasOffset
+    ? Array.from({ length: 49 }, (_, index) => {
+      const minute = cycleMinutes * index / 48
+      const pips = initialOffset * trailingTimeMultiplier(minute, cycleMinutes)
+      return `${index === 0 ? 'M' : 'L'} ${x(minute)} ${y(pips)}`
+    }).join(' ')
+    : ''
   const elapsed = Math.min((ageHours ?? 0) * 60, cycleMinutes)
-  const factor = ageHours === null ? null : trailingTimeMultiplier(elapsed, cycleMinutes)
+  const requiredPips = ageHours === null || !hasOffset
+    ? null
+    : initialOffset * trailingTimeMultiplier(elapsed, cycleMinutes)
   const markerX = x(elapsed)
-  const markerY = factor === null ? null : y(factor)
-  const label = factor === null
+  const markerY = requiredPips === null ? null : y(requiredPips)
+  const formatPips = (value: number) => Number(value.toFixed(2)).toString()
+  const label = requiredPips === null
     ? 'Trade time unavailable'
-    : `${closed ? 'At close' : 'Now'}: ${Math.round(factor * 100)}% time multiplier after ${formatTradeAge(ageHours)}`
+    : `${closed ? 'At close' : 'Now'}: ${formatPips(requiredPips)} pips required for profit trailing after ${formatTradeAge(ageHours)}`
 
   return (
-    <svg className="trade-cycle-chart" viewBox={`0 0 ${width} 132`} role="img" aria-label={`Adaptive trailing time multiplier. ${label}. It stays at 100 percent for the first third, peaks at 200 percent after ${formatCycleDuration(phaseMinutes * 2)}, then returns to 100 percent after ${formatCycleDuration(cycleMinutes)}.`}>
+    <svg className="trade-cycle-chart" viewBox={`0 0 ${width} 132`} role="img" aria-label={`Profit trailing activation threshold decreases continuously from ${hasOffset ? `${formatPips(initialOffset)} pips` : 'unavailable'} at trade open to breakeven at ${formatCycleDuration(cycleMinutes)}. ${label}. The initial trailing gap is not shown.`}>
       <title>Trailing distance time cycle</title>
       <line className="trade-chart-grid" x1={left} x2={right} y1={top} y2={top} />
       <line className="trade-chart-grid" x1={left} x2={right} y1={bottom} y2={bottom} />
-      <path className="trade-cycle-line" d={wave} />
-      {factor !== null && markerY !== null && (
+      {hasOffset && <path className="trade-cycle-line" d={wave} />}
+      {requiredPips !== null && markerY !== null && (
         <>
           <line className="trade-cycle-cursor" x1={markerX} x2={markerX} y1={top - 2} y2={bottom} />
           <circle className="trade-cycle-marker" cx={markerX} cy={markerY} r="5" />
         </>
       )}
-      <text className="trade-chart-axis" x={left - 7} y={top + 4} textAnchor="end">200%</text>
-      <text className="trade-chart-axis" x={left - 7} y={bottom + 4} textAnchor="end">100%</text>
+      <text className="trade-chart-axis" x={left - 7} y={top + 4} textAnchor="end">{hasOffset ? `${formatPips(initialOffset)} pips` : '—'}</text>
+      <text className="trade-chart-axis" x={left - 7} y={bottom + 4} textAnchor="end">0 pips</text>
       <text className="trade-chart-axis" x={left} y="126" textAnchor="middle">Open</text>
-      <text className="trade-chart-axis" x={x(phaseMinutes)} y="126" textAnchor="middle">{formatCycleDuration(phaseMinutes)}</text>
-      <text className="trade-chart-axis" x={x(phaseMinutes * 2)} y="126" textAnchor="middle">{formatCycleDuration(phaseMinutes * 2)}</text>
+      <text className="trade-chart-axis" x={x(cycleMinutes / 3)} y="126" textAnchor="middle">{formatCycleDuration(cycleMinutes / 3)}</text>
+      <text className="trade-chart-axis" x={x(cycleMinutes * 2 / 3)} y="126" textAnchor="middle">{formatCycleDuration(cycleMinutes * 2 / 3)}</text>
       <text className="trade-chart-axis" x={right} y="126" textAnchor="middle">{formatCycleDuration(cycleMinutes)}</text>
     </svg>
   )
@@ -413,11 +416,13 @@ function TradeDetailsPanel({
   accountCurrency,
   now,
   cycleMinutes,
+  initialActivationOffsetPips,
 }: {
   trade: BrokerTrade
   accountCurrency: string
   now: number
   cycleMinutes: number
+  initialActivationOffsetPips: string | null
 }) {
   const historyQuery = useQuery({
     queryKey: ['trade-price-history', trade.id, trade.openedAt, trade.closedAt],
@@ -453,11 +458,20 @@ function TradeDetailsPanel({
       <div className="trade-details-grid">
         <section className="trade-detail-chart-block">
           <div className="trade-detail-chart-heading">
-            <div><h5>Trailing distance cycle</h5><p>Profit trailing starts at the configured buffer; time expands the gap to its peak, then contracts it.</p></div>
-            <strong>{ageHours === null ? '—' : `${Math.round(trailingTimeMultiplier(ageHours * 60, cycleMinutes) * 100)}%`}</strong>
+            <div><h5>Trailing distance cycle</h5><p>Required favorable profit decreases smoothly to breakeven over the configured cycle.</p></div>
+            <strong>{ageHours === null || initialActivationOffsetPips === null
+              ? '—'
+              : `${(Number(initialActivationOffsetPips) * trailingTimeMultiplier(ageHours * 60, cycleMinutes)).toFixed(2)} pips`}</strong>
           </div>
-          <TradeCycleChart ageHours={ageHours} closed={trade.status === 'closed'} cycleMinutes={cycleMinutes} />
-          <p className="trade-chart-caption">Base gap at open · 2× peak at {formatCycleDuration(cycleMinutes * 2 / 3)} · contracts to base by {formatCycleDuration(cycleMinutes)}</p>
+          <TradeCycleChart
+            ageHours={ageHours}
+            closed={trade.status === 'closed'}
+            cycleMinutes={cycleMinutes}
+            initialActivationOffsetPips={initialActivationOffsetPips}
+          />
+          <p className="trade-chart-caption">
+            Activation buffer: {initialActivationOffsetPips ?? '—'} pips at open → 0 pips at {formatCycleDuration(cycleMinutes)}. Initial trailing gap is omitted; the broker stop distance and its minimum can change the actual close level.
+          </p>
         </section>
         <section className="trade-detail-chart-block">
           <div className="trade-detail-chart-heading">
@@ -1726,6 +1740,7 @@ export function DashboardPage() {
                             accountCurrency={positionsQuery.data?.accountCurrency ?? account?.accountCurrency ?? ''}
                             now={clockNow}
                             cycleMinutes={portfolioRiskQuery.data?.config.trailingTimeCycleMinutes ?? 1440}
+                            initialActivationOffsetPips={portfolioRiskQuery.data?.config.trailingActivationOffsetPips ?? null}
                           />
                         </td>
                       </tr>

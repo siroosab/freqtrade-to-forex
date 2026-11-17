@@ -10872,9 +10872,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
                                 phase = str(trade_state.get("phase", "waiting"))
                                 previous_direction = trade_state.get("direction")
-                                activation_offset_pips = Decimal(
-                                    str(config["trailingActivationOffsetPips"])
-                                )
+                                activation_offset_pips = profile.activation_offset_pips
                                 profit_trailing_active = (
                                     profit_pips >= activation_offset_pips
                                 )

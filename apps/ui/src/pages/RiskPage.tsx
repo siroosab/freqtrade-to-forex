@@ -982,7 +982,7 @@ export function RiskPage() {
                 aria-describedby="account-trailing-time-cycle-help"
               />
               <small id="account-trailing-time-cycle-help">
-                Starts at trade open. In the first third values stay at base; in the middle third they rise to 2×; in the final third they return to base. At cycle end, profitable positions near their best price may close if OANDA's minimum trailing distance cannot lock profit. Losing positions stay protected and may close after two cycles only when price is within 2 pips of entry. Use 15-minute steps (15–4320 minutes).
+                Starts at trade open. The activation offset and initial gap decrease continuously from their configured values to breakeven over this cycle. At cycle end, profitable positions near their best price may close if OANDA's minimum trailing distance cannot lock profit. Losing positions stay protected and may close after two cycles only when price is within 2 pips of entry. Use 15-minute steps (15–4320 minutes).
               </small>
             </div>
             <div className="portfolio-risk-control portfolio-risk-buffer-control">
@@ -1004,7 +1004,7 @@ export function RiskPage() {
                 })}
               />
               <small id="account-trailing-activation-offset-help">
-                Minimum favorable move required before trailing activates. It follows the same 1×→2×→1× time curve and is raised to OANDA's minimum where necessary.
+                Initial favorable move required before profit trailing activates. It decreases smoothly to 0 pips by the end of the configured time cycle.
               </small>
               <label htmlFor="account-trailing-gap">
                 <span>Initial trailing gap</span>
@@ -1024,7 +1024,7 @@ export function RiskPage() {
                 })}
               />
               <small id="account-trailing-gap-help">
-                The live gap also responds to profit and 5-minute ATR. The time curve may widen the broker stop in the middle phase; OANDA's minimum gap always applies.
+                Starts at this gap and decreases smoothly to 0 pips over the time cycle. The live broker gap also responds to profit and 5-minute ATR, and never goes below OANDA's minimum distance.
               </small>
             </div>
             <div className="portfolio-risk-actions">

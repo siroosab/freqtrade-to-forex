@@ -1998,17 +1998,17 @@ async def test_adaptive_distance_never_moves_existing_stop_backwards(
     assert client.order_modifications == []
 
 
-def test_trailing_profile_expands_and_contracts_activation_and_gap_together() -> None:
-    opening = trailing_profile(0, 45, Decimal("2"), Decimal("2"))
-    middle_peak = trailing_profile(1800, 45, Decimal("2"), Decimal("2"))
-    cycle_end = trailing_profile(2700, 45, Decimal("2"), Decimal("2"))
+def test_trailing_profile_decays_activation_and_gap_together() -> None:
+    opening = trailing_profile(0, 45, Decimal("6"), Decimal("12"))
+    halfway = trailing_profile(1350, 45, Decimal("6"), Decimal("12"))
+    cycle_end = trailing_profile(2700, 45, Decimal("6"), Decimal("12"))
 
-    assert opening.activation_offset_pips == Decimal("2")
-    assert opening.gap_pips == Decimal("2")
-    assert middle_peak.activation_offset_pips == Decimal("4")
-    assert middle_peak.gap_pips == Decimal("4")
-    assert cycle_end.activation_offset_pips == Decimal("2")
-    assert cycle_end.gap_pips == Decimal("2")
+    assert opening.activation_offset_pips == Decimal("6")
+    assert opening.gap_pips == Decimal("12")
+    assert halfway.activation_offset_pips == Decimal("3")
+    assert halfway.gap_pips == Decimal("6")
+    assert cycle_end.activation_offset_pips == Decimal(0)
+    assert cycle_end.gap_pips == Decimal(0)
 
 
 @pytest.mark.asyncio

@@ -109,15 +109,7 @@ def trailing_time_multiplier(elapsed_seconds: float, cycle_minutes: int) -> Deci
         raise ValueError("Trailing time cycle must be positive")
     cycle_seconds = Decimal(cycle_minutes * 60)
     elapsed = max(Decimal(0), Decimal(str(elapsed_seconds)))
-    first_phase = cycle_seconds / Decimal(3)
-    second_phase = first_phase * Decimal(2)
-    if elapsed <= first_phase:
-        return Decimal(1)
-    if elapsed <= second_phase:
-        return Decimal(1) + (elapsed - first_phase) / first_phase
-    if elapsed <= cycle_seconds:
-        return Decimal(2) - (elapsed - second_phase) / first_phase
-    return Decimal(1)
+    return max(Decimal(0), Decimal(1) - elapsed / cycle_seconds)
 
 
 def trailing_profile(
@@ -128,7 +120,7 @@ def trailing_profile(
 ) -> TrailingProfile:
     multiplier = trailing_time_multiplier(elapsed_seconds, cycle_minutes)
     return TrailingProfile(
-        activation_offset_pips=activation_offset_pips,
+        activation_offset_pips=activation_offset_pips * multiplier,
         gap_pips=gap_pips * multiplier,
         time_multiplier=multiplier,
     )
@@ -303,7 +295,11 @@ def adaptive_trailing_distance(
     minimum_distance = minimum_trailing_stop_distance(instrument)
     configured_distance = gap_pips * instrument.pip_size
     volatility_distance = min(configured_distance, Decimal(str(atr)) * 2)
-    profit_progress = min(max(Decimal(0), profit_pips) / (gap_pips * 4), Decimal(1))
+    profit_progress = (
+        min(max(Decimal(0), profit_pips) / (gap_pips * 4), Decimal(1))
+        if gap_pips > 0
+        else Decimal(1)
+    )
     profit_factor = (
         Decimal("0.5") + Decimal("0.5") * profit_progress
         if require_profit_lock
@@ -339,11 +335,7 @@ def position_protection_update(
     if not units:
         return None
     profit_pips = favorable_profit_pips(trade, quote, instrument)
-    minimum_distance = minimum_trailing_stop_distance(instrument)
-    activation_offset = max(
-        profile.activation_offset_pips,
-        minimum_distance / instrument.pip_size,
-    )
+    activation_offset = profile.activation_offset_pips
     trailing_order = trade.get("trailingStopLossOrder")
     if trailing_order:
         if not trailing_active:

@@ -6,6 +6,7 @@ import pytest
 from freqtrade.forex.models import OandaInstrument, OandaPrice
 from freqtrade.forex.trailing_manager import (
     analyze_swing_structure,
+    adaptive_trailing_distance,
     best_favorable_price,
     favorable_profit_pips,
     near_peak_profit_protection,
@@ -101,22 +102,18 @@ def test_swing_structure_reports_invalid_candle_prices() -> None:
 
 
 @pytest.mark.parametrize(
-    ("elapsed_seconds", "expected_multiplier"),
-    [
-        (0, "1"),
-        (900, "1"),
-        (1350, "1.5"),
-        (1800, "2"),
-        (2250, "1.5"),
-        (2700, "1"),
-        (5400, "1"),
-    ],
+    "elapsed_seconds",
+    [0, 900, 1350, 1800, 2250, 2700, 5400],
 )
-def test_45_minute_cycle_multiplier_has_three_expected_phases(
+def test_45_minute_cycle_multiplier_decreases_continuously_to_zero(
     elapsed_seconds: int,
-    expected_multiplier: str,
 ) -> None:
-    assert trailing_time_multiplier(elapsed_seconds, 45) == Decimal(expected_multiplier)
+    expected_multiplier = max(
+        Decimal(0),
+        Decimal(1) - Decimal(elapsed_seconds) / Decimal(2700),
+    )
+
+    assert trailing_time_multiplier(elapsed_seconds, 45) == expected_multiplier
 
 
 def test_cycle_multiplier_rejects_non_positive_duration() -> None:
@@ -124,31 +121,60 @@ def test_cycle_multiplier_rejects_non_positive_duration() -> None:
         trailing_time_multiplier(0, 0)
 
 
-def test_trailing_profile_keeps_profit_buffer_fixed_and_scales_gap() -> None:
-    profile = trailing_profile(1800, 45, Decimal(2), Decimal(2))
+def test_trailing_profile_decays_activation_and_gap_together_to_breakeven() -> None:
+    opening = trailing_profile(0, 45, Decimal("6"), Decimal("12"))
+    halfway = trailing_profile(1350, 45, Decimal("6"), Decimal("12"))
+    cycle_end = trailing_profile(2700, 45, Decimal("6"), Decimal("12"))
+    after_cycle = trailing_profile(5400, 45, Decimal("6"), Decimal("12"))
 
-    assert profile.time_multiplier == Decimal(2)
-    assert profile.activation_offset_pips == Decimal(2)
-    assert profile.gap_pips == Decimal(4)
+    assert opening.activation_offset_pips == Decimal("6")
+    assert opening.gap_pips == Decimal("12")
+    assert halfway.activation_offset_pips == Decimal("3")
+    assert halfway.gap_pips == Decimal("6")
+    assert cycle_end.activation_offset_pips == Decimal(0)
+    assert cycle_end.gap_pips == Decimal(0)
+    assert after_cycle.activation_offset_pips == Decimal(0)
+    assert after_cycle.gap_pips == Decimal(0)
 
 
 @pytest.mark.parametrize(
-    ("elapsed_seconds", "expected_gap"),
-    [(900, "2"), (1350, "3"), (1800, "4"), (2250, "3"), (2700, "2"), (5400, "2")],
+    ("elapsed_seconds", "expected_multiplier"),
+    [(900, Decimal(2) / Decimal(3)), (1800, Decimal(1) / Decimal(3))],
 )
-def test_trailing_gap_expands_to_peak_then_contracts(
+def test_trailing_activation_and_gap_shrink_between_monitoring_ticks(
     elapsed_seconds: int,
-    expected_gap: str,
+    expected_multiplier: Decimal,
 ) -> None:
     profile = trailing_profile(
         elapsed_seconds,
         45,
-        Decimal(2),
-        Decimal(2),
+        Decimal(3),
+        Decimal(6),
     )
 
-    assert profile.gap_pips == Decimal(expected_gap)
-    assert profile.activation_offset_pips == Decimal(2)
+    assert profile.time_multiplier == expected_multiplier
+    assert profile.activation_offset_pips == Decimal(3) * expected_multiplier
+    assert profile.gap_pips == Decimal(6) * expected_multiplier
+
+
+def test_zero_cycle_gap_keeps_broker_minimum_trailing_distance(
+    instrument: OandaInstrument,
+) -> None:
+    candles = pd.DataFrame({
+        "high": [1.1010, 1.1012],
+        "low": [1.1000, 1.1001],
+        "close": [1.1005, 1.1008],
+    })
+
+    distance = adaptive_trailing_distance(
+        candles,
+        instrument,
+        gap_pips=Decimal(0),
+        profit_pips=Decimal(2),
+        activation_offset_pips=Decimal(0),
+    )
+
+    assert distance == Decimal("0.0002")
 
 
 @pytest.mark.parametrize(
