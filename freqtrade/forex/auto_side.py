@@ -18,10 +18,12 @@ class PermissionZone(TypedDict):
 class VolatilitySideAnalysis(TypedDict):
     approvedSide: str | None
     dailyPositionPercent: float | None
+    dailyIsNeutral: bool
     hourlyPositionPercent: float | None
     dailyThresholdPercent: float
     hourlyThresholdPercent: float
     dailyPermissionZones: list[PermissionZone]
+    dailyNeutralZones: list[PermissionZone]
     hourlyPermissionZones: list[PermissionZone]
     permissionZones: list[PermissionZone]
 
@@ -62,6 +64,8 @@ def _approved_side(
 ) -> str | None:
     if daily_position is None or hourly_position is None:
         return None
+    if _daily_is_neutral(daily_position, daily_threshold):
+        return None
     long_approved = (
         daily_position > daily_threshold and hourly_position > hourly_threshold
     )
@@ -89,12 +93,47 @@ def _condition_sides(position: float | None, threshold: float) -> tuple[str, ...
     return tuple(sides)
 
 
+def _daily_is_neutral(position: float | None, threshold: float) -> bool:
+    return (
+        position is not None
+        and position > threshold
+        and position < 100 - threshold
+    )
+
+
+def _daily_condition_sides(position: float | None, threshold: float) -> tuple[str, ...]:
+    if _daily_is_neutral(position, threshold):
+        return ()
+    return _condition_sides(position, threshold)
+
+
+def _calculator_trade_approved(
+    side: str,
+    daily_position: float,
+    hourly_position: float,
+    daily_threshold: int,
+    hourly_threshold: int,
+) -> bool:
+    if _daily_is_neutral(daily_position, daily_threshold):
+        return False
+    long_approved = daily_position > daily_threshold and hourly_position > hourly_threshold
+    short_approved = (
+        daily_position < 100 - daily_threshold
+        and hourly_position < 100 - hourly_threshold
+    )
+    return long_approved != short_approved and (
+        (side == "LONG" and long_approved)
+        or (side == "SHORT" and short_approved)
+    )
+
+
 def _zones_for_sides(
     condition_positions: list[tuple[pd.Timestamp, tuple[str, ...]]],
     end_time: pd.Timestamp,
+    sides: tuple[str, ...] = ("LONG", "SHORT"),
 ) -> list[PermissionZone]:
     zones: list[PermissionZone] = []
-    for side in ("LONG", "SHORT"):
+    for side in sides:
         active_start: pd.Timestamp | None = None
         for timestamp, sides in condition_positions:
             if side in sides:
@@ -151,6 +190,7 @@ def _historical_permission_zones(
     if daily_candles.empty or hourly_candles.empty:
         return {
             "daily": [],
+            "dailyNeutral": [],
             "hourly": [],
             "approved": [],
         }
@@ -170,7 +210,7 @@ def _historical_permission_zones(
         raise ValueError("Hourly candles contain invalid prices")
 
     positions: list[
-        tuple[pd.Timestamp, tuple[str, ...], tuple[str, ...], str | None]
+        tuple[pd.Timestamp, tuple[str, ...], bool, tuple[str, ...], str | None]
     ] = []
     for index, timestamp in enumerate(hourly_dates):
         completed_daily = daily_dates + pd.Timedelta(days=1) <= timestamp
@@ -198,7 +238,8 @@ def _historical_permission_zones(
         )
         positions.append((
             timestamp + pd.Timedelta(hours=1),
-            _condition_sides(daily_position, daily_threshold),
+            _daily_condition_sides(daily_position, daily_threshold),
+            _daily_is_neutral(daily_position, daily_threshold),
             _condition_sides(hourly_position, hourly_threshold),
             _approved_side(
                 daily_position,
@@ -212,17 +253,25 @@ def _historical_permission_zones(
 
     return {
         "daily": _zones_for_sides(
-            [(timestamp, sides) for timestamp, sides, _, _ in positions],
+            [(timestamp, sides) for timestamp, sides, _, _, _ in positions],
             end_time,
         ),
+        "dailyNeutral": _zones_for_sides(
+            [
+                (timestamp, ("NEUTRAL",) if is_neutral else ())
+                for timestamp, _, is_neutral, _, _ in positions
+            ],
+            end_time,
+            ("NEUTRAL",),
+        ),
         "hourly": _zones_for_sides(
-            [(timestamp, sides) for timestamp, _, sides, _ in positions],
+            [(timestamp, sides) for timestamp, _, _, sides, _ in positions],
             end_time,
         ),
         "approved": _zones_for_sides(
             [
                 (timestamp, (side,) if side is not None else ())
-                for timestamp, _, _, side in positions
+                for timestamp, _, _, _, side in positions
             ],
             end_time,
         ),
@@ -266,6 +315,7 @@ def analyze_volatility_side(
 
     daily_position = _daily_position(daily_candles, latest_price)
     hourly_position = _hourly_position(hourly_candles, latest_price)
+    daily_is_neutral = _daily_is_neutral(daily_position, daily_limit)
     approved_side = _approved_side(
         daily_position,
         hourly_position,
@@ -290,7 +340,13 @@ def analyze_volatility_side(
         )
         _extend_live_zones(
             historical_zones["daily"],
-            _condition_sides(daily_position, daily_limit),
+            _daily_condition_sides(daily_position, daily_limit),
+            live_start,
+            live_end,
+        )
+        _extend_live_zones(
+            historical_zones["dailyNeutral"],
+            ("NEUTRAL",) if _daily_is_neutral(daily_position, daily_limit) else (),
             live_start,
             live_end,
         )
@@ -309,10 +365,12 @@ def analyze_volatility_side(
     return {
         "approvedSide": approved_side,
         "dailyPositionPercent": daily_position,
+        "dailyIsNeutral": daily_is_neutral,
         "hourlyPositionPercent": hourly_position,
         "dailyThresholdPercent": daily_limit,
         "hourlyThresholdPercent": hourly_limit,
         "dailyPermissionZones": historical_zones["daily"],
+        "dailyNeutralZones": historical_zones["dailyNeutral"],
         "hourlyPermissionZones": historical_zones["hourly"],
         "permissionZones": historical_zones["approved"],
     }
@@ -458,14 +516,12 @@ def optimize_auto_side_thresholds(
         for trade in split:
             daily_position = float(trade["dailyPosition"])
             hourly_position = float(trade["hourlyPosition"])
-            long_approved = daily_position > daily_threshold and hourly_position > hourly_threshold
-            short_approved = (
-                daily_position < 100 - daily_threshold
-                and hourly_position < 100 - hourly_threshold
-            )
-            approved = long_approved != short_approved and (
-                (trade["side"] == "LONG" and long_approved)
-                or (trade["side"] == "SHORT" and short_approved)
+            approved = _calculator_trade_approved(
+                str(trade["side"]),
+                daily_position,
+                hourly_position,
+                daily_threshold,
+                hourly_threshold,
             )
             is_winner = float(trade["returnPercent"]) > 0
             if is_winner:

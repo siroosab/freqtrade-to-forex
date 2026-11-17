@@ -18,11 +18,17 @@ export type VolatilitySideAnalysis = {
   checkedAt: string
   approvedSide: 'LONG' | 'SHORT' | null
   dailyPositionPercent: number | null
+  dailyIsNeutral: boolean
   hourlyPositionPercent: number | null
   dailyThresholdPercent: number
   hourlyThresholdPercent: number
   dailyPermissionZones: Array<{
     side: 'LONG' | 'SHORT'
+    startTime: string
+    endTime: string
+  }>
+  dailyNeutralZones: Array<{
+    side: 'NEUTRAL'
     startTime: string
     endTime: string
   }>

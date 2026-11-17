@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 import freqtrade.forex.api as forex_api
 from freqtrade.forex.api import create_app
 from freqtrade.forex.auto_side import (
+    _calculator_trade_approved,
     analyze_volatility_side,
     optimize_auto_side_thresholds,
     validate_volatility_threshold,
@@ -85,6 +86,39 @@ def test_overlapping_long_and_short_conditions_do_not_approve_two_sides() -> Non
     assert analysis["dailyPositionPercent"] == pytest.approx(50)
     assert analysis["hourlyPositionPercent"] == pytest.approx(50)
     assert analysis["approvedSide"] is None
+
+
+def test_daily_overlap_blocks_calculator_even_when_hourly_only_allows_long() -> None:
+    assert not _calculator_trade_approved("LONG", 50, 90, 30, 70)
+    assert _calculator_trade_approved("LONG", 80, 90, 30, 70)
+    assert _calculator_trade_approved("SHORT", 20, 10, 30, 70)
+
+
+def test_daily_overlap_is_neutral_even_when_hourly_only_allows_long() -> None:
+    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
+    hourly = _candles("2026-01-11", "h", 8, high=1.51, low=1.4, close=1.5)
+
+    analysis = analyze_volatility_side(daily, hourly, 1.5, 30, 70)
+
+    assert analysis["dailyPositionPercent"] == pytest.approx(50)
+    assert analysis["dailyIsNeutral"] is True
+    assert analysis["hourlyPositionPercent"] == pytest.approx(90.9, abs=0.1)
+    assert analysis["approvedSide"] is None
+    assert analysis["dailyPermissionZones"] == []
+    assert [zone["side"] for zone in analysis["dailyNeutralZones"]] == ["NEUTRAL"]
+    assert [zone["side"] for zone in analysis["hourlyPermissionZones"]] == ["LONG"]
+
+
+def test_hourly_overlap_stays_independent_of_daily_neutral_classification() -> None:
+    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
+    hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
+
+    analysis = analyze_volatility_side(daily, hourly, 1.5, 80, 30)
+
+    assert analysis["dailyPermissionZones"] == []
+    assert analysis["dailyNeutralZones"] == []
+    assert analysis["dailyIsNeutral"] is False
+    assert {zone["side"] for zone in analysis["hourlyPermissionZones"]} == {"LONG", "SHORT"}
 
 
 def test_threshold_boundaries_do_not_approve_either_direction() -> None:
@@ -266,7 +300,9 @@ def test_auto_side_preview_uses_saved_thresholds_and_live_quote(
     assert result["dailyThresholdPercent"] == 12
     assert result["hourlyThresholdPercent"] == 88
     assert result["approvedSide"] is None
+    assert result["dailyIsNeutral"] is False
     assert isinstance(result["dailyPermissionZones"], list)
+    assert isinstance(result["dailyNeutralZones"], list)
     assert isinstance(result["hourlyPermissionZones"], list)
     assert "autoSideTimeframe" not in result
     assert "autoSideH1Length" not in result

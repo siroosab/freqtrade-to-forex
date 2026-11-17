@@ -1072,8 +1072,9 @@ export function RiskPage() {
         {form?.side === 'AUTO' && autoSideAnalysisMatchesDraft && autoSideQuery.data && <div className="auto-side-chart-legend" aria-label="Auto side chart legend">
           <span><i className="auto-side-chart-swatch hourly" aria-hidden="true" /> Hourly condition</span>
           <span><i className="auto-side-chart-swatch daily" aria-hidden="true" /> Daily condition</span>
+          <span><i className="auto-side-chart-swatch daily-neutral" aria-hidden="true" /> Daily neutral overlap</span>
           <span><i className="auto-side-chart-swatch approved" aria-hidden="true" /> Both conditions met</span>
-          <small>Green is LONG; red is SHORT. Thin bands show each rule; the stronger background marks their overlap.</small>
+          <small>Daily overlap of LONG and SHORT is neutral (amber); hourly overlap behavior is unchanged.</small>
         </div>}
         {chartQuery.data && <ForexChart
           data={chartQuery.data}
@@ -1081,6 +1082,7 @@ export function RiskPage() {
           priceGuides={priceGuides}
           approvalZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.permissionZones : []}
           dailyPermissionZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.dailyPermissionZones : []}
+          dailyNeutralZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.dailyNeutralZones : []}
           hourlyPermissionZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.hourlyPermissionZones : []}
           autoSideThresholds={form?.side === 'AUTO' ? { daily: autoSideDailyThreshold, hourly: autoSideHourlyThreshold } : undefined}
           autoSideBalance={form?.side === 'AUTO'
@@ -1095,6 +1097,7 @@ export function RiskPage() {
               daily: autoSideQuery.data.dailyPositionPercent,
               hourly: autoSideQuery.data.hourlyPositionPercent,
               approvedSide: autoSideQuery.data.approvedSide,
+              dailyNeutral: autoSideQuery.data.dailyIsNeutral,
             }
             : undefined}
           onAutoSideThresholdChange={form?.side === 'AUTO' ? updateAutoSideThreshold : undefined}
@@ -1286,8 +1289,10 @@ export function RiskPage() {
                     <strong>Daily position</strong>
                     <span>{autoSideQuery.data.dailyPositionPercent === null
                       ? 'Unavailable'
-                      : `${autoSideQuery.data.dailyPositionPercent.toFixed(1)}% · LONG > ${autoSideDailyThreshold}% / SHORT < ${100 - autoSideDailyThreshold}%`}</span>
-                    <small>Live midpoint inside the latest 7-day D1 high-low range.</small>
+                      : `${autoSideQuery.data.dailyPositionPercent.toFixed(1)}% · ${autoSideQuery.data.dailyIsNeutral
+                        ? 'NEUTRAL · LONG and SHORT conditions overlap'
+                        : `LONG > ${autoSideDailyThreshold}% / SHORT < ${100 - autoSideDailyThreshold}%`}`}</span>
+                    <small>Live midpoint inside the latest 7-day D1 range; overlapping LONG/SHORT conditions are neutral.</small>
                   </div>
                   <div>
                     <strong>Hourly position</strong>
@@ -1296,10 +1301,14 @@ export function RiskPage() {
                       : `${autoSideQuery.data.hourlyPositionPercent.toFixed(1)}% · LONG > ${autoSideHourlyThreshold}% / SHORT < ${100 - autoSideHourlyThreshold}%`}</span>
                     <small>Live midpoint inside the H1 EMA(4) high-low band.</small>
                   </div>
-                  <p className={`auto-side-consensus${autoSideQuery.data.approvedSide ? ` ${autoSideQuery.data.approvedSide.toLowerCase()}` : ''}`}>
-                    {autoSideQuery.data.approvedSide
-                      ? `${autoSideQuery.data.approvedSide} entries approved`
-                      : 'No unique direction currently meets both thresholds'}
+                  <p className={`auto-side-consensus${autoSideQuery.data.dailyIsNeutral
+                    ? ' neutral'
+                    : autoSideQuery.data.approvedSide ? ` ${autoSideQuery.data.approvedSide.toLowerCase()}` : ''}`}>
+                    {autoSideQuery.data.dailyIsNeutral
+                      ? 'NEUTRAL · Daily LONG and SHORT conditions overlap'
+                      : autoSideQuery.data.approvedSide
+                        ? `${autoSideQuery.data.approvedSide} entries approved`
+                        : 'No unique direction currently meets both thresholds'}
                   </p>
                 </div>}
               </section>}

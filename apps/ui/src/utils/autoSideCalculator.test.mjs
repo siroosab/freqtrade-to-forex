@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { optimizeAutoSideThresholds } from './autoSideCalculator.ts'
+import {
+  classifyDailyVolatilityPosition,
+  isVolatilityTradeApproved,
+  optimizeAutoSideThresholds,
+} from './autoSideCalculator.ts'
 
 const start = Date.parse('2025-01-05T00:00:00Z')
 const candle = (time, high = 100, low = 1, close = 50) => ({
@@ -47,6 +51,20 @@ function chart(signals) {
 function history(candles) {
   return { ...chart([]), candles }
 }
+
+test('classifies a Daily LONG/SHORT overlap as neutral, without changing side boundaries', () => {
+  assert.equal(classifyDailyVolatilityPosition(50, 30), 'NEUTRAL')
+  assert.equal(classifyDailyVolatilityPosition(20, 30), 'SHORT')
+  assert.equal(classifyDailyVolatilityPosition(80, 30), 'LONG')
+  assert.equal(classifyDailyVolatilityPosition(50, 50), null)
+  assert.equal(classifyDailyVolatilityPosition(20, 70), 'SHORT')
+})
+
+test('calculator rejects trades when Daily overlaps, even if Hourly is directional', () => {
+  assert.equal(isVolatilityTradeApproved('LONG', 50, 90, 30, 70), false)
+  assert.equal(isVolatilityTradeApproved('LONG', 80, 90, 30, 70), true)
+  assert.equal(isVolatilityTradeApproved('SHORT', 20, 10, 30, 70), true)
+})
 
 test('coarse search and refinement generalize to later losing and winning signals', async () => {
   const progress = []

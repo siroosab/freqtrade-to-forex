@@ -1001,6 +1001,7 @@
 
 .auto-side-consensus.long { color: #6ee7b7; }
 .auto-side-consensus.short { color: #fda4af; }
+.auto-side-consensus.neutral { color: #fcd34d; }
 
 .auto-side-status {
   margin: 0;
@@ -1045,6 +1046,10 @@
 
 .auto-side-chart-swatch.daily {
   background: linear-gradient(90deg, #10b981 0 50%, #f43f5e 50%);
+}
+
+.auto-side-chart-swatch.daily-neutral {
+  background: #fbbf24;
 }
 
 .auto-side-chart-swatch.approved {
@@ -1206,6 +1211,7 @@
 
 .auto-side-chart-decision.long { color: #6ee7b7; }
 .auto-side-chart-decision.short { color: #fda4af; }
+.auto-side-chart-decision.neutral { color: #fcd34d; }
 
 .risk-margin-panel {
   margin-top: 16px;

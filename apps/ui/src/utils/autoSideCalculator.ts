@@ -56,6 +56,8 @@ type CompletedCandleSeries = {
   lows: number[]
 }
 
+export type DailyVolatilitySide = 'LONG' | 'SHORT' | 'NEUTRAL' | null
+
 const DAY_MS = 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
 const COARSE_STEP = 5
@@ -139,6 +141,36 @@ function yieldToBrowser(): Promise<void> {
   return new Promise((resolve) => globalThis.setTimeout(resolve, 0))
 }
 
+export function classifyDailyVolatilityPosition(
+  position: number,
+  threshold: number,
+): DailyVolatilitySide {
+  if (!Number.isFinite(position) || !Number.isFinite(threshold)) return null
+  const longCondition = position > threshold
+  const shortCondition = position < 100 - threshold
+  if (longCondition && shortCondition) return 'NEUTRAL'
+  if (longCondition) return 'LONG'
+  if (shortCondition) return 'SHORT'
+  return null
+}
+
+export function isVolatilityTradeApproved(
+  side: 'LONG' | 'SHORT',
+  dailyPosition: number,
+  hourlyPosition: number,
+  dailyThreshold: number,
+  hourlyThreshold: number,
+): boolean {
+  const dailySide = classifyDailyVolatilityPosition(dailyPosition, dailyThreshold)
+  if (dailySide === 'NEUTRAL' || dailySide === null) return false
+  const longApproved = dailySide === 'LONG'
+    && hourlyPosition > hourlyThreshold
+  const shortApproved = dailySide === 'SHORT'
+    && hourlyPosition < 100 - hourlyThreshold
+  if (longApproved === shortApproved) return false
+  return side === 'LONG' ? longApproved : shortApproved
+}
+
 async function completedTrades(
   signals: ForexChartData['signals'],
   dailyCandles: ForexChartData['candles'],
@@ -220,12 +252,13 @@ function approvesTrade(
   dailyThreshold: number,
   hourlyThreshold: number,
 ): boolean {
-  const longApproved = trade.dailyPosition > dailyThreshold
-    && trade.hourlyPosition > hourlyThreshold
-  const shortApproved = trade.dailyPosition < 100 - dailyThreshold
-    && trade.hourlyPosition < 100 - hourlyThreshold
-  if (longApproved === shortApproved) return false
-  return trade.side === 'LONG' ? longApproved : shortApproved
+  return isVolatilityTradeApproved(
+    trade.side,
+    trade.dailyPosition,
+    trade.hourlyPosition,
+    dailyThreshold,
+    hourlyThreshold,
+  )
 }
 
 function evaluateCandidate(

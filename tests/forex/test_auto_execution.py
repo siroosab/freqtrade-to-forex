@@ -1649,12 +1649,14 @@ async def test_auto_side_submits_entry_when_daily_and_hourly_positions_approve_s
     client = FakeOandaClient(_candles("long"))
     executor = _executor(client)
     executor.risk_configs["EUR/USD"]["side"] = "AUTO"
+    executor.risk_configs["EUR/USD"]["autoSideDailyThresholdPercent"] = 80
+    executor.risk_configs["EUR/USD"]["autoSideHourlyThresholdPercent"] = 90
     daily_candles = [
         OandaCandle(
             time=(datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
             complete=True,
             open=Decimal("1.5"),
-            high=Decimal("1.2"),
+            high=Decimal("1.11"),
             low=Decimal(1),
             close=Decimal("1.5"),
             volume=0,
@@ -1666,7 +1668,7 @@ async def test_auto_side_submits_entry_when_daily_and_hourly_positions_approve_s
             time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
             complete=True,
             open=Decimal("1.05"),
-            high=Decimal("1.1"),
+            high=Decimal("1.101"),
             low=Decimal(1),
             close=Decimal("1.05"),
             volume=0,
@@ -1694,6 +1696,72 @@ async def test_auto_side_submits_entry_when_daily_and_hourly_positions_approve_s
         for _, granularity, _ in client.candle_requests
         if granularity in {"D", "H1"}
     ] == ["D", "H1"]
+
+
+@pytest.mark.asyncio
+async def test_auto_side_reports_daily_overlap_as_neutral_even_when_hourly_passes(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    _strategy_directory(tmp_path, monkeypatch)
+    client = FakeOandaClient(_candles("long"))
+    executor = _executor(client)
+    risk = executor.risk_configs["EUR/USD"]
+    risk.update({
+        "side": "AUTO",
+        "autoSideDailyThresholdPercent": 30,
+        "autoSideHourlyThresholdPercent": 70,
+    })
+    daily_candles = [
+        OandaCandle(
+            time=(datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
+            complete=True,
+            open=Decimal("1.5"),
+            high=Decimal("1.2002"),
+            low=Decimal("1"),
+            close=Decimal("1.5"),
+            volume=0,
+        )
+        for index in range(10)
+    ]
+    hourly_candles = [
+        OandaCandle(
+            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
+            complete=True,
+            open=Decimal("1.05"),
+            high=Decimal("1.101"),
+            low=Decimal("1"),
+            close=Decimal("1.05"),
+            volume=0,
+        )
+        for index in range(8)
+    ]
+
+    async def candles_by_granularity(instrument, granularity, *, count):
+        return {
+            "D": daily_candles,
+            "H1": hourly_candles,
+        }.get(granularity, client.candles)
+
+    client.get_candles = candles_by_granularity
+
+    result = await executor._entry_side_rejection(
+        "EUR_USD",
+        "EUR/USD",
+        "5m",
+        "2026-01-11T08:00:00+00:00",
+        Signal.LONG,
+        "long",
+        risk,
+        "1.1",
+        Decimal("1.1001"),
+    )
+
+    assert result is not None
+    assert result["status"] == "blocked"
+    assert result["approvedSide"] is None
+    assert "Daily overlap is neutral" in str(result["reason"])
+    assert "Daily 50.0%" in str(result["reason"])
 
 
 @pytest.mark.asyncio

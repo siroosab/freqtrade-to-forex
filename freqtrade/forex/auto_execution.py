@@ -842,6 +842,7 @@ class OandaAutoStrategyExecutor:
                 return None
             daily_position = analysis["dailyPositionPercent"]
             hourly_position = analysis["hourlyPositionPercent"]
+            daily_is_neutral = analysis["dailyIsNeutral"]
             daily_limit = (
                 daily_threshold if side == "long" else 100 - daily_threshold
             )
@@ -850,13 +851,14 @@ class OandaAutoStrategyExecutor:
             )
             comparison = ">" if side == "long" else "<"
             details = (
-                f"Daily {daily_position:.1f}% must be {comparison} {daily_limit:.1f}% "
-                f"and hourly {hourly_position:.1f}% must be {comparison} {hourly_limit:.1f}%"
-                if daily_position is not None and hourly_position is not None
-                else "Daily or hourly price position is unavailable"
-            )
-            decision = (
-                approved_side or "no unique direction"
+                f"Daily {daily_position:.1f}% is neutral because LONG and SHORT conditions overlap"
+                if daily_is_neutral and daily_position is not None
+                else (
+                    f"Daily {daily_position:.1f}% must be {comparison} {daily_limit:.1f}% "
+                    f"and hourly {hourly_position:.1f}% must be {comparison} {hourly_limit:.1f}%"
+                    if daily_position is not None and hourly_position is not None
+                    else "Daily or hourly price position is unavailable"
+                )
             )
             return {
                 "pair": pair,
@@ -873,7 +875,11 @@ class OandaAutoStrategyExecutor:
                 "autoSideHourlyThresholdPercent": hourly_threshold,
                 "reason": (
                     f"{pair} Auto side rejected {side} entry: {details}; "
-                    f"{decision} is approved."
+                    + (
+                        "Daily overlap is neutral, so no direction is approved."
+                        if daily_is_neutral
+                        else f"{approved_side or 'no unique direction'} is approved."
+                    )
                 ),
             }
         if allowed_side not in {"BOTH", side.upper()}:

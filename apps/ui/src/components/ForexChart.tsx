@@ -23,6 +23,11 @@ type ChartApprovalZone = {
   startTime: string
   endTime: string
 }
+type ChartNeutralZone = {
+  side: 'NEUTRAL'
+  startTime: string
+  endTime: string
+}
 export type StrategyChartIndicator = { panel: 'overlay' | 'lower'; values: Array<number | null> }
 export type PriceGuide = { id: string; label: string; value: number; color: string }
 
@@ -78,6 +83,7 @@ export function ForexChart({
   priceGuides = [],
   approvalZones = [],
   dailyPermissionZones = [],
+  dailyNeutralZones = [],
   hourlyPermissionZones = [],
   autoSideThresholds,
   autoSideBalance,
@@ -97,6 +103,7 @@ export function ForexChart({
   priceGuides?: PriceGuide[]
   approvalZones?: ChartApprovalZone[]
   dailyPermissionZones?: ChartApprovalZone[]
+  dailyNeutralZones?: ChartNeutralZone[]
   hourlyPermissionZones?: ChartApprovalZone[]
   autoSideThresholds?: { daily: number; hourly: number }
   autoSideBalance?: { value: number; min: number; max: number }
@@ -104,6 +111,7 @@ export function ForexChart({
     daily: number | null
     hourly: number | null
     approvedSide: 'LONG' | 'SHORT' | null
+    dailyNeutral?: boolean
   }
   onAutoSideThresholdChange?: (period: 'daily' | 'hourly', threshold: number) => void
   onAutoSideBalanceChange?: (balance: number) => void
@@ -306,7 +314,7 @@ export function ForexChart({
     const index = visibleStartIndex + Math.round(((chartX - padding) / plotWidth) * Math.max(visibleEndIndex - visibleStartIndex, 1))
     setHoveredIndex(Math.max(visibleStartIndex, Math.min(visibleEndIndex, index)))
   }
-  const visibleZoneBounds = (zone: ChartApprovalZone) => {
+  const visibleZoneBounds = (zone: ChartApprovalZone | ChartNeutralZone) => {
     const startTime = Date.parse(zone.startTime)
     const endTime = Date.parse(zone.endTime)
     const firstVisibleTime = Date.parse(data.candles[visibleStartIndex]?.time ?? '')
@@ -343,6 +351,7 @@ export function ForexChart({
   const conditionTracks = [
     { label: 'Hourly LONG', zones: hourlyPermissionZones.filter((zone) => zone.side === 'LONG'), y: 3, color: '#34d399', opacity: 0.78 },
     { label: 'Daily LONG', zones: dailyPermissionZones.filter((zone) => zone.side === 'LONG'), y: 13, color: '#10b981', opacity: 0.95 },
+    { label: 'Daily NEUTRAL', zones: dailyNeutralZones, y: 23, color: '#fbbf24', opacity: 0.95 },
     { label: 'Hourly SHORT', zones: hourlyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 23, color: '#fb7185', opacity: 0.78 },
     { label: 'Daily SHORT', zones: dailyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 13, color: '#f43f5e', opacity: 0.95 },
   ]
@@ -361,7 +370,7 @@ export function ForexChart({
         </div>
       </div>
       <div className="forex-chart-stage">
-        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${approvalZones.length ? ` and ${approvalZones.length} approved Auto side regions` : ''}${dailyPermissionZones.length || hourlyPermissionZones.length ? '. LONG condition bands are above the plot and SHORT condition bands are below it; green is LONG and red is SHORT.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
+        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${approvalZones.length ? ` and ${approvalZones.length} approved Auto side regions` : ''}${dailyPermissionZones.length || dailyNeutralZones.length || hourlyPermissionZones.length ? '. Green bands indicate LONG, red bands indicate SHORT, and amber Daily bands indicate neutral overlap.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
           if (event.button !== 0 || isReferenceDragging.current) return
           suppressClick.current = false
           const position = pointerPosition(event.currentTarget, event.clientX, event.clientY)
@@ -717,8 +726,8 @@ export function ForexChart({
             </div>
             <small>Daily {autoSideThresholds.daily}% · Hourly {autoSideThresholds.hourly}%</small>
           </div>}
-          <strong className={`auto-side-chart-decision${autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
-            {autoSidePositions?.approvedSide ?? 'No side'}
+          <strong className={`auto-side-chart-decision${autoSidePositions?.dailyNeutral ? ' neutral' : autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
+            {autoSidePositions?.dailyNeutral ? 'NEUTRAL · Daily overlap' : autoSidePositions?.approvedSide ?? 'No side'}
           </strong>
           {onAutoSideCalculate && <button
             type="button"
