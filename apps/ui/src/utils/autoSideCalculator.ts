@@ -5,16 +5,6 @@ export type AutoSideOptimizationProgress = {
   percent: number
 }
 
-export type AutoSideOptimizationMetrics = {
-  evaluatedTrades: number
-  losingTrades: number
-  winningTrades: number
-  filteredLosingTrades: number
-  retainedWinningTrades: number
-  balancedAccuracyPercent: number
-  approvedGrossReturnPercent: number
-}
-
 export type AutoSideThresholds = {
   dailyThreshold: number
   hourlyThreshold: number
@@ -22,32 +12,52 @@ export type AutoSideThresholds = {
 
 export type AutoSideOptimizationResult = AutoSideThresholds & (
   | {
-    method: 'completed-signals'
-    training: AutoSideOptimizationMetrics
-    validation: AutoSideOptimizationMetrics
+    method: 'price-ranges'
+    dailyOverlapSamples: number
+    dailySamples: number
+    dailyDirectionalAccuracyPercent: number
+    evaluatedHourlyMoves: number
+    longCapturedRangePercent: number
+    shortCapturedRangePercent: number
   }
   | {
     method: 'current-settings'
+    reason: string
   }
 )
 
-type HistoricalTrade = {
-  side: 'LONG' | 'SHORT'
-  entryPrice: number
-  exitPrice: number
+type DailyObservation = {
+  dailyPosition: number
+  direction: 'LONG' | 'SHORT'
+}
+
+type HourlyObservation = {
+  closeTime: number
+  startPrice: number
+  endPrice: number
   dailyPosition: number
   hourlyPosition: number
-  returnPercent: number
+  direction: 'LONG' | 'SHORT'
 }
 
-type ThresholdCandidate = {
+type DailyCandidate = {
   dailyThreshold: number
-  hourlyThreshold: number
+  overlapSamples: number
+  directionalAccuracyPercent: number
 }
 
-type ScoredCandidate = ThresholdCandidate & {
-  metrics: AutoSideOptimizationMetrics
-  correctTrades: number
+type HourlyCandidate = {
+  hourlyThreshold: number
+  longCapturedRangePercent: number
+  shortCapturedRangePercent: number
+}
+
+type HistoricalCandle = {
+  closeTime: number
+  open: number
+  high: number
+  low: number
+  close: number
 }
 
 type CompletedCandleSeries = {
@@ -60,8 +70,6 @@ export type DailyVolatilitySide = 'LONG' | 'SHORT' | 'NEUTRAL' | null
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
-const COARSE_STEP = 5
-const COARSE_TOP_CANDIDATES = 5
 const PROGRESS_UPDATE_INTERVAL = 8
 
 function positionPercent(price: number, low: number, high: number): number | null {
@@ -79,24 +87,34 @@ function emaLast(values: number[], period: number): number | null {
   return ema
 }
 
-function completedCandleSeries(
+function completedCandles(
   candles: ForexChartData['candles'],
   period: 'daily' | 'hourly',
-): CompletedCandleSeries {
+): HistoricalCandle[] {
   const duration = period === 'daily' ? DAY_MS : HOUR_MS
-  const sorted = candles
+  return candles
     .filter((candle) => candle.complete !== false)
     .map((candle) => ({
       closeTime: Date.parse(candle.time) + duration,
+      open: candle.open,
       high: candle.high,
       low: candle.low,
+      close: candle.close,
     }))
-    .filter((candle) => Number.isFinite(candle.closeTime))
+    .filter((candle) => Number.isFinite(candle.closeTime)
+      && [candle.open, candle.high, candle.low, candle.close].every(Number.isFinite)
+      && candle.low > 0
+      && candle.high >= candle.low
+      && candle.open > 0
+      && candle.close > 0)
     .sort((left, right) => left.closeTime - right.closeTime)
+}
+
+function candleSeries(candles: HistoricalCandle[]): CompletedCandleSeries {
   return {
-    closeTimes: sorted.map((candle) => candle.closeTime),
-    highs: sorted.map((candle) => candle.high),
-    lows: sorted.map((candle) => candle.low),
+    closeTimes: candles.map((candle) => candle.closeTime),
+    highs: candles.map((candle) => candle.high),
+    lows: candles.map((candle) => candle.low),
   }
 }
 
@@ -171,288 +189,250 @@ export function isVolatilityTradeApproved(
   return side === 'LONG' ? longApproved : shortApproved
 }
 
-async function completedTrades(
-  signals: ForexChartData['signals'],
+async function dailyObservations(
   dailyCandles: ForexChartData['candles'],
-  hourlyCandles: ForexChartData['candles'],
   onProgress: (progress: AutoSideOptimizationProgress) => void,
-): Promise<HistoricalTrade[]> {
-  const orderedSignals = signals
-    .map((signal, index) => ({
-      signal,
-      index,
-      timestamp: Date.parse(signal.signalTime ?? signal.time),
-    }))
-    .filter(({ timestamp }) => Number.isFinite(timestamp))
-    .sort((left, right) => left.timestamp - right.timestamp || left.index - right.index)
-  const dailySeries = completedCandleSeries(dailyCandles, 'daily')
-  const hourlySeries = completedCandleSeries(hourlyCandles, 'hourly')
-  const trades: HistoricalTrade[] = []
-  let openTrade: (Omit<HistoricalTrade, 'exitPrice' | 'returnPercent'> & {
-    entryTime: number
-    entryPrice: number
-  }) | null = null
-  const entries = orderedSignals.filter(({ signal }) => (
-    signal.signalType === 'entry_long' || signal.signalType === 'entry_short'
-  )).length
-  let processedEntries = 0
-
-  const closeTrade = (exitPrice: number) => {
-    if (openTrade && Number.isFinite(exitPrice) && exitPrice > 0) {
-      const returnPercent = openTrade.side === 'LONG'
-        ? (exitPrice / openTrade.entryPrice - 1) * 100
-        : (openTrade.entryPrice - exitPrice) / openTrade.entryPrice * 100
-      if (Number.isFinite(returnPercent) && returnPercent !== 0) {
-        trades.push({
-          ...openTrade,
-          exitPrice,
-          returnPercent,
-        })
-      }
-    }
-    openTrade = null
-  }
-
-  for (const { signal, timestamp } of orderedSignals) {
-    if (signal.signalType === 'entry_long' || signal.signalType === 'entry_short') {
-      processedEntries += 1
-      if (processedEntries % PROGRESS_UPDATE_INTERVAL === 0 || processedEntries === entries) {
-        onProgress({
-          stage: 'Preparing historical signals',
-          percent: entries ? 5 + processedEntries / entries * 10 : 15,
-        })
-        await yieldToBrowser()
-      }
-      if (signal.repeat || !Number.isFinite(signal.price) || signal.price <= 0) continue
-      closeTrade(signal.price)
-      const dailyPosition = historicalPosition(signal.price, timestamp, dailySeries, 'daily')
-      const hourlyPosition = historicalPosition(signal.price, timestamp, hourlySeries, 'hourly')
-      if (dailyPosition === null || hourlyPosition === null) continue
-      openTrade = {
-        side: signal.signalType === 'entry_long' ? 'LONG' : 'SHORT',
-        entryPrice: signal.price,
+): Promise<{ observations: DailyObservation[]; sampleCount: number }> {
+  const candles = completedCandles(dailyCandles, 'daily')
+  const series = candleSeries(candles)
+  const observations: DailyObservation[] = []
+  for (let index = 1; index < candles.length; index += 1) {
+    const candle = candles[index]
+    const previousClose = candles[index - 1].close
+    const dailyPosition = historicalPosition(candle.close, candle.closeTime, series, 'daily')
+    if (dailyPosition !== null && candle.close !== previousClose) {
+      observations.push({
         dailyPosition,
-        hourlyPosition,
-        entryTime: timestamp,
-      }
-      continue
+        direction: candle.close > previousClose ? 'LONG' : 'SHORT',
+      })
     }
-
-    const exitSide = signal.signalType === 'exit_long' ? 'LONG' : 'SHORT'
-    if (openTrade?.side === exitSide && timestamp > openTrade.entryTime) {
-      closeTrade(signal.price)
+    if (index % PROGRESS_UPDATE_INTERVAL === 0 || index === candles.length - 1) {
+      onProgress({
+        stage: `Preparing Daily candle ranges (${index + 1}/${candles.length})`,
+        percent: candles.length > 1 ? 5 + index / (candles.length - 1) * 15 : 20,
+      })
+      await yieldToBrowser()
     }
   }
-
-  return trades
+  return { observations, sampleCount: observations.length }
 }
 
-function approvesTrade(
-  trade: HistoricalTrade,
+function evaluateDailyThreshold(
+  observations: DailyObservation[],
+  dailyThreshold: number,
+): DailyCandidate {
+  let overlapSamples = 0
+  let longSamples = 0
+  let shortSamples = 0
+  let correctLong = 0
+  let correctShort = 0
+  for (const observation of observations) {
+    const side = classifyDailyVolatilityPosition(observation.dailyPosition, dailyThreshold)
+    if (side === 'NEUTRAL') overlapSamples += 1
+    if (observation.direction === 'LONG') {
+      longSamples += 1
+      if (side === 'LONG') correctLong += 1
+    } else {
+      shortSamples += 1
+      if (side === 'SHORT') correctShort += 1
+    }
+  }
+  const accuracyScores = [
+    longSamples ? correctLong / longSamples : null,
+    shortSamples ? correctShort / shortSamples : null,
+  ].filter((score): score is number => score !== null)
+  return {
+    dailyThreshold,
+    overlapSamples,
+    directionalAccuracyPercent: accuracyScores.length
+      ? accuracyScores.reduce((total, score) => total + score, 0) / accuracyScores.length * 100
+      : 0,
+  }
+}
+
+function compareDailyCandidates(
+  left: DailyCandidate,
+  right: DailyCandidate,
+  currentThreshold: number,
+): number {
+  if (left.overlapSamples !== right.overlapSamples) {
+    return left.overlapSamples - right.overlapSamples
+  }
+  const accuracyDifference = right.directionalAccuracyPercent - left.directionalAccuracyPercent
+  if (Math.abs(accuracyDifference) > 1e-12) return accuracyDifference
+  return Math.abs(left.dailyThreshold - currentThreshold)
+    - Math.abs(right.dailyThreshold - currentThreshold)
+    || right.dailyThreshold - left.dailyThreshold
+}
+
+function hourlyObservations(
+  hourlyCandles: ForexChartData['candles'],
+  dailySeries: CompletedCandleSeries,
+): HourlyObservation[] {
+  const candles = completedCandles(hourlyCandles, 'hourly')
+  const series = candleSeries(candles)
+  const observations: HourlyObservation[] = []
+  for (let index = 1; index < candles.length; index += 1) {
+    const candle = candles[index]
+    const previousClose = candles[index - 1].close
+    if (candle.close === previousClose) continue
+    const dailyPosition = historicalPosition(candle.close, candle.closeTime, dailySeries, 'daily')
+    const hourlyPosition = historicalPosition(candle.close, candle.closeTime, series, 'hourly')
+    if (dailyPosition === null || hourlyPosition === null) continue
+    observations.push({
+      closeTime: candle.closeTime,
+      startPrice: previousClose,
+      endPrice: candle.close,
+      dailyPosition,
+      hourlyPosition,
+      direction: candle.close > previousClose ? 'LONG' : 'SHORT',
+    })
+  }
+  return observations
+}
+
+function evaluateHourlyThreshold(
+  observations: HourlyObservation[],
   dailyThreshold: number,
   hourlyThreshold: number,
-): boolean {
-  return isVolatilityTradeApproved(
-    trade.side,
-    trade.dailyPosition,
-    trade.hourlyPosition,
-    dailyThreshold,
-    hourlyThreshold,
-  )
-}
-
-function evaluateCandidate(
-  trades: HistoricalTrade[],
-  candidate: ThresholdCandidate,
-): ScoredCandidate {
-  let losingTrades = 0
-  let winningTrades = 0
-  let filteredLosingTrades = 0
-  let retainedWinningTrades = 0
-  let correctTrades = 0
-  let approvedGrossReturnPercent = 0
-
-  for (const trade of trades) {
-    const approved = approvesTrade(
-      trade,
-      candidate.dailyThreshold,
-      candidate.hourlyThreshold,
+): HourlyCandidate & { balancedCapturePercent: number; totalCapturedRangePercent: number } {
+  let longCapturedRangePercent = 0
+  let shortCapturedRangePercent = 0
+  let activeRun: {
+    direction: 'LONG' | 'SHORT'
+    startPrice: number
+    endPrice: number
+    closeTime: number
+  } | null = null
+  for (const observation of observations) {
+    const dailySide = classifyDailyVolatilityPosition(
+      observation.dailyPosition,
+      dailyThreshold,
     )
-    const winning = trade.returnPercent > 0
-    if (winning) winningTrades += 1
-    else losingTrades += 1
-    if (approved) approvedGrossReturnPercent += trade.returnPercent
-    if (winning && approved) {
-      retainedWinningTrades += 1
-      correctTrades += 1
-    } else if (!winning && !approved) {
-      filteredLosingTrades += 1
-      correctTrades += 1
+    const approved = observation.direction === 'LONG'
+      ? dailySide === 'LONG' && observation.hourlyPosition > hourlyThreshold
+      : dailySide === 'SHORT' && observation.hourlyPosition < 100 - hourlyThreshold
+    if (!approved) {
+      activeRun = null
+      continue
     }
-  }
-
-  const classScores = [
-    losingTrades ? filteredLosingTrades / losingTrades : null,
-    winningTrades ? retainedWinningTrades / winningTrades : null,
-  ].filter((score): score is number => score !== null)
-  const balancedAccuracyPercent = classScores.length
-    ? classScores.reduce((total, score) => total + score, 0) / classScores.length * 100
-    : 0
-
-  return {
-    ...candidate,
-    correctTrades,
-    metrics: {
-      evaluatedTrades: trades.length,
-      losingTrades,
-      winningTrades,
-      filteredLosingTrades,
-      retainedWinningTrades,
-      balancedAccuracyPercent,
-      approvedGrossReturnPercent,
-    },
-  }
-}
-
-function compareCandidates(left: ScoredCandidate, right: ScoredCandidate): number {
-  const scoreDifference = right.metrics.balancedAccuracyPercent
-    - left.metrics.balancedAccuracyPercent
-  if (Math.abs(scoreDifference) > 1e-12) return scoreDifference
-  if (left.correctTrades !== right.correctTrades) return right.correctTrades - left.correctTrades
-  const thresholdDifference = left.dailyThreshold + left.hourlyThreshold
-    - right.dailyThreshold - right.hourlyThreshold
-  if (thresholdDifference) return thresholdDifference
-  return left.dailyThreshold - right.dailyThreshold
-    || left.hourlyThreshold - right.hourlyThreshold
-}
-
-function thresholdKey(candidate: ThresholdCandidate): string {
-  return `${candidate.dailyThreshold}:${candidate.hourlyThreshold}`
-}
-
-function candidateNeighborhood(candidate: ThresholdCandidate): ThresholdCandidate[] {
-  const neighbors: ThresholdCandidate[] = []
-  for (
-    let dailyThreshold = Math.max(0, candidate.dailyThreshold - COARSE_STEP);
-    dailyThreshold <= Math.min(100, candidate.dailyThreshold + COARSE_STEP);
-    dailyThreshold += 1
-  ) {
-    for (
-      let hourlyThreshold = Math.max(0, candidate.hourlyThreshold - COARSE_STEP);
-      hourlyThreshold <= Math.min(100, candidate.hourlyThreshold + COARSE_STEP);
-      hourlyThreshold += 1
+    if (
+      !activeRun
+      || activeRun.direction !== observation.direction
+      || observation.closeTime - activeRun.closeTime > HOUR_MS * 1.5
     ) {
-      neighbors.push({ dailyThreshold, hourlyThreshold })
+      activeRun = {
+        direction: observation.direction,
+        startPrice: observation.startPrice,
+        endPrice: observation.endPrice,
+        closeTime: observation.closeTime,
+      }
+    } else {
+      activeRun.endPrice = observation.endPrice
+      activeRun.closeTime = observation.closeTime
+    }
+    const runRangePercent = activeRun.direction === 'LONG'
+      ? (activeRun.endPrice / activeRun.startPrice - 1) * 100
+      : (activeRun.startPrice - activeRun.endPrice) / activeRun.startPrice * 100
+    if (activeRun.direction === 'LONG') {
+      longCapturedRangePercent = Math.max(longCapturedRangePercent, runRangePercent)
+    } else {
+      shortCapturedRangePercent = Math.max(shortCapturedRangePercent, runRangePercent)
     }
   }
-  return neighbors
+  return {
+    hourlyThreshold,
+    longCapturedRangePercent,
+    shortCapturedRangePercent,
+    balancedCapturePercent: Math.min(longCapturedRangePercent, shortCapturedRangePercent),
+    totalCapturedRangePercent: longCapturedRangePercent + shortCapturedRangePercent,
+  }
 }
 
-function hasBothOutcomes(trades: HistoricalTrade[]): boolean {
-  const hasWinners = trades.some((trade) => trade.returnPercent > 0)
-  const hasLosers = trades.some((trade) => trade.returnPercent < 0)
-  return hasWinners && hasLosers
+function compareHourlyCandidates(
+  left: ReturnType<typeof evaluateHourlyThreshold>,
+  right: ReturnType<typeof evaluateHourlyThreshold>,
+  currentThreshold: number,
+): number {
+  const balancedDifference = right.balancedCapturePercent - left.balancedCapturePercent
+  if (Math.abs(balancedDifference) > 1e-12) return balancedDifference
+  const totalDifference = right.totalCapturedRangePercent - left.totalCapturedRangePercent
+  if (Math.abs(totalDifference) > 1e-12) return totalDifference
+  return Math.abs(left.hourlyThreshold - currentThreshold)
+    - Math.abs(right.hourlyThreshold - currentThreshold)
 }
 
 export async function optimizeAutoSideThresholds(
-  chart: ForexChartData,
   dailyChart: ForexChartData,
   hourlyChart: ForexChartData,
   currentThresholds: AutoSideThresholds,
   onProgress: (progress: AutoSideOptimizationProgress) => void = () => {},
 ): Promise<AutoSideOptimizationResult> {
-  onProgress({ stage: 'Preparing historical signals', percent: 2 })
-  const trades = await completedTrades(
-    chart.signals,
-    dailyChart.candles,
-    hourlyChart.candles,
-    onProgress,
-  )
-  const splitIndex = Math.floor(trades.length * 0.75)
-  const trainingTrades = trades.slice(0, splitIndex)
-  const validationTrades = trades.slice(splitIndex)
-  if (!hasBothOutcomes(trainingTrades) || !hasBothOutcomes(validationTrades)) {
-    onProgress({
-      stage: 'Insufficient winning and losing outcomes; keeping current thresholds',
-      percent: 100,
-    })
+  onProgress({ stage: 'Preparing candle-based volatility ranges', percent: 2 })
+  const daily = await dailyObservations(dailyChart.candles, onProgress)
+  const dailySeries = candleSeries(completedCandles(dailyChart.candles, 'daily'))
+  const hourly = hourlyObservations(hourlyChart.candles, dailySeries)
+  const hasBothDailyDirections = daily.observations.some(({ direction }) => direction === 'LONG')
+    && daily.observations.some(({ direction }) => direction === 'SHORT')
+  const hasBothHourlyDirections = hourly.some(({ direction }) => direction === 'LONG')
+    && hourly.some(({ direction }) => direction === 'SHORT')
+  if (!hasBothDailyDirections || !hasBothHourlyDirections) {
+    onProgress({ stage: 'Insufficient complete candles in both directions', percent: 100 })
     return {
       ...currentThresholds,
       method: 'current-settings',
+      reason: 'More complete Daily and Hourly candles with both upward and downward moves are required.',
     }
   }
 
-  const coarseCandidates: ThresholdCandidate[] = []
-  for (let dailyThreshold = 0; dailyThreshold <= 100; dailyThreshold += COARSE_STEP) {
-    for (let hourlyThreshold = 0; hourlyThreshold <= 100; hourlyThreshold += COARSE_STEP) {
-      coarseCandidates.push({ dailyThreshold, hourlyThreshold })
-    }
-  }
-
-  const scoredByKey = new Map<string, ScoredCandidate>()
-  onProgress({ stage: 'Testing 5% threshold grid', percent: 15 })
-  for (let index = 0; index < coarseCandidates.length; index += 1) {
-    const candidate = coarseCandidates[index]
-    scoredByKey.set(
-      thresholdKey(candidate),
-      evaluateCandidate(trainingTrades, candidate),
-    )
-    if (
-      (index + 1) % PROGRESS_UPDATE_INTERVAL === 0
-      || index + 1 === coarseCandidates.length
-    ) {
+  onProgress({ stage: 'Phase 1/2 · minimizing Daily neutral overlap', percent: 22 })
+  const dailyCandidates: DailyCandidate[] = []
+  for (let threshold = 0; threshold <= 50; threshold += 1) {
+    dailyCandidates.push(evaluateDailyThreshold(daily.observations, threshold))
+    if ((threshold + 1) % PROGRESS_UPDATE_INTERVAL === 0 || threshold === 50) {
       onProgress({
-        stage: `Testing 5% threshold grid (${index + 1}/${coarseCandidates.length})`,
-        percent: 15 + (index + 1) / coarseCandidates.length * 55,
+        stage: `Phase 1/2 · Daily overlap candidates (${threshold + 1}/51)`,
+        percent: 22 + (threshold + 1) / 51 * 28,
       })
       await yieldToBrowser()
     }
   }
+  const bestDaily = [...dailyCandidates].sort((left, right) => (
+    compareDailyCandidates(left, right, currentThresholds.dailyThreshold)
+  ))[0]
+  if (!bestDaily) throw new Error('No valid Daily volatility threshold could be calculated.')
 
-  const refinementCandidates = new Map<string, ThresholdCandidate>()
-  const topCoarseCandidates = [...scoredByKey.values()]
-    .sort(compareCandidates)
-    .slice(0, COARSE_TOP_CANDIDATES)
-  for (const candidate of topCoarseCandidates) {
-    for (const neighbor of candidateNeighborhood(candidate)) {
-      const key = thresholdKey(neighbor)
-      if (!scoredByKey.has(key)) refinementCandidates.set(key, neighbor)
-    }
-  }
-
-  const candidates = [...refinementCandidates.values()]
-  for (let index = 0; index < candidates.length; index += 1) {
-    const candidate = candidates[index]
-    scoredByKey.set(
-      thresholdKey(candidate),
-      evaluateCandidate(trainingTrades, candidate),
-    )
-    if (
-      (index + 1) % PROGRESS_UPDATE_INTERVAL === 0
-      || index + 1 === candidates.length
-    ) {
+  onProgress({ stage: 'Phase 2/2 · maximizing directional Hourly candle ranges', percent: 52 })
+  const hourlyCandidates: Array<ReturnType<typeof evaluateHourlyThreshold>> = []
+  for (let threshold = 0; threshold <= 100; threshold += 1) {
+    hourlyCandidates.push(evaluateHourlyThreshold(
+      hourly,
+      bestDaily.dailyThreshold,
+      threshold,
+    ))
+    if ((threshold + 1) % PROGRESS_UPDATE_INTERVAL === 0 || threshold === 100) {
       onProgress({
-        stage: `Refining top candidates at 1% (${index + 1}/${candidates.length})`,
-        percent: candidates.length
-          ? 70 + (index + 1) / candidates.length * 25
-          : 95,
+        stage: `Phase 2/2 · Hourly range candidates (${threshold + 1}/101)`,
+        percent: 52 + (threshold + 1) / 101 * 43,
       })
       await yieldToBrowser()
     }
   }
-
-  const best = [...scoredByKey.values()].sort(compareCandidates)[0]
-  if (!best) throw new Error('No valid volatility thresholds could be calculated.')
-
-  onProgress({ stage: 'Validating on later signals', percent: 97 })
-  await yieldToBrowser()
-  const validation = evaluateCandidate(validationTrades, best).metrics
-  onProgress({ stage: 'Validation complete', percent: 100 })
+  const bestHourly = [...hourlyCandidates].sort((left, right) => (
+    compareHourlyCandidates(left, right, currentThresholds.hourlyThreshold)
+  ))[0]
+  if (!bestHourly) throw new Error('No valid Hourly volatility threshold could be calculated.')
+  const dailyDirectionalAccuracyPercent = bestDaily.directionalAccuracyPercent
+  onProgress({ stage: 'Candle-based optimization complete', percent: 100 })
   return {
-    dailyThreshold: best.dailyThreshold,
-    hourlyThreshold: best.hourlyThreshold,
-    method: 'completed-signals',
-    training: best.metrics,
-    validation,
+    dailyThreshold: bestDaily.dailyThreshold,
+    hourlyThreshold: bestHourly.hourlyThreshold,
+    method: 'price-ranges',
+    dailyOverlapSamples: bestDaily.overlapSamples,
+    dailySamples: daily.sampleCount,
+    dailyDirectionalAccuracyPercent,
+    evaluatedHourlyMoves: hourly.length,
+    longCapturedRangePercent: bestHourly.longCapturedRangePercent,
+    shortCapturedRangePercent: bestHourly.shortCapturedRangePercent,
   }
 }

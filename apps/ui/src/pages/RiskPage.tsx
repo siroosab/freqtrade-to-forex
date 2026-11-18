@@ -421,7 +421,6 @@ export function RiskPage() {
         getOrdersChart(pair, 'H1', hourlyCount),
       ])
       return optimizeAutoSideThresholds(
-        chart,
         dailyChart,
         hourlyChart,
         currentThresholds,
@@ -443,13 +442,16 @@ export function RiskPage() {
   const chartResultMatches = autoSideCalculatorMutation.variables?.pair === selectedPair
     && autoSideCalculatorMutation.variables?.chartTimeframe === timeframe
     && autoSideCalculatorMutation.variables?.chart === chartQuery.data
-  const calculatorResultThresholdsMatch = autoSideCalculatorMutation.data?.method !== 'current-settings'
-    || (autoSideCalculatorMutation.data.dailyThreshold
-      === autoSideCalculatorMutation.variables?.currentThresholds.dailyThreshold
-      && autoSideCalculatorMutation.data.hourlyThreshold
-      === autoSideCalculatorMutation.variables?.currentThresholds.hourlyThreshold
-      && autoSideCalculatorMutation.variables?.currentThresholds.dailyThreshold === autoSideDailyThreshold
-      && autoSideCalculatorMutation.variables?.currentThresholds.hourlyThreshold === autoSideHourlyThreshold)
+  const calculatorResultThresholdsMatch = autoSideCalculatorMutation.data?.method === 'price-ranges'
+    ? autoSideCalculatorMutation.data.dailyThreshold === autoSideDailyThreshold
+      && autoSideCalculatorMutation.data.hourlyThreshold === autoSideHourlyThreshold
+    : autoSideCalculatorMutation.data?.method !== 'current-settings'
+      || (autoSideCalculatorMutation.data.dailyThreshold
+        === autoSideCalculatorMutation.variables?.currentThresholds.dailyThreshold
+        && autoSideCalculatorMutation.data.hourlyThreshold
+        === autoSideCalculatorMutation.variables?.currentThresholds.hourlyThreshold
+        && autoSideCalculatorMutation.variables?.currentThresholds.dailyThreshold === autoSideDailyThreshold
+        && autoSideCalculatorMutation.variables?.currentThresholds.hourlyThreshold === autoSideHourlyThreshold)
   const autoSideCalculation = chartResultMatches
     && calculatorResultThresholdsMatch
     ? {
