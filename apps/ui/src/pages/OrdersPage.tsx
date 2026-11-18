@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getBrokerPositions, getOrders, getOrdersChart, getSetupStatus, type OrderHistoryStatus } from '../api/mockApi'
 import { ForexChart } from '../components/ForexChart'
 import { ChartDataControls } from '../components/ChartDataControls'
@@ -54,18 +54,22 @@ function formatCurrency(value: number, currency: string) {
 function formatTradeDuration(milliseconds: number | null) {
   if (milliseconds === null) return '—'
   const totalMinutes = Math.round(milliseconds / 60_000)
-  const days = Math.floor(totalMinutes / 1440)
-  const hours = Math.floor((totalMinutes % 1440) / 60)
+  const hours = Math.floor(totalMinutes / 60)
   const minutes = totalMinutes % 60
-  if (days) return `${days}d ${hours}h`
-  if (hours) return `${hours}h ${minutes}m`
-  return `${minutes}m`
+  return `${hours}h ${minutes}m`
+}
+
+function tradeDurationMs(openedAt: string | null, closedAt: string | null, now?: number) {
+  const opened = openedAt ? Date.parse(openedAt) : Number.NaN
+  const ended = closedAt ? Date.parse(closedAt) : (now ?? Number.NaN)
+  return Number.isFinite(opened) && Number.isFinite(ended) && ended >= opened ? ended - opened : null
 }
 
 export function OrdersPage() {
   const [status, setStatus] = useState<OrderHistoryStatus>('all')
   const [limit, setLimit] = useState(50)
   const [chartOpen, setChartOpen] = useState(false)
+  const [now, setNow] = useState(() => Date.now())
   const chartDetailsRef = useRef<HTMLDetailsElement>(null)
   const chartSectionRef = useRef<HTMLElement>(null)
   const ordersQuery = useQuery({
@@ -80,6 +84,12 @@ export function OrdersPage() {
     refetchInterval: 15_000,
     retry: false,
   })
+  const openTrades = positionsQuery.data?.open ?? []
+  useEffect(() => {
+    if (openTrades.length === 0) return
+    const interval = window.setInterval(() => setNow(Date.now()), 30_000)
+    return () => window.clearInterval(interval)
+  }, [openTrades.length])
   const availablePairs = useUiStore((state) => state.selectedInstruments)
   const [selectedPair, setSelectedPair] = useState(availablePairs[0] ?? '')
   const pair = selectedPair || availablePairs[0] || ''
@@ -108,9 +118,16 @@ export function OrdersPage() {
   })
   const orders = ordersQuery.data?.orders ?? []
   const closedTrades = positionsQuery.data?.closed ?? []
+  const tradeById = new Map([...openTrades, ...closedTrades].map((trade) => [trade.id, trade]))
   const accountCurrency = positionsQuery.data?.accountCurrency ?? 'USD'
   const tradeStats = (() => {
-    const pnlByPair = new Map<string, number>()
+    const pairTotals = new Map<string, {
+      pnl: number
+      pnlCount: number
+      units: number
+      durationTotal: number
+      durationCount: number
+    }>()
     let realizedPnl = 0
     let financing = 0
     let wins = 0
@@ -121,24 +138,32 @@ export function OrdersPage() {
     let durationCount = 0
 
     for (const trade of closedTrades) {
+      const symbol = trade.symbol || 'Unknown'
+      const pair = pairTotals.get(symbol) ?? { pnl: 0, pnlCount: 0, units: 0, durationTotal: 0, durationCount: 0 }
+      pairTotals.set(symbol, pair)
       const pnl = trade.pnl.trim() ? Number(trade.pnl) : Number.NaN
       if (Number.isFinite(pnl)) {
         realizedPnl += pnl
         scoredTrades += 1
+        pair.pnl += pnl
+        pair.pnlCount += 1
         if (pnl > 0) wins += 1
         else if (pnl < 0) losses += 1
         else breakeven += 1
-        pnlByPair.set(trade.symbol, (pnlByPair.get(trade.symbol) ?? 0) + pnl)
       }
+
+      const units = trade.units.trim() ? Number(trade.units) : Number.NaN
+      if (Number.isFinite(units)) pair.units += Math.abs(units)
 
       const tradeFinancing = trade.financing?.trim() ? Number(trade.financing) : Number.NaN
       if (Number.isFinite(tradeFinancing)) financing += tradeFinancing
 
-      const openedAt = trade.openedAt ? Date.parse(trade.openedAt) : Number.NaN
-      const closedAt = trade.closedAt ? Date.parse(trade.closedAt) : Number.NaN
-      if (Number.isFinite(openedAt) && Number.isFinite(closedAt) && closedAt > openedAt) {
-        durationTotal += closedAt - openedAt
+      const duration = tradeDurationMs(trade.openedAt, trade.closedAt, now)
+      if (duration !== null && duration > 0) {
+        durationTotal += duration
         durationCount += 1
+        pair.durationTotal += duration
+        pair.durationCount += 1
       }
     }
 
@@ -151,13 +176,18 @@ export function OrdersPage() {
       scoredTrades,
       winRate: scoredTrades ? (wins / scoredTrades) * 100 : 0,
       averageDuration: durationCount ? durationTotal / durationCount : null,
-      pairs: [...pnlByPair.entries()]
-        .map(([symbol, pnl]) => ({ symbol, pnl }))
-        .sort((left, right) => Math.abs(right.pnl) - Math.abs(left.pnl))
-        .slice(0, 8),
+      pairs: [...pairTotals.entries()]
+        .filter(([, pair]) => pair.pnlCount > 0)
+        .map(([symbol, pair]) => ({ symbol, pnl: pair.pnl, units: pair.units }))
+        .sort((left, right) => Math.abs(right.pnl) - Math.abs(left.pnl)),
+      durationPairs: [...pairTotals.entries()]
+        .filter(([, pair]) => pair.durationCount > 0)
+        .map(([symbol, pair]) => ({ symbol, averageDuration: pair.durationTotal / pair.durationCount }))
+        .sort((left, right) => right.averageDuration - left.averageDuration),
     }
   })()
   const maxPairPnl = Math.max(1, ...tradeStats.pairs.map((item) => Math.abs(item.pnl)))
+  const maxPairDuration = Math.max(1, ...tradeStats.durationPairs.map((item) => item.averageDuration))
   const scoredTradeCount = tradeStats.scoredTrades
   const winShare = scoredTradeCount ? (tradeStats.wins / scoredTradeCount) * 100 : 0
   const lossShare = scoredTradeCount ? (tradeStats.losses / scoredTradeCount) * 100 : 0
@@ -244,43 +274,74 @@ export function OrdersPage() {
             </div>
 
             <div className="trade-analysis-grid">
-              <section className="trade-pair-analysis" aria-labelledby="trade-pair-title">
-                <div className="trade-chart-heading">
-                  <div>
-                    <h4 id="trade-pair-title">Realized P/L by pair</h4>
-                    <p>Closed positions · strongest net results first</p>
+              <div className="trade-primary-analysis">
+                <section className="trade-pair-analysis" aria-labelledby="trade-pair-title">
+                  <div className="trade-chart-heading">
+                    <div>
+                      <h4 id="trade-pair-title">Realized P/L by pair</h4>
+                      <p>Closed positions · strongest net results first</p>
+                    </div>
+                    <span className="trade-chart-unit">{accountCurrency}</span>
                   </div>
-                  <span className="trade-chart-unit">{accountCurrency}</span>
-                </div>
-                {tradeStats.pairs.length ? (
-                  <div
-                    className="trade-pair-chart"
-                    role="img"
-                    aria-label={`Realized profit and loss by pair: ${tradeStats.pairs.map(({ symbol, pnl }) => `${symbol}, ${formatCurrency(pnl, accountCurrency)}`).join('; ')}`}
-                  >
-                    {tradeStats.pairs.map(({ symbol, pnl }) => (
-                      <div className="trade-pair-row" key={symbol}>
-                        <span className="trade-pair-symbol">{symbol}</span>
-                        <div className="trade-pair-track" aria-hidden="true">
-                          {pnl !== 0 && (
-                            <span className={`trade-pair-bar ${pnl > 0 ? 'positive' : 'negative'}`} style={{ width: `${(Math.abs(pnl) / maxPairPnl) * 50}%` }} />
-                          )}
+                  {tradeStats.pairs.length ? (
+                    <div
+                      className="trade-pair-chart"
+                      role="img"
+                      aria-label={`Realized profit and loss by pair: ${tradeStats.pairs.map(({ symbol, pnl, units }) => `${symbol}, ${formatCurrency(pnl, accountCurrency)}, ${units.toLocaleString()} units`).join('; ')}`}
+                    >
+                      {tradeStats.pairs.map(({ symbol, pnl, units }) => (
+                        <div className="trade-pair-row" key={symbol}>
+                          <span className="trade-pair-name">
+                            <span className="trade-pair-symbol">{symbol}</span>
+                            <span className="trade-pair-volume" title={`${units.toLocaleString(undefined, { maximumFractionDigits: 2 })} total units traded`}>
+                              {units.toLocaleString(undefined, { maximumFractionDigits: 2 })} units
+                            </span>
+                          </span>
+                          <div className="trade-pair-track" aria-hidden="true">
+                            {pnl !== 0 && (
+                              <span className={`trade-pair-bar ${pnl > 0 ? 'positive' : 'negative'}`} style={{ width: `${(Math.abs(pnl) / maxPairPnl) * 50}%` }} />
+                            )}
+                          </div>
+                          <span className={`trade-pair-value ${pnl > 0 ? 'positive' : pnl < 0 ? 'negative' : ''}`}>
+                            {formatCurrency(pnl, accountCurrency)}
+                          </span>
                         </div>
-                        <span className={`trade-pair-value ${pnl > 0 ? 'positive' : pnl < 0 ? 'negative' : ''}`}>
-                          {formatCurrency(pnl, accountCurrency)}
-                        </span>
+                      ))}
+                      <div className="trade-pair-axis" aria-hidden="true">
+                        <span />
+                        <div><span>Loss</span><span>0</span><span>Profit</span></div>
+                        <span />
                       </div>
-                    ))}
-                    <div className="trade-pair-axis" aria-hidden="true">
-                      <span />
-                      <div><span>Loss</span><span>0</span><span>Profit</span></div>
-                      <span />
+                    </div>
+                  ) : (
+                    <p className="trade-chart-empty">No valid realized P/L values are available.</p>
+                  )}
+                </section>
+
+                <section className="trade-duration-analysis" aria-labelledby="trade-duration-title">
+                  <div className="trade-chart-heading">
+                    <div>
+                      <h4 id="trade-duration-title">Average duration by pair</h4>
+                      <p>Closed positions · longest average hold first</p>
                     </div>
                   </div>
-                ) : (
-                  <p className="trade-chart-empty">No valid realized P/L values are available.</p>
-                )}
-              </section>
+                  {tradeStats.durationPairs.length ? (
+                    <div className="trade-duration-chart" role="img" aria-label={`Average trade duration by pair: ${tradeStats.durationPairs.map(({ symbol, averageDuration }) => `${symbol}, ${formatTradeDuration(averageDuration)}`).join('; ')}`}>
+                      {tradeStats.durationPairs.map(({ symbol, averageDuration }) => (
+                        <div className="trade-duration-row" key={symbol}>
+                          <span className="trade-duration-pair">{symbol}</span>
+                          <div className="trade-duration-track" aria-hidden="true">
+                            <span style={{ width: `${(averageDuration / maxPairDuration) * 100}%` }} />
+                          </div>
+                          <span className="trade-duration-value">{formatTradeDuration(averageDuration)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="trade-chart-empty">Trade open and close times are not available for comparison.</p>
+                  )}
+                </section>
+              </div>
 
               <section className="trade-outcome-analysis" aria-labelledby="trade-outcome-title">
                 <div className="trade-chart-heading">
@@ -419,6 +480,7 @@ export function OrdersPage() {
                         <th>Volume</th>
                         <th>Status</th>
                         <th>Created</th>
+                        <th>Duration</th>
                         <th>P/L</th>
                         <th>Risk</th>
                       </tr>
@@ -453,6 +515,18 @@ export function OrdersPage() {
                             <span className="orders-status-reason">{orderStatusDescription(order)}</span>
                           </td>
                           <td>{order.createdAt ? new Date(order.createdAt).toLocaleString() : '—'}</td>
+                          <td className="orders-duration-cell">
+                            {order.source !== 'trade'
+                              ? '—'
+                              : positionsQuery.isError
+                                ? 'Unavailable'
+                                : (() => {
+                                  const trade = tradeById.get(order.id)
+                                  return trade
+                                    ? formatTradeDuration(tradeDurationMs(trade.openedAt, trade.closedAt, trade.status === 'open' ? now : undefined))
+                                    : '—'
+                                })()}
+                          </td>
                           <td className={`order-pnl ${order.pnl === null ? 'neutral' : Number(order.pnl) > 0 ? 'positive' : Number(order.pnl) < 0 ? 'negative' : 'neutral'}`}>
                             {formatPnl(order.pnl, order.pnlCurrency)}
                           </td>

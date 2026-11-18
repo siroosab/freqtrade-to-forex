@@ -1812,8 +1812,14 @@
 }
 
 .orders-history-table {
-  min-width: 1040px;
+  min-width: 1180px;
   font-variant-numeric: tabular-nums;
+}
+
+.orders-duration-cell {
+  color: var(--terminal-text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .orders-strategy-cell {
@@ -10097,9 +10103,21 @@
   gap: 24px;
 }
 
+.trade-primary-analysis {
+  display: grid;
+  min-width: 0;
+  gap: 24px;
+}
+
 .trade-pair-analysis,
 .trade-outcome-analysis {
   min-width: 0;
+}
+
+.trade-pair-name {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
 }
 
 .trade-chart-heading {
@@ -10130,8 +10148,11 @@
 
 .trade-pair-chart {
   display: grid;
+  max-height: 340px;
   gap: 10px;
+  overflow-y: auto;
   direction: ltr;
+  overscroll-behavior: contain;
 }
 
 .trade-pair-row {
@@ -10145,6 +10166,15 @@
   overflow: hidden;
   color: var(--terminal-text);
   font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trade-pair-volume {
+  overflow: hidden;
+  color: var(--terminal-muted);
+  font-size: 0.61rem;
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -10206,6 +10236,61 @@
 .trade-pair-axis > div {
   display: flex;
   justify-content: space-between;
+}
+
+.trade-duration-analysis {
+  padding-top: 18px;
+  border-top: 1px solid var(--terminal-line);
+}
+
+.trade-duration-chart {
+  display: grid;
+  max-height: 340px;
+  gap: 10px;
+  overflow-y: auto;
+  direction: ltr;
+  overscroll-behavior: contain;
+}
+
+.trade-duration-row {
+  position: sticky;
+  bottom: 0;
+  padding: 3px 0;
+  background: var(--terminal-canvas);
+  display: grid;
+  grid-template-columns: minmax(66px, 0.7fr) minmax(100px, 1.8fr) minmax(100px, 0.9fr);
+  align-items: center;
+  gap: 10px;
+}
+
+.trade-duration-pair {
+  overflow: hidden;
+  color: var(--terminal-text);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trade-duration-track {
+  height: 9px;
+  background: var(--terminal-raised);
+}
+
+.trade-duration-track > span {
+  display: block;
+  height: 100%;
+  background: var(--terminal-accent);
+}
+
+.trade-duration-value {
+  overflow: hidden;
+  color: var(--terminal-text);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .trade-outcome-analysis {
@@ -10429,7 +10514,16 @@
     gap: 7px;
   }
 
+  .trade-duration-row {
+    grid-template-columns: 62px minmax(70px, 1fr) minmax(83px, 0.9fr);
+    gap: 7px;
+  }
+
   .trade-pair-value {
+    font-size: 0.66rem;
+  }
+
+  .trade-duration-value {
     font-size: 0.66rem;
   }
 
