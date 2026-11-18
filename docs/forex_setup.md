@@ -211,8 +211,14 @@ calculation, activation, pause, and resume.
 An existing fixed stop remains in place until an adverse reversal qualifies.
 A trade with no fixed stop receives an emergency fixed stop while waiting.
 If the quote is not tradeable, no protection change is submitted. The
-account-wide **Global Stop Loss** distance now defaults to 25 pips; its
-enabled/disabled setting is unchanged.
+account-wide **Global Stop Loss** distance defaults to 50 pips; its
+enabled/disabled setting is unchanged. For trades protected by this fixed
+global stop, when executable price comes within 10 pips of the original stop
+and the Daily + hourly filter approves the trade's direction or reports a
+neutral daily position, the stop is moved 15 pips farther from entry once per
+trade. The **Global stop loss extended** email event can be enabled in Email
+delivery settings, and the dashboard marks the updated stop as **Fixed SL ·
+Updated (+15 pips)**.
 
 Dashboard **Trade monitor** labels fixed and trailing protection separately,
 shows the active stop and trailing gap, and displays the latest broker-data

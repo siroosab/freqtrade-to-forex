@@ -29,6 +29,7 @@ EMAIL_EVENT_TYPES = (
     "manual_order_failed",
     "manual_trade_closed",
     "trailing_direction_changed",
+    "global_stop_loss_extended",
 )
 
 EMAIL_DUPLICATE_WINDOW_SECONDS = 30 * 60

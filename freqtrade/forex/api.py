@@ -113,6 +113,7 @@ from freqtrade.forex.trailing_manager import (
     PeakProtectionDecision,
     best_favorable_price,
     favorable_profit_pips,
+    global_stop_loss_extension_price,
     near_peak_profit_protection,
     position_protection_update,
     trailing_direction_action,
@@ -2550,6 +2551,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "source": source,
             "clientOrderId": client_order_id or None,
         }
+        trade_states = app.state.trailing_direction_state.get("trades", {})
+        trade_state = (
+            trade_states.get(str(trade.get("id", "")))
+            if isinstance(trade_states, dict)
+            else None
+        )
+        if not closed and isinstance(trade_state, dict):
+            row["stopLossExtended"] = (
+                trade_state.get("globalStopLossExtended") is True
+            )
         management = app.state.trailing_management_status.get(str(trade.get("id", "")))
         monitor_task = getattr(app.state, "open_trade_trailing_monitor_task", None)
         monitor_stopped = monitor_task is not None and monitor_task.done()
@@ -3302,7 +3313,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "trailingProfitBufferPips": "2",
             "trailingTimeCycleHours": 24,
             "globalStopLossEnabled": False,
-            "globalStopLossPips": "25",
+            "globalStopLossPips": "50",
         }
 
     def load_portfolio_risk_state() -> dict[str, object]:
@@ -3318,9 +3329,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     raise HTTPException(status_code=500, detail="Portfolio risk configuration is unavailable") from exc
             if not isinstance(loaded, dict):
                 loaded = {}
-            if str(loaded.get("globalStopLossPips", "")) == "50":
-                loaded["globalStopLossPips"] = "25"
-                save_portfolio_risk_state(loaded)
             if "trailingActivationOffsetPips" not in loaded:
                 loaded["trailingActivationOffsetPips"] = loaded.get(
                     "trailingProfitBufferPips", defaults["trailingActivationOffsetPips"]
@@ -10462,6 +10470,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             app.state.trailing_direction_retry_after.pop(instrument_name, None)
             return {
                 "approvedSide": analysis["approvedSide"],
+                "dailyIsNeutral": analysis["dailyIsNeutral"],
                 "enabled": True,
                 "dailyPositionPercent": analysis["dailyPositionPercent"],
                 "hourlyPositionPercent": analysis["hourlyPositionPercent"],
@@ -10779,6 +10788,85 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         ),
                                     })
                                     persist_trailing_direction_state()
+
+                                if config["globalStopLossEnabled"]:
+                                    extended_stop = global_stop_loss_extension_price(
+                                        trade,
+                                        quote,
+                                        instrument,
+                                        configured_distance_pips=Decimal(
+                                            str(config["globalStopLossPips"])
+                                        ),
+                                        filter_direction=current_direction,
+                                        daily_is_neutral=(
+                                            isinstance(filter_state, dict)
+                                            and filter_state.get("dailyIsNeutral") is True
+                                        ),
+                                        already_extended=(
+                                            trade_state.get("globalStopLossExtended") is True
+                                        ),
+                                    )
+                                    if extended_stop is not None:
+                                        await client.modify_trade_orders(
+                                            trade_id,
+                                            stop_loss_price=extended_stop,
+                                        )
+                                        extension_pips = Decimal(15)
+                                        updated_distance_pips = (
+                                            Decimal(str(config["globalStopLossPips"]))
+                                            + extension_pips
+                                        )
+                                        trade_state.update(
+                                            {
+                                                "globalStopLossExtended": True,
+                                                "globalStopLossOriginalPips": str(
+                                                    config["globalStopLossPips"]
+                                                ),
+                                                "globalStopLossExtensionPips": str(
+                                                    extension_pips
+                                                ),
+                                                "globalStopLossExtendedPips": str(
+                                                    updated_distance_pips
+                                                ),
+                                                "globalStopLossPrice": extended_stop,
+                                                "globalStopLossExtendedAt": now.isoformat(),
+                                                "fixedStopPrice": extended_stop,
+                                            }
+                                        )
+                                        trade["stopLossOrder"] = {"price": extended_stop}
+                                        persist_trailing_direction_state()
+                                        extension_details = {
+                                            "Pair": instrument_name.replace("_", "/"),
+                                            "Trade ID": trade_id,
+                                            "Side": trade_side,
+                                            "Original stop (pips)": str(
+                                                config["globalStopLossPips"]
+                                            ),
+                                            "Updated stop (pips)": str(
+                                                updated_distance_pips
+                                            ),
+                                            "Extension (pips)": str(extension_pips),
+                                            "Updated stop price": extended_stop,
+                                            "Filter direction": (
+                                                "NEUTRAL"
+                                                if isinstance(filter_state, dict)
+                                                and filter_state.get("dailyIsNeutral") is True
+                                                else current_direction
+                                            ),
+                                            "Time": now.isoformat(),
+                                        }
+                                        record_audit_event(
+                                            "positions.global_stop_loss.extended",
+                                            details=extension_details,
+                                            username="system",
+                                            role="system",
+                                            allowed=True,
+                                        )
+                                        queue_email_notification(
+                                            "global_stop_loss_extended",
+                                            "Global stop loss extended",
+                                            extension_details,
+                                        )
 
                                 previous_peak_value = trade_state.get("bestFavorablePrice")
                                 previous_peak = None

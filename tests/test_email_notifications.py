@@ -50,6 +50,7 @@ def test_auto_side_rejection_email_is_enabled_by_default_and_for_existing_settin
     settings = default_email_notification_settings()
     assert settings["events"]["auto_side_rejected"] is True
     assert settings["events"]["trailing_direction_changed"] is False
+    assert settings["events"]["global_stop_loss_extended"] is False
 
     path = tmp_path / "email-notifications.json"
     path.write_text(
@@ -66,6 +67,7 @@ def test_auto_side_rejection_email_is_enabled_by_default_and_for_existing_settin
     loaded = load_email_notification_settings(path)
 
     assert loaded["events"]["auto_side_rejected"] is True
+    assert loaded["events"]["global_stop_loss_extended"] is False
 
 
 def test_filled_order_result_includes_opened_trade_id():

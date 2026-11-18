@@ -1060,6 +1060,11 @@ def test_broker_positions_returns_open_and_closed_trade_details(monkeypatch):
         },
     )
     monkeypatch.setitem(
+        app.state.trailing_direction_state["trades"],
+        "open-1",
+        {"globalStopLossExtended": True},
+    )
+    monkeypatch.setitem(
         app.state.trailing_recovery_status,
         "closed-1",
         {
@@ -1091,6 +1096,7 @@ def test_broker_positions_returns_open_and_closed_trade_details(monkeypatch):
     assert payload["open"][0]["trailingRecovery"]["pnlChange"] == "7.00"
     assert payload["open"][0]["trailingManagement"]["reasonCode"] == "profit_trailing_active"
     assert payload["open"][0]["trailingManagement"]["brokerGapPips"] == "3.5"
+    assert payload["open"][0]["stopLossExtended"] is True
     assert payload["open"][0]["manual"] is True
     assert payload["open"][0]["stopLoss"] == "1.0895"
     assert payload["closed"][0]["side"] == "SELL"
@@ -3699,6 +3705,158 @@ def test_account_trailing_monitor_responds_to_volatility_direction_reversals(
     assert saved_state["trades"]["manual-long"]["direction"] == (
         "SHORT" if scenario == "activate" else "LONG"
     )
+
+
+def test_global_stop_loss_extends_once_when_daily_filter_is_neutral(
+    monkeypatch,
+    tmp_path,
+):
+    opened_at = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    trade = {
+        "id": "global-stop-long",
+        "instrument": "EUR_USD",
+        "currentUnits": "1000",
+        "price": "1.1000",
+        "unrealizedPL": "-40",
+        "openTime": opened_at,
+        "stopLossOrder": {"price": "1.09500"},
+        "clientExtensions": {"id": "manual-ui-global-stop"},
+    }
+    modifications = []
+
+    class FakeClient:
+        def __init__(self, token, account_id, environment):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def get_open_trades(self):
+            return [trade]
+
+        async def get_prices(self, instruments):
+            return [
+                SimpleNamespace(
+                    instrument="EUR_USD",
+                    time=opened_at,
+                    bid=Decimal("1.0960"),
+                    ask=Decimal("1.0962"),
+                    midpoint=Decimal("1.0961"),
+                    spread=Decimal("0.0002"),
+                    tradeable=True,
+                )
+            ]
+
+        async def get_instruments(self, instruments):
+            return [
+                OandaInstrument.from_payload(
+                    {
+                        "name": "EUR_USD",
+                        "pipLocation": -4,
+                        "displayPrecision": 5,
+                        "tradeUnitsPrecision": 0,
+                        "minimumTradeSize": "1",
+                        "minimumTrailingStopDistance": "0.0002",
+                    }
+                )
+            ]
+
+        async def get_candles(
+            self,
+            instrument,
+            granularity,
+            *,
+            count=None,
+            from_time=None,
+            to_time=None,
+            price="M",
+        ):
+            step = timedelta(days=1) if granularity == "D" else timedelta(hours=1)
+            if granularity in {"D", "H1"}:
+                start = datetime.now(UTC) - step * count
+                return [
+                    SimpleNamespace(
+                        time=(start + step * index).isoformat(),
+                        complete=True,
+                        open=Decimal("1.1000"),
+                        high=Decimal("1.1100"),
+                        low=Decimal("1.0900"),
+                        close=Decimal("1.1000"),
+                        volume=1,
+                    )
+                    for index in range(count)
+                ]
+            return [
+                SimpleNamespace(
+                    time=opened_at,
+                    complete=True,
+                    high=Decimal("1.1000"),
+                    low=Decimal("1.0950"),
+                    close=Decimal("1.0960"),
+                )
+            ]
+
+        async def modify_trade_orders(
+            self,
+            trade_id,
+            *,
+            stop_loss_price=None,
+            take_profit_price=None,
+            trailing_stop_loss_distance=None,
+            instrument=None,
+        ):
+            modifications.append((trade_id, stop_loss_price))
+            return {"lastTransactionID": "global-stop-extension"}
+
+    portfolio_path = tmp_path / "portfolio-risk.json"
+    risk_path = tmp_path / "risk-config.json"
+    direction_state_path = tmp_path / "trailing-direction-state.json"
+    portfolio_path.write_text(
+        json.dumps({"globalStopLossEnabled": True, "globalStopLossPips": "50"}),
+        encoding="utf-8",
+    )
+    risk_path.write_text(
+        json.dumps({
+            "EUR/USD": {
+                "pair": "EUR/USD",
+                "side": "AUTO",
+                "autoSideDailyThresholdPercent": 10,
+                "autoSideHourlyThresholdPercent": 50,
+            }
+        }),
+        encoding="utf-8",
+    )
+    direction_state_path.write_text(
+        json.dumps({"calculations": {}, "trades": {}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(portfolio_path))
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
+    monkeypatch.setattr(forex_api, "OandaClient", FakeClient)
+    monkeypatch.setattr(
+        forex_api,
+        "OandaSettings",
+        SimpleNamespace(from_environment=lambda: SimpleNamespace(
+            token="token",
+            account_id="account",
+            environment=SimpleNamespace(value="practice"),
+        )),
+    )
+
+    with TestClient(create_app(tmp_path / "global-stop-extension.sqlite")):
+        deadline = time.monotonic() + 3
+        while not modifications and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    assert modifications == [("global-stop-long", "1.09350")]
+    saved_trade_state = json.loads(direction_state_path.read_text(encoding="utf-8"))[
+        "trades"
+    ]["global-stop-long"]
+    assert saved_trade_state["globalStopLossExtended"] is True
+    assert saved_trade_state["globalStopLossExtendedPips"] == "65"
 
 
 def test_non_auto_trailing_calculates_thresholds_once_without_changing_allowed_side(

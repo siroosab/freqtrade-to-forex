@@ -40,6 +40,64 @@ class SwingStructureAnalysis:
     approved_side: str | None
 
 
+def global_stop_loss_extension_price(
+    trade: dict[str, Any],
+    quote: OandaPrice,
+    instrument: OandaInstrument,
+    *,
+    configured_distance_pips: Decimal,
+    filter_direction: str | None,
+    daily_is_neutral: bool,
+    already_extended: bool,
+) -> str | None:
+    if already_extended or trade.get("trailingStopLossOrder"):
+        return None
+    side_units = Decimal(str(trade.get("currentUnits", "0")))
+    if not side_units:
+        return None
+    trade_side = "LONG" if side_units > 0 else "SHORT"
+    if filter_direction != trade_side and not daily_is_neutral:
+        return None
+    stop_order = trade.get("stopLossOrder")
+    if not isinstance(stop_order, dict) or stop_order.get("price") is None:
+        return None
+
+    entry_price = Decimal(str(trade.get("price", "")))
+    stop_price = Decimal(str(stop_order["price"]))
+    if (
+        not entry_price.is_finite()
+        or entry_price <= 0
+        or not stop_price.is_finite()
+        or stop_price <= 0
+        or not configured_distance_pips.is_finite()
+        or configured_distance_pips <= 0
+    ):
+        raise ValueError("Global stop-loss extension received invalid trade prices")
+
+    precision_step = Decimal(1).scaleb(-instrument.display_precision)
+    is_long = trade_side == "LONG"
+    stop_rounding = ROUND_FLOOR if is_long else ROUND_CEILING
+    original_distance = configured_distance_pips * instrument.pip_size
+    original_stop = entry_price + (original_distance if not is_long else -original_distance)
+    original_stop = original_stop.quantize(precision_step, rounding=stop_rounding)
+    if stop_price != original_stop:
+        return None
+
+    executable_price = quote.bid if is_long else quote.ask
+    distance_to_stop_pips = (
+        (executable_price - stop_price) if is_long else (stop_price - executable_price)
+    ) / instrument.pip_size
+    if not Decimal(0) < distance_to_stop_pips <= Decimal(10):
+        return None
+
+    extended_distance = (configured_distance_pips + Decimal(15)) * instrument.pip_size
+    extended_stop = entry_price + (extended_distance if not is_long else -extended_distance)
+    extended_stop = extended_stop.quantize(precision_step, rounding=stop_rounding)
+    if extended_stop <= 0:
+        raise ValueError("Global stop-loss extension produced an invalid stop price")
+    return format(extended_stop, f".{instrument.display_precision}f")
+
+
 def _confirmed_swing_direction(candles: pd.DataFrame) -> str | None:
     if candles.empty:
         return None

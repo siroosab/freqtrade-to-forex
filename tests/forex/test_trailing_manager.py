@@ -5,10 +5,11 @@ import pytest
 
 from freqtrade.forex.models import OandaInstrument, OandaPrice
 from freqtrade.forex.trailing_manager import (
-    analyze_swing_structure,
     adaptive_trailing_distance,
+    analyze_swing_structure,
     best_favorable_price,
     favorable_profit_pips,
+    global_stop_loss_extension_price,
     near_peak_profit_protection,
     position_protection_update,
     trailing_direction_action,
@@ -48,6 +49,60 @@ def _swing_candles(direction: str) -> pd.DataFrame:
         "high": highs,
         "low": lows,
     })
+
+
+@pytest.mark.parametrize(
+    (
+        "trade_side",
+        "bid",
+        "ask",
+        "filter_direction",
+        "daily_is_neutral",
+        "already_extended",
+        "expected",
+    ),
+    [
+        ("LONG", "1.0960", "1.0962", "LONG", False, False, "1.09350"),
+        ("SHORT", "1.1038", "1.1040", "SHORT", False, False, "1.10650"),
+        ("LONG", "1.0960", "1.0962", None, True, False, "1.09350"),
+        ("LONG", "1.09601", "1.09621", "LONG", False, False, None),
+        ("LONG", "1.0960", "1.0962", "SHORT", False, False, None),
+        ("LONG", "1.0960", "1.0962", None, False, False, None),
+        ("LONG", "1.0960", "1.0962", "LONG", False, True, None),
+    ],
+)
+def test_global_stop_loss_extension_requires_near_aligned_unextended_position(
+    instrument: OandaInstrument,
+    trade_side: str,
+    bid: str,
+    ask: str,
+    filter_direction: str | None,
+    daily_is_neutral: bool,
+    already_extended: bool,
+    expected: str | None,
+) -> None:
+    is_long = trade_side == "LONG"
+    trade = {
+        "currentUnits": "1000" if is_long else "-1000",
+        "price": "1.1000",
+        "stopLossOrder": {"price": "1.0950" if is_long else "1.1050"},
+    }
+    quote = OandaPrice(
+        instrument="EUR_USD",
+        time="2026-10-13T12:00:00Z",
+        bid=Decimal(bid),
+        ask=Decimal(ask),
+    )
+
+    assert global_stop_loss_extension_price(
+        trade,
+        quote,
+        instrument,
+        configured_distance_pips=Decimal(50),
+        filter_direction=filter_direction,
+        daily_is_neutral=daily_is_neutral,
+        already_extended=already_extended,
+    ) == expected
 
 
 @pytest.mark.parametrize("direction", ["LONG", "SHORT"])

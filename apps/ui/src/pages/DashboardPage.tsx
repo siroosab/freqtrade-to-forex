@@ -1666,7 +1666,9 @@ export function DashboardPage() {
                               ? 'Trailing SL · Active'
                               : position.stopLossType === 'none' || (!position.stopLossType && !position.stopLoss)
                                 ? 'No stop'
-                                : 'Fixed SL'}
+                                : position.stopLossExtended
+                                  ? 'Fixed SL · Updated (+15 pips)'
+                                  : 'Fixed SL'}
                           </span>
                           <strong>{position.stopLoss ?? '—'}</strong>
                           {position.stopLossType === 'trailing' && position.trailingStopDistance && (

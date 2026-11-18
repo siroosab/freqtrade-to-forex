@@ -913,7 +913,7 @@ export function RiskPage() {
                 </span>
               </label>
               <p className="portfolio-risk-global-stop-note">
-                This setting affects new entries only. Changing protection on an open trade remains specific to that trade.
+                When enabled, the default is 50 pips. If a trade comes within 10 pips of this stop while the volatility filter is aligned or neutral, it is extended once by 15 pips.
               </p>
             </section>
             <div className="portfolio-risk-control portfolio-risk-price-control">

@@ -137,7 +137,7 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         assert initial.json()["orderBookLevel"] == 1
         assert initial.json()["trailingProfitBufferPips"] == "2"
         assert initial.json()["globalStopLossEnabled"] is False
-        assert initial.json()["globalStopLossPips"] == "25"
+        assert initial.json()["globalStopLossPips"] == "50"
 
         headers = _auth_headers(client)
         saved = client.post(
@@ -206,7 +206,7 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
     assert after_restart.json()["globalStopLossPips"] == "65.5"
 
 
-def test_legacy_global_stop_loss_default_is_migrated_to_25_pips(
+def test_legacy_global_stop_loss_distance_of_50_pips_is_preserved(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -222,8 +222,8 @@ def test_legacy_global_stop_loss_default_is_migrated_to_25_pips(
 
     assert response.status_code == 200
     assert response.json()["globalStopLossEnabled"] is True
-    assert response.json()["globalStopLossPips"] == "25"
-    assert json.loads(config_path.read_text(encoding="utf-8"))["globalStopLossPips"] == "25"
+    assert response.json()["globalStopLossPips"] == "50"
+    assert json.loads(config_path.read_text(encoding="utf-8"))["globalStopLossPips"] == "50"
 
 
 def test_global_stop_loss_is_attached_to_new_manual_market_orders(
