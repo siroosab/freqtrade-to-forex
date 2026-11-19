@@ -1876,8 +1876,8 @@ def test_hyperopt_approval_flows_into_chart_strategy(
         lambda: SimpleNamespace(
             token="token",
             account_id="account",
-            environment="practice",
-            execution_mode="hyperopt",
+            environment="live",
+            execution_mode="live",
             risk_fraction="0.01",
         ),
     )
