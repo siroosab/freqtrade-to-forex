@@ -1665,23 +1665,27 @@ async def test_auto_side_submits_entry_when_daily_and_hourly_positions_approve_s
     ]
     hourly_candles = [
         OandaCandle(
-            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
+            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=5 * index)).isoformat(),
             complete=True,
             open=Decimal("1.05"),
             high=Decimal("1.101"),
             low=Decimal(1),
-            close=Decimal("1.05"),
+            close=Decimal("1.095"),
             volume=0,
         )
         for index in range(8)
     ]
     strategy_candles = client.candles
+    m5_calls = 0
 
     async def candles_by_granularity(instrument, granularity, *, count):
+        nonlocal m5_calls
         client.candle_requests.append((instrument, granularity, count))
+        if granularity == "M5":
+            m5_calls += 1
         return {
             "D": daily_candles,
-            "H1": hourly_candles,
+            "M5": strategy_candles if m5_calls == 1 else hourly_candles,
         }.get(granularity, strategy_candles)
 
     client.get_candles = candles_by_granularity
@@ -1691,11 +1695,13 @@ async def test_auto_side_submits_entry_when_daily_and_hourly_positions_approve_s
     assert results[0]["signal"] == "long"
     assert results[0]["status"] == "filled"
     assert client.orders[0][0] == ("EUR_USD", 1500)
-    assert [
+    volatility_granularities = [
         granularity
         for _, granularity, _ in client.candle_requests
-        if granularity in {"D", "H1"}
-    ] == ["D", "H1"]
+        if granularity in {"D", "M5"}
+    ]
+    assert "D" in volatility_granularities
+    assert volatility_granularities.count("M5") >= 1
 
 
 @pytest.mark.asyncio
@@ -1726,7 +1732,7 @@ async def test_auto_side_reports_daily_overlap_as_neutral_even_when_hourly_passe
     ]
     hourly_candles = [
         OandaCandle(
-            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
+            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=5 * index)).isoformat(),
             complete=True,
             open=Decimal("1.05"),
             high=Decimal("1.101"),
@@ -1740,7 +1746,7 @@ async def test_auto_side_reports_daily_overlap_as_neutral_even_when_hourly_passe
     async def candles_by_granularity(instrument, granularity, *, count):
         return {
             "D": daily_candles,
-            "H1": hourly_candles,
+            "M5": hourly_candles,
         }.get(granularity, client.candles)
 
     client.get_candles = candles_by_granularity

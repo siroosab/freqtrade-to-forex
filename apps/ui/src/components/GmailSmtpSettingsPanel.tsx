@@ -27,7 +27,7 @@ const emailEventDetails: Record<EmailNotificationEvent, { icon: string; title: s
   auto_side_rejected: {
     icon: '🧭',
     title: 'Auto side rejected a signal',
-    description: 'An automatic entry was blocked because the daily and hourly volatility positions did not approve its direction.',
+    description: 'An automatic entry was blocked because the daily and 5-minute volatility positions did not approve its direction.',
   },
   auto_execution_error: {
     icon: '🚨',
@@ -62,7 +62,7 @@ const emailEventDetails: Record<EmailNotificationEvent, { icon: string; title: s
   trailing_direction_changed: {
     icon: '🧭',
     title: 'Trailing volatility direction changed',
-    description: 'Automatic threshold calculation and trailing activation, pause, or resume when the daily/hourly filter changes direction.',
+    description: 'Automatic threshold calculation and trailing activation, pause, or resume when the daily/5-minute filter changes direction.',
   },
   global_stop_loss_extended: {
     icon: '🛡️',

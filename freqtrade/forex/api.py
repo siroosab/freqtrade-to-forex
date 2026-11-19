@@ -2027,14 +2027,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     if isinstance(daily_position, (int, float))
                                     else "Unavailable"
                                 ),
-                                "Hourly position": (
+                                "5-minute position": (
                                     f"{hourly_position:.1f}%"
                                     if isinstance(hourly_position, (int, float))
                                     else "Unavailable"
                                 ),
                                 "Reason": result.get(
                                     "reason",
-                                    "The daily and hourly volatility thresholds did not approve the signal.",
+                                    "The daily and 5-minute volatility thresholds did not approve the signal.",
                                 ),
                                 "Time": state["lastCycleAt"],
                             },
@@ -3773,7 +3773,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     await client.get_candles(instrument, "D", count=30)
                 )
                 hourly_candles = _candle_frame(
-                    await client.get_candles(instrument, "H1", count=500)
+                    await client.get_candles(instrument, "M5", count=500)
                 )
                 prices = await client.get_prices((instrument,))
                 if not prices:
@@ -5447,7 +5447,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "elapsedSeconds": elapsed_seconds,
                 "nextMarketOpenAt": None,
                 "message": (
-                    "The Pair Daily + hourly AUTO filter controls trailing activation. "
+                    "The Pair Daily + 5-minute AUTO filter controls trailing activation. "
                     "It starts on an approved adverse direction while the loss remains below 50 pips."
                 ),
             }
@@ -10453,13 +10453,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 return {
                     "approvedSide": None,
                     "enabled": False,
-                    "source": "Pair Daily + hourly filter is not set to AUTO",
+                    "source": "Pair Daily + 5-minute filter is not set to AUTO",
                 }
             daily = completed_candle_frame(
                 await client.get_candles(instrument_name, "D", count=30)
             )
             hourly = completed_candle_frame(
-                await client.get_candles(instrument_name, "H1", count=500)
+                await client.get_candles(instrument_name, "M5", count=500)
             )
             analysis = analyze_volatility_side(
                 daily,
@@ -10477,7 +10477,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "hourlyPositionPercent": analysis["hourlyPositionPercent"],
                 "dailyThresholdPercent": analysis["dailyThresholdPercent"],
                 "hourlyThresholdPercent": analysis["hourlyThresholdPercent"],
-                "source": "Pair Daily + hourly filter",
+                "source": "Pair Daily + 5-minute filter",
             }
 
         async def close_near_peak_profitable_trade(
@@ -10721,14 +10721,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             instrument_name
                                         ] = stdlib_time.monotonic() + 300
                                         logger.warning(
-                                            "Pair Daily + hourly trailing filter unavailable "
+                                            "Pair Daily + 5-minute trailing filter unavailable "
                                             "for %s: %s",
                                             instrument_name,
                                             exc,
                                         )
                                         queue_email_notification(
                                             "trailing_direction_changed",
-                                            "Pair Daily + hourly trailing filter unavailable",
+                                            "Pair Daily + 5-minute trailing filter unavailable",
                                             {
                                                 "Pair": instrument_name.replace("_", "/"),
                                                 "Status": "Existing fixed protection retained",

@@ -349,10 +349,10 @@ export function ForexChart({
     return right > x ? { x, width: right - x } : null
   }
   const conditionTracks = [
-    { label: 'Hourly LONG', zones: hourlyPermissionZones.filter((zone) => zone.side === 'LONG'), y: 3, color: '#34d399', opacity: 0.78 },
+    { label: '5-minute LONG', zones: hourlyPermissionZones.filter((zone) => zone.side === 'LONG'), y: 3, color: '#34d399', opacity: 0.78 },
     { label: 'Daily LONG', zones: dailyPermissionZones.filter((zone) => zone.side === 'LONG'), y: 13, color: '#10b981', opacity: 0.95 },
     { label: 'Daily NEUTRAL', zones: dailyNeutralZones, y: 23, color: '#fbbf24', opacity: 0.95 },
-    { label: 'Hourly SHORT', zones: hourlyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 23, color: '#fb7185', opacity: 0.78 },
+    { label: '5-minute SHORT', zones: hourlyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 23, color: '#fb7185', opacity: 0.78 },
     { label: 'Daily SHORT', zones: dailyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 13, color: '#f43f5e', opacity: 0.95 },
   ]
 
@@ -657,7 +657,7 @@ export function ForexChart({
         {autoSideThresholds && onAutoSideThresholdChange && <div className="auto-side-chart-controls" aria-label="Live Auto side volatility thresholds">
           <span className="auto-side-chart-title">Volatility filter</span>
           {(['daily', 'hourly'] as const).map((period) => {
-            const label = period === 'daily' ? 'Daily' : 'Hourly'
+            const label = period === 'daily' ? 'Daily' : '5-minute'
             const position = autoSidePositions?.[period] ?? null
             const inputId = `${autoSideControlId}-${period}-threshold`
             const value = autoSideThresholds[period]
@@ -713,8 +713,8 @@ export function ForexChart({
                 max={autoSideBalance.max}
                 step="1"
                 value={autoSideBalance.value}
-                aria-label="Balance daily and hourly volatility thresholds"
-                aria-valuetext={`${autoSideBalance.value}% offset; daily and hourly thresholds move in opposite directions`}
+                aria-label="Balance daily and 5-minute volatility thresholds"
+                aria-valuetext={`${autoSideBalance.value}% offset; daily and 5-minute thresholds move in opposite directions`}
                 onChange={(event) => onAutoSideBalanceChange(Number(event.target.value))}
               />
               <button
@@ -724,7 +724,7 @@ export function ForexChart({
                 onClick={() => onAutoSideBalanceChange(autoSideBalance.value + 1)}
               >+</button>
             </div>
-            <small>Daily {autoSideThresholds.daily}% · Hourly {autoSideThresholds.hourly}%</small>
+            <small>Daily {autoSideThresholds.daily}% · 5-minute {autoSideThresholds.hourly}%</small>
           </div>}
           <strong className={`auto-side-chart-decision${autoSidePositions?.dailyNeutral ? ' neutral' : autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
             {autoSidePositions?.dailyNeutral ? 'NEUTRAL · Daily overlap' : autoSidePositions?.approvedSide ?? 'No side'}
@@ -740,15 +740,15 @@ export function ForexChart({
           </button>}
           {autoSideCalculation?.result && <small className="auto-side-calculator-feedback" role="status" aria-live="polite">
             {autoSideCalculation.result.method === 'price-ranges'
-              ? <>Candle-based suggestion (no strategy signals): Daily {autoSideCalculation.result.dailyThreshold}% · Hourly {autoSideCalculation.result.hourlyThreshold}%.</>
+              ? <>Candle-based suggestion (no strategy signals): Daily {autoSideCalculation.result.dailyThreshold}% · 5-minute {autoSideCalculation.result.hourlyThreshold}%.</>
               : <>Current settings kept. {autoSideCalculation.result.reason}</>}
             {autoSideCalculation.result.method === 'price-ranges'
               ? <>
                 {' '}Daily neutral overlap: {autoSideCalculation.result.dailyOverlapSamples}/{autoSideCalculation.result.dailySamples} samples;
                 {' '}directional alignment {autoSideCalculation.result.dailyDirectionalAccuracyPercent.toFixed(1)}%.
-                {' '}Largest uninterrupted Hourly range: LONG {autoSideCalculation.result.longCapturedRangePercent.toFixed(2)}%
+                {' '}Largest uninterrupted 5-minute range: LONG {autoSideCalculation.result.longCapturedRangePercent.toFixed(2)}%
                 {' '}· SHORT {autoSideCalculation.result.shortCapturedRangePercent.toFixed(2)}%,
-                {' '}from {autoSideCalculation.result.evaluatedHourlyMoves} directional candle moves.
+                {' '}from {autoSideCalculation.result.evaluatedHourlyMoves} directional 5-minute candle moves.
               </>
               : null}
           </small>}

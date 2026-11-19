@@ -69,7 +69,7 @@ type CompletedCandleSeries = {
 export type DailyVolatilitySide = 'LONG' | 'SHORT' | 'NEUTRAL' | null
 
 const DAY_MS = 24 * 60 * 60 * 1000
-const HOUR_MS = 60 * 60 * 1000
+const FIVE_MINUTE_MS = 5 * 60 * 1000
 const PROGRESS_UPDATE_INTERVAL = 8
 
 function positionPercent(price: number, low: number, high: number): number | null {
@@ -91,7 +91,7 @@ function completedCandles(
   candles: ForexChartData['candles'],
   period: 'daily' | 'hourly',
 ): HistoricalCandle[] {
-  const duration = period === 'daily' ? DAY_MS : HOUR_MS
+  const duration = period === 'daily' ? DAY_MS : FIVE_MINUTE_MS
   return candles
     .filter((candle) => candle.complete !== false)
     .map((candle) => ({
@@ -319,7 +319,7 @@ function evaluateHourlyThreshold(
     if (
       !activeRun
       || activeRun.direction !== observation.direction
-      || observation.closeTime - activeRun.closeTime > HOUR_MS * 1.5
+      || observation.closeTime - activeRun.closeTime > FIVE_MINUTE_MS * 1.5
     ) {
       activeRun = {
         direction: observation.direction,
@@ -381,7 +381,7 @@ export async function optimizeAutoSideThresholds(
     return {
       ...currentThresholds,
       method: 'current-settings',
-      reason: 'More complete Daily and Hourly candles with both upward and downward moves are required.',
+      reason: 'More complete Daily and 5-minute candles with both upward and downward moves are required.',
     }
   }
 
@@ -402,7 +402,7 @@ export async function optimizeAutoSideThresholds(
   ))[0]
   if (!bestDaily) throw new Error('No valid Daily volatility threshold could be calculated.')
 
-  onProgress({ stage: 'Phase 2/2 · maximizing directional Hourly candle ranges', percent: 52 })
+  onProgress({ stage: 'Phase 2/2 · maximizing directional 5-minute candle ranges', percent: 52 })
   const hourlyCandidates: Array<ReturnType<typeof evaluateHourlyThreshold>> = []
   for (let threshold = 0; threshold <= 100; threshold += 1) {
     hourlyCandidates.push(evaluateHourlyThreshold(
@@ -412,7 +412,7 @@ export async function optimizeAutoSideThresholds(
     ))
     if ((threshold + 1) % PROGRESS_UPDATE_INTERVAL === 0 || threshold === 100) {
       onProgress({
-        stage: `Phase 2/2 · Hourly range candidates (${threshold + 1}/101)`,
+        stage: `Phase 2/2 · 5-minute range candidates (${threshold + 1}/101)`,
         percent: 52 + (threshold + 1) / 101 * 43,
       })
       await yieldToBrowser()
@@ -421,7 +421,7 @@ export async function optimizeAutoSideThresholds(
   const bestHourly = [...hourlyCandidates].sort((left, right) => (
     compareHourlyCandidates(left, right, currentThresholds.hourlyThreshold)
   ))[0]
-  if (!bestHourly) throw new Error('No valid Hourly volatility threshold could be calculated.')
+  if (!bestHourly) throw new Error('No valid 5-minute volatility threshold could be calculated.')
   const dailyDirectionalAccuracyPercent = bestDaily.directionalAccuracyPercent
   onProgress({ stage: 'Candle-based optimization complete', percent: 100 })
   return {

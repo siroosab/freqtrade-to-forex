@@ -173,7 +173,7 @@ def _hourly_position(candles: pd.DataFrame, price: float) -> float | None:
     highs = pd.to_numeric(recent["high"], errors="coerce").tolist()
     lows = pd.to_numeric(recent["low"], errors="coerce").tolist()
     if any(pd.isna(value) for value in (*highs, *lows)):
-        raise ValueError("Hourly candles contain invalid high or low prices")
+        raise ValueError("5-minute candles contain invalid high or low prices")
     ema_high = _ema_last([float(value) for value in highs], 4)
     ema_low = _ema_last([float(value) for value in lows], 4)
     if ema_high is None or ema_low is None:
@@ -207,7 +207,7 @@ def _historical_permission_zones(
     if daily_highs.isna().any() or daily_lows.isna().any():
         raise ValueError("Daily candles contain invalid high or low prices")
     if hourly_highs.isna().any() or hourly_lows.isna().any() or hourly_closes.isna().any():
-        raise ValueError("Hourly candles contain invalid prices")
+        raise ValueError("5-minute candles contain invalid prices")
 
     positions: list[
         tuple[pd.Timestamp, tuple[str, ...], bool, tuple[str, ...], str | None]
@@ -237,7 +237,7 @@ def _historical_permission_zones(
             else None
         )
         positions.append((
-            timestamp + pd.Timedelta(hours=1),
+            timestamp + pd.Timedelta(minutes=5),
             _daily_condition_sides(daily_position, daily_threshold),
             _daily_is_neutral(daily_position, daily_threshold),
             _condition_sides(hourly_position, hourly_threshold),
@@ -249,7 +249,7 @@ def _historical_permission_zones(
             ),
         ))
 
-    end_time = hourly_dates.iloc[-1] + pd.Timedelta(hours=1)
+    end_time = hourly_dates.iloc[-1] + pd.Timedelta(minutes=5)
 
     return {
         "daily": _zones_for_sides(
@@ -333,10 +333,10 @@ def analyze_volatility_side(
             hourly_candles.sort_values("date")["date"].iloc[-1],
             utc=True,
         )
-        live_start = latest_hour + pd.Timedelta(hours=1)
+        live_start = latest_hour + pd.Timedelta(minutes=5)
         live_end = max(
             live_start,
-            pd.Timestamp(datetime.now(UTC) + timedelta(hours=1)),
+            pd.Timestamp(datetime.now(UTC) + timedelta(minutes=5)),
         )
         _extend_live_zones(
             historical_zones["daily"],
@@ -381,14 +381,14 @@ def optimize_auto_side_thresholds(
     daily_candles: pd.DataFrame,
     hourly_candles: pd.DataFrame,
 ) -> tuple[int, int]:
-    """Choose daily/hourly thresholds using the same split and score as the Risk calculator."""
+    """Choose daily/5-minute thresholds using the same split and score as the Risk calculator."""
     daily = daily_candles.sort_values("date").reset_index(drop=True)
     hourly = hourly_candles.sort_values("date").reset_index(drop=True)
     if daily.empty or hourly.empty:
-        raise ValueError("Calculator needs daily and hourly candles")
+        raise ValueError("Calculator needs daily and 5-minute candles")
 
     daily_times = pd.to_datetime(daily["date"], utc=True) + pd.Timedelta(days=1)
-    hourly_times = pd.to_datetime(hourly["date"], utc=True) + pd.Timedelta(hours=1)
+    hourly_times = pd.to_datetime(hourly["date"], utc=True) + pd.Timedelta(minutes=5)
     daily_high = pd.to_numeric(daily["high"], errors="coerce")
     daily_low = pd.to_numeric(daily["low"], errors="coerce")
     hourly_high = pd.to_numeric(hourly["high"], errors="coerce")

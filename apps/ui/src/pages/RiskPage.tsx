@@ -210,7 +210,7 @@ export function RiskPage() {
   })
   const hourlyVolatilityQuery = useQuery({
     queryKey: ['risk-hourly-volatility', selectedPair],
-    queryFn: () => getOrdersChart(selectedPair, 'H1', 30),
+    queryFn: () => getOrdersChart(selectedPair, 'M5', 30),
     refetchInterval: 60000,
     enabled: Boolean(selectedPair),
   })
@@ -406,19 +406,19 @@ export function RiskPage() {
       }
       const spanMs = lastTime - firstTime + chartTimeframeDurationMs(chartTimeframe)
       const dailyCount = Math.ceil(spanMs / (24 * 60 * 60 * 1000)) + 8
-      const hourlyCount = Math.ceil(spanMs / (60 * 60 * 1000)) + 31
+      const hourlyCount = Math.ceil(spanMs / (5 * 60 * 1000)) + 31
       if (hourlyCount > 5000) {
-        throw new Error('This chart range needs more than 5,000 hourly candles. Reduce the candle count or choose a more granular chart timeframe.')
+        throw new Error('This chart range needs more than 5,000 five-minute candles. Reduce the candle count or choose a more granular chart timeframe.')
       }
       setAutoSideCalculatorProgress({
         pair,
         timeframe: chartTimeframe,
-        stage: 'Loading D1/H1 candle history',
+        stage: 'Loading D1/M5 candle history',
         percent: 5,
       })
       const [dailyChart, hourlyChart] = await Promise.all([
         getOrdersChart(pair, 'D', dailyCount),
-        getOrdersChart(pair, 'H1', hourlyCount),
+        getOrdersChart(pair, 'M5', hourlyCount),
       ])
       return optimizeAutoSideThresholds(
         dailyChart,
@@ -1072,11 +1072,11 @@ export function RiskPage() {
         {chartQuery.isLoading && <p>Loading OANDA chart…</p>}
         {chartQuery.isError && <p role="alert">{chartQuery.error instanceof Error ? chartQuery.error.message : 'Risk chart data unavailable from OANDA.'}</p>}
         {form?.side === 'AUTO' && autoSideAnalysisMatchesDraft && autoSideQuery.data && <div className="auto-side-chart-legend" aria-label="Auto side chart legend">
-          <span><i className="auto-side-chart-swatch hourly" aria-hidden="true" /> Hourly condition</span>
+          <span><i className="auto-side-chart-swatch hourly" aria-hidden="true" /> 5-minute condition</span>
           <span><i className="auto-side-chart-swatch daily" aria-hidden="true" /> Daily condition</span>
           <span><i className="auto-side-chart-swatch daily-neutral" aria-hidden="true" /> Daily neutral overlap</span>
           <span><i className="auto-side-chart-swatch approved" aria-hidden="true" /> Both conditions met</span>
-          <small>Daily overlap of LONG and SHORT is neutral (amber); hourly overlap behavior is unchanged.</small>
+          <small>Daily overlap of LONG and SHORT is neutral (amber); 5-minute overlap behavior is unchanged.</small>
         </div>}
         {chartQuery.data && <ForexChart
           data={chartQuery.data}
@@ -1221,7 +1221,7 @@ export function RiskPage() {
                     { value: 'LONG', label: 'Long only', icon: '🟢', detail: 'Buy / LONG' },
                     { value: 'SHORT', label: 'Short only', icon: '🔴', detail: 'Sell / SHORT' },
                     { value: 'NONE', label: 'Pause entries', icon: '⏸️', detail: 'No new trades' },
-                    { value: 'AUTO', label: 'Auto side', icon: '🧭', detail: 'Daily + hourly volatility' },
+                    { value: 'AUTO', label: 'Auto side', icon: '🧭', detail: 'Daily + 5-minute volatility' },
                   ] as const).map((option) => (
                     <button
                       key={option.value}
@@ -1241,7 +1241,7 @@ export function RiskPage() {
               {form.side === 'AUTO' && <section className="auto-side-settings" aria-label="Auto side confirmation settings">
                 <div className="auto-side-settings-heading">
                   <div>
-                    <strong>Daily + hourly volatility filter</strong>
+                    <strong>Daily + 5-minute volatility filter</strong>
                     <small>One threshold per range drives both directions. SHORT uses the complementary level (100% − threshold).</small>
                   </div>
                   <button
@@ -1263,9 +1263,9 @@ export function RiskPage() {
                     <small>LONG &gt; {autoSideDailyThreshold}% · SHORT &lt; {100 - autoSideDailyThreshold}%</small>
                   </label>
                   <label className="field-block auto-side-range-field">
-                    <span>Hourly position threshold <output>{autoSideHourlyThreshold}%</output></span>
+                    <span>5-minute position threshold <output>{autoSideHourlyThreshold}%</output></span>
                     <input type="range" min="0" max="100" step="1" value={autoSideHourlyThreshold}
-                      aria-label="Hourly volatility position threshold"
+                      aria-label="5-minute volatility position threshold"
                       aria-valuetext={`${autoSideHourlyThreshold} percent`}
                       onChange={(event) => updateAutoSideThreshold('hourly', Number(event.target.value))} />
                     <small>LONG &gt; {autoSideHourlyThreshold}% · SHORT &lt; {100 - autoSideHourlyThreshold}%</small>
@@ -1274,17 +1274,17 @@ export function RiskPage() {
                     <span>Volatility filter balance <output>{autoSideBalance > 0 ? '+' : ''}{autoSideBalance}%</output></span>
                     <input type="range" min={autoSideBalanceMinimum} max={autoSideBalanceMaximum} step="1"
                       value={autoSideBalance}
-                      aria-label="Balance daily and hourly volatility thresholds"
-                      aria-valuetext={`${autoSideBalance}% adjustment: daily ${autoSideBalance > 0 ? 'up' : autoSideBalance < 0 ? 'down' : 'unchanged'}, hourly in the opposite direction`}
+                      aria-label="Balance daily and 5-minute volatility thresholds"
+                      aria-valuetext={`${autoSideBalance}% adjustment: daily ${autoSideBalance > 0 ? 'up' : autoSideBalance < 0 ? 'down' : 'unchanged'}, 5-minute in the opposite direction`}
                       onChange={(event) => updateAutoSideBalance(Number(event.target.value))} />
-                    <small>Each +1% raises daily and lowers hourly by 1%; moving left reverses both.</small>
+                    <small>Each +1% raises daily and lowers 5-minute by 1%; moving left reverses both.</small>
                   </label>
                 </div>
                 {autoSideDailyThreshold === 0 && autoSideHourlyThreshold === 100
-                  && <p className="auto-side-status" role="note">At these default thresholds, no side can pass the hourly filter. Adjust the thresholds to allow Auto side entries.</p>}
+                  && <p className="auto-side-status" role="note">At these default thresholds, no side can pass the 5-minute filter. Adjust the thresholds to allow Auto side entries.</p>}
                 {autoSideThresholdsUnsaved && <p className="auto-side-status" role="status">Previewing these thresholds; save the policy to use them for new trades.</p>}
                 {!autoSideAnalysisMatchesDraft && !autoSideQuery.isError && <p className="auto-side-status" role="status">Updating the live volatility preview…</p>}
-                {autoSideQuery.isLoading && <p className="auto-side-status" role="status">Reading completed D1/H1 candles and the current OANDA quote…</p>}
+                {autoSideQuery.isLoading && <p className="auto-side-status" role="status">Reading completed D1/M5 candles and the current OANDA quote…</p>}
                 {autoSideQuery.isError && autoSideRequestMatchesDraft && <p className="auto-side-status error" role="alert">{autoSideQuery.error instanceof Error ? autoSideQuery.error.message : 'Auto side analysis is unavailable.'}</p>}
                 {autoSideQuery.data && autoSideAnalysisMatchesDraft && <div className="auto-side-metrics" aria-live="polite">
                   <div>
@@ -1297,11 +1297,11 @@ export function RiskPage() {
                     <small>Live midpoint inside the latest 7-day D1 range; overlapping LONG/SHORT conditions are neutral.</small>
                   </div>
                   <div>
-                    <strong>Hourly position</strong>
+                    <strong>5-minute position</strong>
                     <span>{autoSideQuery.data.hourlyPositionPercent === null
                       ? 'Unavailable'
                       : `${autoSideQuery.data.hourlyPositionPercent.toFixed(1)}% · LONG > ${autoSideHourlyThreshold}% / SHORT < ${100 - autoSideHourlyThreshold}%`}</span>
-                    <small>Live midpoint inside the H1 EMA(4) high-low band.</small>
+                    <small>Live midpoint inside the M5 EMA(4) high-low band.</small>
                   </div>
                   <p className={`auto-side-consensus${autoSideQuery.data.dailyIsNeutral
                     ? ' neutral'
@@ -1411,17 +1411,17 @@ export function RiskPage() {
 
               <div className="panel risk-child-panel risk-child-panel--market">
                 <div className="panel-header compact">
-                  <div><p className="eyebrow">🌡️ MARKET RANGE · OANDA</p><h3>Hourly volatility estimate</h3></div>
-                  <span className="pill neutral">H1 · EMA(4)</span>
+                  <div><p className="eyebrow">🌡️ MARKET RANGE · OANDA</p><h3>5-minute volatility estimate</h3></div>
+                  <span className="pill neutral">M5 · EMA(4)</span>
                 </div>
-                {hourlyVolatilityQuery.isLoading && <p>Loading hourly candles from OANDA…</p>}
-                {hourlyVolatilityQuery.isError && <p role="alert">{hourlyVolatilityQuery.error instanceof Error ? hourlyVolatilityQuery.error.message : 'Hourly OANDA candles unavailable.'}</p>}
+                {hourlyVolatilityQuery.isLoading && <p>Loading 5-minute candles from OANDA…</p>}
+                {hourlyVolatilityQuery.isError && <p role="alert">{hourlyVolatilityQuery.error instanceof Error ? hourlyVolatilityQuery.error.message : '5-minute OANDA candles unavailable.'}</p>}
                 {!hourlyVolatilityQuery.isLoading && !hourlyVolatilityQuery.isError && (Number.isFinite(hourlyVolatilityPercent)
                   ? <>
                     <div
                       className="volatility-range-visual hourly-range-visual"
                       role="meter"
-                      aria-label={`${selectedPair} live price relative to its one-hour EMA(4) high and low`}
+                      aria-label={`${selectedPair} live price relative to its five-minute EMA(4) high and low`}
                       aria-valuemin={hourlyEmaLow}
                       aria-valuemax={hourlyEmaHigh}
                       aria-valuenow={Number.isFinite(latestPrice)
@@ -1446,11 +1446,11 @@ export function RiskPage() {
                     </div>
                     <div className="risk-summary">
                       <div><span>EMA band width</span><strong>{hourlyVolatilityPercent.toFixed(3)}%</strong></div>
-                      <div><span>Hourly candles</span><strong>{hourlyCandles.length} / 30</strong></div>
+                      <div><span>5-minute candles</span><strong>{hourlyCandles.length} / 30</strong></div>
                     </div>
-                    <small className="hourly-range-note">EMA boundaries use H1 candle highs and lows; the marker uses the live OANDA midpoint.</small>
+                    <small className="hourly-range-note">EMA boundaries use M5 candle highs and lows; the marker uses the live OANDA midpoint.</small>
                   </>
-                  : <p>Not enough valid hourly OANDA candles to calculate the EMA(4) range.</p>)}
+                  : <p>Not enough valid 5-minute OANDA candles to calculate the EMA(4) range.</p>)}
               </div>
 
               <div className="panel risk-child-panel risk-child-panel--average">

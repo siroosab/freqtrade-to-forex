@@ -203,7 +203,7 @@ def test_chart_permission_zones_follow_volatility_approval_times() -> None:
 
     assert analysis["permissionZones"][-1]["side"] == "LONG"
     assert analysis["permissionZones"][-1]["startTime"] == (
-        hourly.iloc[3]["date"] + pd.Timedelta(hours=1)
+        hourly.iloc[3]["date"] + pd.Timedelta(minutes=5)
     ).isoformat()
     assert pd.Timestamp(analysis["permissionZones"][-1]["endTime"]) > pd.Timestamp(
         analysis["permissionZones"][-1]["startTime"]
@@ -312,7 +312,7 @@ def test_auto_side_preview_uses_saved_thresholds_and_live_quote(
     assert invalid_preview.status_code == 422
     assert candle_requests == [
         ("NZD_CHF", "D", 30),
-        ("NZD_CHF", "H1", 500),
+        ("NZD_CHF", "M5", 500),
         ("NZD_CHF", "D", 30),
-        ("NZD_CHF", "H1", 500),
+        ("NZD_CHF", "M5", 500),
     ]

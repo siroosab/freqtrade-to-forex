@@ -828,7 +828,7 @@ class OandaAutoStrategyExecutor:
                 await self.client.get_candles(instrument, "D", count=30)
             )
             hourly_candles = _candle_frame(
-                await self.client.get_candles(instrument, "H1", count=500)
+                await self.client.get_candles(instrument, "M5", count=500)
             )
             analysis = analyze_volatility_side(
                 daily_candles,
@@ -855,9 +855,9 @@ class OandaAutoStrategyExecutor:
                 if daily_is_neutral and daily_position is not None
                 else (
                     f"Daily {daily_position:.1f}% must be {comparison} {daily_limit:.1f}% "
-                    f"and hourly {hourly_position:.1f}% must be {comparison} {hourly_limit:.1f}%"
+                    f"and 5-minute {hourly_position:.1f}% must be {comparison} {hourly_limit:.1f}%"
                     if daily_position is not None and hourly_position is not None
-                    else "Daily or hourly price position is unavailable"
+                    else "Daily or 5-minute price position is unavailable"
                 )
             )
             return {
