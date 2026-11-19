@@ -351,7 +351,27 @@ export function ForexChart({
   const conditionTracks = [
     { label: '5-minute LONG', zones: hourlyPermissionZones.filter((zone) => zone.side === 'LONG'), y: 3, color: '#34d399', opacity: 0.78 },
     { label: 'Daily LONG', zones: dailyPermissionZones.filter((zone) => zone.side === 'LONG'), y: 13, color: '#10b981', opacity: 0.95 },
-    { label: 'Daily NEUTRAL', zones: dailyNeutralZones, y: 23, color: '#fbbf24', opacity: 0.95 },
+    {
+      label: 'Daily NEUTRAL',
+      zones: dailyNeutralZones.length
+        ? dailyNeutralZones
+        : autoSidePositions?.dailyNeutral
+          ? [{
+            side: 'NEUTRAL' as const,
+            startTime: data.candles[visibleEndIndex]?.time
+              ?? data.candles.at(-1)?.time
+              ?? new Date().toISOString(),
+            endTime: new Date(
+              Date.parse(data.candles[visibleEndIndex]?.time
+                ?? data.candles.at(-1)?.time
+                ?? new Date().toISOString()) + 5 * 60 * 1000,
+            ).toISOString(),
+          }]
+          : [],
+      y: 23,
+      color: '#fbbf24',
+      opacity: 0.95,
+    },
     { label: '5-minute SHORT', zones: hourlyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 23, color: '#fb7185', opacity: 0.78 },
     { label: 'Daily SHORT', zones: dailyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 13, color: '#f43f5e', opacity: 0.95 },
   ]

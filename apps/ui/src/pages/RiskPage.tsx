@@ -241,7 +241,7 @@ export function RiskPage() {
         queryKey: ['risk-config', savedConfig.pair],
       })
       await queryClient.invalidateQueries({
-        queryKey: ['risk-auto-side', savedConfig.pair],
+        queryKey: ['risk-auto-side-m5', savedConfig.pair],
       })
     },
   })
@@ -321,7 +321,7 @@ export function RiskPage() {
     return () => window.clearTimeout(timeout)
   }, [selectedPair, form?.side, autoSideDailyThreshold, autoSideHourlyThreshold])
   const autoSideQuery = useQuery({
-    queryKey: ['risk-auto-side', selectedPair, analysisThresholds.daily, analysisThresholds.hourly],
+    queryKey: ['risk-auto-side-m5', selectedPair, analysisThresholds.daily, analysisThresholds.hourly],
     queryFn: () => getVolatilitySideAnalysis(
       selectedPair,
       analysisThresholds.daily,
