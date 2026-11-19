@@ -359,6 +359,26 @@ export function RiskPage() {
     )
     setAutoSideBalanceByPair((current) => ({ ...current, [selectedPair]: 0 }))
   }
+  const applyCalculatedAutoSideThresholds = (dailyThreshold: number, hourlyThreshold: number) => {
+    setFormDrafts((current) => {
+      const config = current[selectedPair] ?? form ?? configQuery.data
+      if (!config) return current
+      return {
+        ...current,
+        [selectedPair]: {
+          ...config,
+          autoSideDailyThresholdPercent: dailyThreshold,
+          autoSideHourlyThresholdPercent: hourlyThreshold,
+        },
+      }
+    })
+    setAutoSideBalanceByPair((current) => ({ ...current, [selectedPair]: 0 }))
+    setAnalysisThresholds({
+      pair: selectedPair,
+      daily: dailyThreshold,
+      hourly: hourlyThreshold,
+    })
+  }
   const updateAutoSideBalance = (nextBalance: number) => {
     const boundedBalance = Math.max(
       autoSideBalanceMinimum,
@@ -435,8 +455,10 @@ export function RiskPage() {
       if (form?.side !== 'AUTO' || variables.pair !== selectedPair
         || variables.chartTimeframe !== timeframe || variables.chart !== chartQuery.data
         || result.method === 'current-settings') return
-      updateAutoSideThreshold('daily', result.dailyThreshold)
-      updateAutoSideThreshold('hourly', result.hourlyThreshold)
+      applyCalculatedAutoSideThresholds(result.dailyThreshold, result.hourlyThreshold)
+      void queryClient.invalidateQueries({
+        queryKey: ['risk-auto-side-m5', variables.pair, result.dailyThreshold, result.hourlyThreshold],
+      })
     },
   })
   const chartResultMatches = autoSideCalculatorMutation.variables?.pair === selectedPair
