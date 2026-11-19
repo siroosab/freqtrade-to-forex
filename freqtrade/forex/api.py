@@ -8685,7 +8685,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 detail=f"{strategy_class} has no optimizable parameters, ROI, or stop distance",
             )
         settings = OandaSettings.from_environment()
-        if settings.execution_mode not in {"dry_run", "backtest", "practice"}:
+        if settings.execution_mode not in {"dry_run", "backtest", "hyperopt", "practice"}:
             raise HTTPException(status_code=400, detail="Hyperopt requires a safe execution mode")
         instrument_name = pair.replace("/", "_")
         candle_store = get_candle_store()

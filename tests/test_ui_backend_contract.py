@@ -1877,7 +1877,7 @@ def test_hyperopt_approval_flows_into_chart_strategy(
             token="token",
             account_id="account",
             environment="practice",
-            execution_mode="dry_run",
+            execution_mode="hyperopt",
             risk_fraction="0.01",
         ),
     )
