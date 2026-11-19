@@ -1,8 +1,9 @@
-import { useId, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type {
   AutoSideOptimizationProgress,
   AutoSideOptimizationResult,
 } from '../utils/autoSideCalculator'
+import type { AutoSideFilterSettings } from '../api/mockApi'
 
 const MAX_ZOOM_LEVEL = 9
 
@@ -82,14 +83,12 @@ export function ForexChart({
   large = false,
   priceGuides = [],
   approvalZones = [],
-  dailyPermissionZones = [],
-  dailyNeutralZones = [],
-  hourlyPermissionZones = [],
-  autoSideThresholds,
-  autoSideBalance,
+  lowerPermissionZones = [],
+  higherPermissionZones = [],
+  lowerNeutralZones = [],
+  higherNeutralZones = [],
+  autoSideSettings,
   autoSidePositions,
-  onAutoSideThresholdChange,
-  onAutoSideBalanceChange,
   onAutoSideCalculate,
   autoSideCalculation,
   activePriceGuide,
@@ -102,19 +101,20 @@ export function ForexChart({
   large?: boolean
   priceGuides?: PriceGuide[]
   approvalZones?: ChartApprovalZone[]
-  dailyPermissionZones?: ChartApprovalZone[]
-  dailyNeutralZones?: ChartNeutralZone[]
-  hourlyPermissionZones?: ChartApprovalZone[]
-  autoSideThresholds?: { daily: number; hourly: number }
-  autoSideBalance?: { value: number; min: number; max: number }
+  lowerPermissionZones?: ChartApprovalZone[]
+  higherPermissionZones?: ChartApprovalZone[]
+  lowerNeutralZones?: ChartNeutralZone[]
+  higherNeutralZones?: ChartNeutralZone[]
+  autoSideSettings?: AutoSideFilterSettings
   autoSidePositions?: {
-    daily: number | null
-    hourly: number | null
+    lower: number | null
+    higher: number | null
+    lowerTimeframe: string
+    higherTimeframe: string
     approvedSide: 'LONG' | 'SHORT' | null
-    dailyNeutral?: boolean
+    lowerNeutral: boolean
+    higherNeutral: boolean
   }
-  onAutoSideThresholdChange?: (period: 'daily' | 'hourly', threshold: number) => void
-  onAutoSideBalanceChange?: (balance: number) => void
   onAutoSideCalculate?: () => void
   autoSideCalculation?: {
     isPending: boolean
@@ -132,7 +132,6 @@ export function ForexChart({
   const plotRight = width - 78
   const plotWidth = plotRight - padding
   const [visible, setVisible] = useState({ candles: true, close: false, ema20: false, ema50: false, ema100: false, buy: false, sell: false, exitLong: false, exitShort: false, trades: false })
-  const autoSideControlId = useId()
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
   const [zoomLevel, setZoomLevel] = useState(0)
   const [panOffset, setPanOffset] = useState(0)
@@ -349,31 +348,12 @@ export function ForexChart({
     return right > x ? { x, width: right - x } : null
   }
   const conditionTracks = [
-    { label: '5-minute LONG', zones: hourlyPermissionZones.filter((zone) => zone.side === 'LONG'), y: 3, color: '#34d399', opacity: 0.78 },
-    { label: 'Daily LONG', zones: dailyPermissionZones.filter((zone) => zone.side === 'LONG'), y: 13, color: '#10b981', opacity: 0.95 },
-    {
-      label: 'Daily NEUTRAL',
-      zones: dailyNeutralZones.length
-        ? dailyNeutralZones
-        : autoSidePositions?.dailyNeutral
-          ? [{
-            side: 'NEUTRAL' as const,
-            startTime: data.candles[visibleEndIndex]?.time
-              ?? data.candles.at(-1)?.time
-              ?? new Date().toISOString(),
-            endTime: new Date(
-              Date.parse(data.candles[visibleEndIndex]?.time
-                ?? data.candles.at(-1)?.time
-                ?? new Date().toISOString()) + 5 * 60 * 1000,
-            ).toISOString(),
-          }]
-          : [],
-      y: 23,
-      color: '#fbbf24',
-      opacity: 0.95,
-    },
-    { label: '5-minute SHORT', zones: hourlyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 23, color: '#fb7185', opacity: 0.78 },
-    { label: 'Daily SHORT', zones: dailyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 13, color: '#f43f5e', opacity: 0.95 },
+    { label: `${autoSidePositions?.lowerTimeframe ?? 'Lower'} LONG`, zones: lowerPermissionZones.filter((zone) => zone.side === 'LONG'), y: 3, color: '#34d399', opacity: 0.78 },
+    { label: `${autoSidePositions?.higherTimeframe ?? 'Higher'} LONG`, zones: higherPermissionZones.filter((zone) => zone.side === 'LONG'), y: 13, color: '#10b981', opacity: 0.95 },
+    { label: `${autoSidePositions?.lowerTimeframe ?? 'Lower'} NEUTRAL`, zones: lowerNeutralZones, y: 23, color: '#fbbf24', opacity: 0.8 },
+    { label: `${autoSidePositions?.higherTimeframe ?? 'Higher'} NEUTRAL`, zones: higherNeutralZones, y: 33, color: '#f59e0b', opacity: 0.95 },
+    { label: `${autoSidePositions?.lowerTimeframe ?? 'Lower'} SHORT`, zones: lowerPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 23, color: '#fb7185', opacity: 0.78 },
+    { label: `${autoSidePositions?.higherTimeframe ?? 'Higher'} SHORT`, zones: higherPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 13, color: '#f43f5e', opacity: 0.95 },
   ]
 
   return (
@@ -390,7 +370,7 @@ export function ForexChart({
         </div>
       </div>
       <div className="forex-chart-stage">
-        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${approvalZones.length ? ` and ${approvalZones.length} approved Auto side regions` : ''}${dailyPermissionZones.length || dailyNeutralZones.length || hourlyPermissionZones.length ? '. Green bands indicate LONG, red bands indicate SHORT, and amber Daily bands indicate neutral overlap.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
+        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${approvalZones.length ? ` and ${approvalZones.length} approved Auto side regions` : ''}${lowerPermissionZones.length || higherPermissionZones.length || lowerNeutralZones.length || higherNeutralZones.length ? '. Green bands indicate LONG, red bands indicate SHORT, and amber bands indicate neutral ranges for each selected timeframe.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
           if (event.button !== 0 || isReferenceDragging.current) return
           suppressClick.current = false
           const position = pointerPosition(event.currentTarget, event.clientX, event.clientY)
@@ -674,81 +654,21 @@ export function ForexChart({
         <button type="button" aria-pressed={visible.sell} className={`legend-toggle${visible.sell ? ' active' : ''}`} onClick={() => toggle('sell')}><i className="legend-dot sell" />Sell</button>
         <button type="button" aria-pressed={visible.exitLong} className={`legend-toggle${visible.exitLong ? ' active' : ''}`} onClick={() => toggle('exitLong')}><i className="legend-exit-long" />Exit long</button>
         <button type="button" aria-pressed={visible.exitShort} className={`legend-toggle${visible.exitShort ? ' active' : ''}`} onClick={() => toggle('exitShort')}><i className="legend-exit-short" />Exit short</button>
-        {autoSideThresholds && onAutoSideThresholdChange && <div className="auto-side-chart-controls" aria-label="Live Auto side volatility thresholds">
-          <span className="auto-side-chart-title">Volatility filter</span>
-          {(['daily', 'hourly'] as const).map((period) => {
-            const label = period === 'daily' ? 'Daily' : '5-minute'
-            const position = autoSidePositions?.[period] ?? null
-            const inputId = `${autoSideControlId}-${period}-threshold`
-            const value = autoSideThresholds[period]
-            return <div key={period} className="auto-side-chart-slider">
-              <label htmlFor={inputId}>
-                <span>{label} <output>{period === 'daily'
-                ? `L > ${autoSideThresholds.daily}% · S < ${100 - autoSideThresholds.daily}%`
-                : `L > ${autoSideThresholds.hourly}% · S < ${100 - autoSideThresholds.hourly}%`}</output></span>
-              </label>
-              <div className="auto-side-chart-stepper">
-                <button
-                  type="button"
-                  aria-label={`Decrease ${label} threshold`}
-                  disabled={value <= 0}
-                  onClick={() => onAutoSideThresholdChange(period, value - 1)}
-                >−</button>
-                <input
-                  id={inputId}
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="1"
-                  value={value}
-                  aria-label={`${label} volatility position threshold`}
-                  aria-valuetext={`${value} percent`}
-                  onChange={(event) => onAutoSideThresholdChange(period, Number(event.target.value))}
-                />
-                <button
-                  type="button"
-                  aria-label={`Increase ${label} threshold`}
-                  disabled={value >= 100}
-                  onClick={() => onAutoSideThresholdChange(period, value + 1)}
-                >+</button>
-              </div>
-              <small>{position === null ? '—' : `${position.toFixed(1)}%`}</small>
-            </div>
-          })}
-          {autoSideBalance && onAutoSideBalanceChange && <div className="auto-side-chart-slider auto-side-chart-balance">
-            <label htmlFor={`${autoSideControlId}-balance`}>
-              <span>Balance <output>{autoSideBalance.value > 0 ? '+' : ''}{autoSideBalance.value}%</output></span>
-            </label>
-            <div className="auto-side-chart-stepper">
-              <button
-                type="button"
-                aria-label="Decrease volatility filter balance"
-                disabled={autoSideBalance.value <= autoSideBalance.min}
-                onClick={() => onAutoSideBalanceChange(autoSideBalance.value - 1)}
-              >−</button>
-              <input
-                id={`${autoSideControlId}-balance`}
-                type="range"
-                min={autoSideBalance.min}
-                max={autoSideBalance.max}
-                step="1"
-                value={autoSideBalance.value}
-                aria-label="Balance daily and 5-minute volatility thresholds"
-                aria-valuetext={`${autoSideBalance.value}% offset; daily and 5-minute thresholds move in opposite directions`}
-                onChange={(event) => onAutoSideBalanceChange(Number(event.target.value))}
-              />
-              <button
-                type="button"
-                aria-label="Increase volatility filter balance"
-                disabled={autoSideBalance.value >= autoSideBalance.max}
-                onClick={() => onAutoSideBalanceChange(autoSideBalance.value + 1)}
-              >+</button>
-            </div>
-            <small>Daily {autoSideThresholds.daily}% · 5-minute {autoSideThresholds.hourly}%</small>
-          </div>}
-          <strong className={`auto-side-chart-decision${autoSidePositions?.dailyNeutral ? ' neutral' : autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
-            {autoSidePositions?.dailyNeutral ? 'NEUTRAL · Daily overlap' : autoSidePositions?.approvedSide ?? 'No side'}
+        {autoSideSettings && <div className="auto-side-chart-controls" aria-label="Live Auto side position filters">
+          <span className="auto-side-chart-title">
+            EMA(7) position · {autoSidePositions?.lowerTimeframe ?? 'Lower'}/{autoSidePositions?.higherTimeframe ?? 'Higher'}
+          </span>
+          <strong className={`auto-side-chart-decision${autoSidePositions?.lowerNeutral || autoSidePositions?.higherNeutral ? ' neutral' : autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
+            {autoSidePositions?.lowerNeutral || autoSidePositions?.higherNeutral
+              ? `NEUTRAL · ${autoSidePositions.lowerNeutral ? autoSidePositions.lowerTimeframe : autoSidePositions.higherTimeframe} filter`
+              : autoSidePositions?.approvedSide ?? 'No side'}
           </strong>
+          <small>
+            LONG &lt; {autoSideSettings.longLowPercent}% or &gt; {autoSideSettings.longHighPercent}% ·
+            {' '}SHORT &gt; {autoSideSettings.shortLowPercent}% and &lt; {autoSideSettings.shortHighPercent}%
+            {' '}· {autoSidePositions?.lowerTimeframe ?? 'Lower'} {autoSidePositions?.lower?.toFixed(1) ?? '—'}%
+            {' '}· {autoSidePositions?.higherTimeframe ?? 'Higher'} {autoSidePositions?.higher?.toFixed(1) ?? '—'}%
+          </small>
           {onAutoSideCalculate && <button
             type="button"
             className="auto-side-calculator-button"
@@ -760,15 +680,15 @@ export function ForexChart({
           </button>}
           {autoSideCalculation?.result && <small className="auto-side-calculator-feedback" role="status" aria-live="polite">
             {autoSideCalculation.result.method === 'price-ranges'
-              ? <>Candle-based suggestion (no strategy signals): Daily {autoSideCalculation.result.dailyThreshold}% · 5-minute {autoSideCalculation.result.hourlyThreshold}%.</>
+              ? <>EMA(7) candle suggestion: LONG &lt; {autoSideCalculation.result.settings.longLowPercent}% or &gt; {autoSideCalculation.result.settings.longHighPercent}% · SHORT &gt; {autoSideCalculation.result.settings.shortLowPercent}% and &lt; {autoSideCalculation.result.settings.shortHighPercent}%.</>
               : <>Current settings kept. {autoSideCalculation.result.reason}</>}
             {autoSideCalculation.result.method === 'price-ranges'
               ? <>
-                {' '}Daily neutral overlap: {autoSideCalculation.result.dailyOverlapSamples}/{autoSideCalculation.result.dailySamples} samples;
-                {' '}directional alignment {autoSideCalculation.result.dailyDirectionalAccuracyPercent.toFixed(1)}%.
-                {' '}Largest uninterrupted 5-minute range: LONG {autoSideCalculation.result.longCapturedRangePercent.toFixed(2)}%
+                {' '}Neutral samples: {autoSideCalculation.result.neutralSamples}/{autoSideCalculation.result.sampleCount};
+                {' '}directional alignment {autoSideCalculation.result.directionalAlignmentPercent.toFixed(1)}%.
+                {' '}Largest uninterrupted {autoSidePositions?.lowerTimeframe ?? 'lower'} range: LONG {autoSideCalculation.result.longCapturedRangePercent.toFixed(2)}%
                 {' '}· SHORT {autoSideCalculation.result.shortCapturedRangePercent.toFixed(2)}%,
-                {' '}from {autoSideCalculation.result.evaluatedHourlyMoves} directional 5-minute candle moves.
+                {' '}from {autoSideCalculation.result.evaluatedMoves} directional candle moves.
               </>
               : null}
           </small>}

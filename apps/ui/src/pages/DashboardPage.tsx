@@ -587,15 +587,15 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
         ? `⏳ Waiting for the configured profit buffer (${activationOffset}); current favorable move: ${profit}. Historical peak data is unavailable, so the near-high rule has not been applied.`
         : `⏳ Waiting for the configured profit buffer (${activationOffset}); current favorable move: ${profit}.`
     case 'loss_trailing_active':
-      return `🛡️ Daily + 5-minute filter approves ${approvedSide ?? oppositeSide}, opposite this ${tradeSide} trade. Broker trailing is active (${gap}); still open until its stop is reached.${stopText}`
+      return `🛡️ Paired-timeframe filter approves ${approvedSide ?? oppositeSide}, opposite this ${tradeSide} trade. Broker trailing is active (${gap}); still open until its stop is reached.${stopText}`
     case 'existing_trailing_active':
       return `🛡️ Broker trailing is active (${gap}); this trade remains open until price reaches its stop.${stopText}`
     case 'loss_filter_disabled':
-      return '⚠️ Loss trailing is waiting because this pair is not using the AUTO Daily + 5-minute filter.'
+      return '⚠️ Loss trailing is waiting because this pair is not using the AUTO paired-timeframe filter.'
     case 'loss_filter_unavailable':
-      return '⚠️ Loss trailing is waiting because the Pair Daily + 5-minute filter is unavailable.'
+      return '⚠️ Loss trailing is waiting because the paired-timeframe filter is unavailable.'
     case 'loss_waiting_approval':
-      return `⏳ No unique Daily + 5-minute direction is approved; waiting for ${oppositeSide} approval before trailing this losing trade.`
+      return `⏳ No unique paired-timeframe direction is approved; waiting for ${oppositeSide} approval before trailing this losing trade.`
     case 'loss_waiting_reversal':
       return `⏳ ${approvedSide ?? tradeSide} entries are still approved; waiting for the filter to switch to ${oppositeSide} before trailing this losing trade.`
     case 'loss_limit_exceeded':
@@ -781,11 +781,13 @@ export function DashboardPage() {
       queryFn: async () => {
         const riskConfig = await getRiskConfig(pair)
         if (riskConfig.side !== 'AUTO') return null
-        return getVolatilitySideAnalysis(
-          pair,
-          riskConfig.autoSideDailyThresholdPercent,
-          riskConfig.autoSideHourlyThresholdPercent,
-        )
+        return getVolatilitySideAnalysis(pair, {
+          timeframePair: riskConfig.autoSideTimeframePair ?? 'M5_M15',
+          longLowPercent: riskConfig.autoSideLongLowPercent ?? 5,
+          longHighPercent: riskConfig.autoSideLongHighPercent ?? 70,
+          shortLowPercent: riskConfig.autoSideShortLowPercent ?? 10,
+          shortHighPercent: riskConfig.autoSideShortHighPercent ?? 55,
+        })
       },
       refetchInterval: 15000,
       staleTime: 0,
@@ -1928,11 +1930,11 @@ export function DashboardPage() {
                           )}
                           {pairAutoSideQuery?.data && (
                             <div className="strategy-pair-live-detail">
-                              <span>Daily + 5-minute filter</span>
+                              <span>Paired-timeframe filter</span>
                               <strong className={`strategy-pair-approval${pairAutoSideQuery.data.approvedSide ? ` ${pairAutoSideQuery.data.approvedSide.toLowerCase()}` : ' no-direction'}`}>
                                 {pairAutoSideQuery.data.approvedSide
                                   ? `${pairAutoSideQuery.data.approvedSide} entries approved`
-                                  : 'No unique direction currently meets both thresholds'}
+                                  : 'The paired-timeframe filters do not currently agree'}
                               </strong>
                             </div>
                           )}
@@ -2381,10 +2383,10 @@ export function DashboardPage() {
             <h3>Close {closeTarget.symbol} {closeTarget.side}?</h3>
             {Number(closeTarget.pnl) < 0 && (
               <>
-                <p>This position is currently losing ({closeTarget.pnl}). Keep it open to wait for the Pair Daily + 5-minute filter to approve the opposite direction and activate trailing protection, or close it at the broker’s current market price.</p>
+                <p>This position is currently losing ({closeTarget.pnl}). Keep it open to wait for the paired-timeframe filter to approve the opposite direction and activate trailing protection, or close it at the broker’s current market price.</p>
                 <label className="trailing-recovery-option">
                   <input type="checkbox" checked={closeFollowEnabled} onChange={(event) => setCloseFollowEnabled(event.target.checked)} />
-                  <span>Wait for Pair Daily + 5-minute reversal and trail <small>(enabled by default)</small></span>
+                  <span>Wait for paired-timeframe reversal and trail <small>(enabled by default)</small></span>
                 </label>
               </>
             )}

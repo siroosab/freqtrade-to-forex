@@ -12,16 +12,68 @@ import type {
 } from '../types'
 import type { ForexChartData } from '../components/ForexChart'
 
-export type RiskConfig = { pair: string; leverage: string; maxExposure: string; maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'; side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE' | 'AUTO'; autoSideDailyThresholdPercent: number; autoSideHourlyThresholdPercent: number; stopLoss: string | null; stopLossMode: 'percent' | 'price' | 'pips'; trailingProfitBufferPips: string; stopLossOverride?: boolean; stopLossSource?: string; stopLossIssue?: string; takeProfit: string | null; takeProfitMode: 'percent' | 'price' | 'pips'; averageEntry: string | null; averageEntryMode: 'percent' | 'price' | 'pips'; maxAdds: string; source: string }
+export type AutoSideTimeframePair = 'M5_M15' | 'M15_M30' | 'M30_H1'
+export type AutoSidePositionRanges = {
+  longLowPercent: number
+  longHighPercent: number
+  shortLowPercent: number
+  shortHighPercent: number
+}
+export type AutoSideFilterSettings = AutoSidePositionRanges & {
+  timeframePair: AutoSideTimeframePair
+}
+export type RiskConfig = {
+  pair: string
+  leverage: string
+  maxExposure: string
+  maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'
+  side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE' | 'AUTO'
+  /** @deprecated Retained for older saved configurations. */
+  autoSideDailyThresholdPercent?: number
+  /** @deprecated Retained for older saved configurations. */
+  autoSideHourlyThresholdPercent?: number
+  autoSideTimeframePair?: AutoSideTimeframePair
+  autoSideLongLowPercent?: number
+  autoSideLongHighPercent?: number
+  autoSideShortLowPercent?: number
+  autoSideShortHighPercent?: number
+  stopLoss: string | null
+  stopLossMode: 'percent' | 'price' | 'pips'
+  trailingProfitBufferPips: string
+  stopLossOverride?: boolean
+  stopLossSource?: string
+  stopLossIssue?: string
+  takeProfit: string | null
+  takeProfitMode: 'percent' | 'price' | 'pips'
+  averageEntry: string | null
+  averageEntryMode: 'percent' | 'price' | 'pips'
+  maxAdds: string
+  source: string
+}
 export type VolatilitySideAnalysis = {
   pair: string
   checkedAt: string
   approvedSide: 'LONG' | 'SHORT' | null
+  lowerTimeframe: string
+  higherTimeframe: string
+  lowerPositionPercent: number | null
+  higherPositionPercent: number | null
+  lowerIsNeutral: boolean
+  higherIsNeutral: boolean
+  longLowPercent: number
+  longHighPercent: number
+  shortLowPercent: number
+  shortHighPercent: number
+  lowerPermissionZones: Array<{ side: 'LONG' | 'SHORT'; startTime: string; endTime: string }>
+  higherPermissionZones: Array<{ side: 'LONG' | 'SHORT'; startTime: string; endTime: string }>
+  lowerNeutralZones: Array<{ side: 'NEUTRAL'; startTime: string; endTime: string }>
+  higherNeutralZones: Array<{ side: 'NEUTRAL'; startTime: string; endTime: string }>
+  neutralZones: Array<{ side: 'NEUTRAL'; startTime: string; endTime: string }>
+  permissionZones: Array<{ side: 'LONG' | 'SHORT'; startTime: string; endTime: string }>
+  /** @deprecated Compatibility aliases for older consumers. */
   dailyPositionPercent: number | null
   dailyIsNeutral: boolean
   hourlyPositionPercent: number | null
-  dailyThresholdPercent: number
-  hourlyThresholdPercent: number
   dailyPermissionZones: Array<{
     side: 'LONG' | 'SHORT'
     startTime: string
@@ -33,11 +85,6 @@ export type VolatilitySideAnalysis = {
     endTime: string
   }>
   hourlyPermissionZones: Array<{
-    side: 'LONG' | 'SHORT'
-    startTime: string
-    endTime: string
-  }>
-  permissionZones: Array<{
     side: 'LONG' | 'SHORT'
     startTime: string
     endTime: string
@@ -1342,13 +1389,15 @@ export async function getRiskConfig(pair = 'EUR/USD'): Promise<RiskConfig> {
 
 export async function getVolatilitySideAnalysis(
   pair: string,
-  dailyThresholdPercent: number,
-  hourlyThresholdPercent: number,
+  settings: AutoSideFilterSettings,
 ): Promise<VolatilitySideAnalysis> {
   const params = new URLSearchParams({
     pair,
-    daily_threshold_percent: String(dailyThresholdPercent),
-    hourly_threshold_percent: String(hourlyThresholdPercent),
+    timeframe_pair: settings.timeframePair,
+    long_low_percent: String(settings.longLowPercent),
+    long_high_percent: String(settings.longHighPercent),
+    short_low_percent: String(settings.shortLowPercent),
+    short_high_percent: String(settings.shortHighPercent),
   })
   const response = await fetch(buildApiUrl(`/api/v1/account/risk/auto-side?${params.toString()}`))
   if (!response.ok) {

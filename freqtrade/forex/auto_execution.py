@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, ROUND_UP, Decimal, InvalidOperation
@@ -12,7 +13,8 @@ import pandas as pd
 
 from freqtrade.forex.auto_side import (
     analyze_volatility_side,
-    validate_volatility_threshold,
+    validate_position_ranges,
+    validate_timeframe_pair,
 )
 from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.market_calendar import instrument_schedule
@@ -816,49 +818,39 @@ class OandaAutoStrategyExecutor:
     ) -> dict[str, object] | None:
         allowed_side = str(risk.get("side", "NONE")).upper()
         if allowed_side == "AUTO":
-            daily_threshold = validate_volatility_threshold(
-                risk.get("autoSideDailyThresholdPercent", 0),
-                "Daily threshold",
+            timeframe_pair = str(risk.get("autoSideTimeframePair", "M5_M15"))
+            lower_timeframe, higher_timeframe = validate_timeframe_pair(timeframe_pair)
+            ranges = validate_position_ranges(
+                risk.get("autoSideLongLowPercent", 5),
+                risk.get("autoSideLongHighPercent", 70),
+                risk.get("autoSideShortLowPercent", 10),
+                risk.get("autoSideShortHighPercent", 55),
             )
-            hourly_threshold = validate_volatility_threshold(
-                risk.get("autoSideHourlyThresholdPercent", 100),
-                "Hourly threshold",
-            )
-            daily_candles = _candle_frame(
-                await self.client.get_candles(instrument, "D", count=30)
-            )
-            hourly_candles = _candle_frame(
-                await self.client.get_candles(instrument, "M5", count=500)
+            lower_raw, higher_raw = await asyncio.gather(
+                self.client.get_candles(instrument, lower_timeframe, count=500),
+                self.client.get_candles(instrument, higher_timeframe, count=500),
             )
             analysis = analyze_volatility_side(
-                daily_candles,
-                hourly_candles,
+                _candle_frame(lower_raw),
+                _candle_frame(higher_raw),
                 float(live_price),
-                daily_threshold,
-                hourly_threshold,
+                timeframe_pair,
+                long_low_percent=ranges["longLowPercent"],
+                long_high_percent=ranges["longHighPercent"],
+                short_low_percent=ranges["shortLowPercent"],
+                short_high_percent=ranges["shortHighPercent"],
             )
             approved_side = analysis["approvedSide"]
             if approved_side == side.upper():
                 return None
-            daily_position = analysis["dailyPositionPercent"]
-            hourly_position = analysis["hourlyPositionPercent"]
-            daily_is_neutral = analysis["dailyIsNeutral"]
-            daily_limit = (
-                daily_threshold if side == "long" else 100 - daily_threshold
-            )
-            hourly_limit = (
-                hourly_threshold if side == "long" else 100 - hourly_threshold
-            )
-            comparison = ">" if side == "long" else "<"
+            lower_position = analysis["lowerPositionPercent"]
+            higher_position = analysis["higherPositionPercent"]
             details = (
-                f"Daily {daily_position:.1f}% is neutral because LONG and SHORT conditions overlap"
-                if daily_is_neutral and daily_position is not None
-                else (
-                    f"Daily {daily_position:.1f}% must be {comparison} {daily_limit:.1f}% "
-                    f"and 5-minute {hourly_position:.1f}% must be {comparison} {hourly_limit:.1f}%"
-                    if daily_position is not None and hourly_position is not None
-                    else "Daily or 5-minute price position is unavailable"
-                )
+                f"{lower_timeframe} position {lower_position:.1f}% and "
+                f"{higher_timeframe} position {higher_position:.1f}% must both be in "
+                f"the same unique LONG/SHORT range"
+                if lower_position is not None and higher_position is not None
+                else f"{lower_timeframe} or {higher_timeframe} position is unavailable"
             )
             return {
                 "pair": pair,
@@ -869,16 +861,21 @@ class OandaAutoStrategyExecutor:
                 "status": "blocked",
                 "autoSideRejected": True,
                 "approvedSide": approved_side,
-                "autoSideDailyPositionPercent": daily_position,
-                "autoSideHourlyPositionPercent": hourly_position,
-                "autoSideDailyThresholdPercent": daily_threshold,
-                "autoSideHourlyThresholdPercent": hourly_threshold,
+                "autoSideLowerTimeframe": lower_timeframe,
+                "autoSideHigherTimeframe": higher_timeframe,
+                "autoSideLowerPositionPercent": lower_position,
+                "autoSideHigherPositionPercent": higher_position,
+                "autoSideTimeframePair": timeframe_pair,
+                "autoSideLongLowPercent": ranges["longLowPercent"],
+                "autoSideLongHighPercent": ranges["longHighPercent"],
+                "autoSideShortLowPercent": ranges["shortLowPercent"],
+                "autoSideShortHighPercent": ranges["shortHighPercent"],
                 "reason": (
                     f"{pair} Auto side rejected {side} entry: {details}; "
                     + (
-                        "Daily overlap is neutral, so no direction is approved."
-                        if daily_is_neutral
-                        else f"{approved_side or 'no unique direction'} is approved."
+                        "A filter is neutral or the timeframes disagree."
+                        if approved_side is None
+                        else f"{approved_side} is approved."
                     )
                 ),
             }

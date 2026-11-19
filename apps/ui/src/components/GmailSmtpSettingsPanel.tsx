@@ -62,7 +62,7 @@ const emailEventDetails: Record<EmailNotificationEvent, { icon: string; title: s
   trailing_direction_changed: {
     icon: '🧭',
     title: 'Trailing volatility direction changed',
-    description: 'Automatic threshold calculation and trailing activation, pause, or resume when the daily/5-minute filter changes direction.',
+    description: 'Automatic threshold calculation and trailing activation, pause, or resume when the paired-timeframe filter changes direction.',
   },
   global_stop_loss_extended: {
     icon: '🛡️',

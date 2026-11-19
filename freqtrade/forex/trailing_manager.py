@@ -47,7 +47,7 @@ def global_stop_loss_extension_price(
     *,
     configured_distance_pips: Decimal,
     filter_direction: str | None,
-    daily_is_neutral: bool,
+    filter_is_neutral: bool,
     already_extended: bool,
 ) -> str | None:
     if already_extended or trade.get("trailingStopLossOrder"):
@@ -56,7 +56,7 @@ def global_stop_loss_extension_price(
     if not side_units:
         return None
     trade_side = "LONG" if side_units > 0 else "SHORT"
-    if filter_direction != trade_side and not daily_is_neutral:
+    if filter_direction != trade_side and not filter_is_neutral:
         return None
     stop_order = trade.get("stopLossOrder")
     if not isinstance(stop_order, dict) or stop_order.get("price") is None:

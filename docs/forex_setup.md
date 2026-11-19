@@ -108,21 +108,20 @@ in unsupported modes, including money, must be replaced with a pips or percent
 value in Risk controls before execution can start. The start check reports all
 pair-level blockers together, and keeps the last failed-start reason visible
 in Setup until the next start attempt or a later execution error replaces it.
-The Risk page's **Auto side** policy compares the live OANDA midpoint with two
-0–100% range positions: its location inside the latest seven completed D1
-candles' high-low range, and its location inside the H1 EMA(4) high-low band.
-Each pair has one daily threshold (default 0%) and one hourly threshold
-(default 100%). A LONG is approved only when the daily position is above its
-threshold and the hourly position is above its threshold. SHORT uses the
-complementary levels: daily position below `100% - daily threshold`, and hourly
-position below `100% - hourly threshold`. At the defaults, neither side can be
-approved because the hourly position is always within 0–100%; adjust the
-thresholds in the per-pair Risk policy or below the chart to allow Auto side
-entries. Equality, unavailable prices, or settings where both directions
-qualify approve no side. Both controls stay synchronized.
-The live preview refreshes automatically and the chart shades approved LONG and
-SHORT intervals without changing candle size or price scale. Saving the policy
-applies the same thresholds to automatic entries.
+The Risk page's **Auto side** policy compares the live OANDA midpoint with EMA(7)
+high/low bands formed from the latest seven completed candles on a selectable
+timeframe pair: M5/M15, M15/M30, or M30/H1. For each pair, set four position
+bounds. LONG is eligible below its lower bound or above its upper bound; SHORT
+is eligible strictly between its lower and upper bounds. If neither condition
+or both conditions apply to a timeframe, that timeframe is neutral. Automatic
+entries are approved only when both timeframes identify the same unique side.
+The defaults are LONG below 5% or above 70%, and SHORT between 10% and 55%.
+The live preview and chart update with the selected pair and bounds, including
+neutral zones. The Calculator analyzes candle history without strategy signals
+and suggests bounds for the selected pair; its historical request is capped at
+5,000 candles per timeframe instead of failing when the visible chart spans a
+larger range. Saving the policy applies the same paired filter to automatic
+entries and loss-trailing activation.
 Enable **Auto side rejected a signal** in Settings → Email delivery settings
 to receive an email when this policy blocks an entry.
 Automatic order sizing uses OANDA's account pricing endpoint with
@@ -184,14 +183,10 @@ cycle ends; only then may it be market-closed, and only while it is still
 profitable and near its best favorable price. Before cycle end, the existing
 stop remains in place.
 
-Trailing activation is gated by the `/risk` **Daily + hourly volatility
-filter**. When **Allowed side** is `AUTO`, the saved daily/hourly thresholds
-are used. Otherwise, the manager calculates thresholds once, using the
-approved strategy's most recent 1200 completed candles plus the D1/H1 history
-needed by the Risk Calculator. The result is stored with that strategy
-revision and never changes **Allowed side**. If an approved strategy, history,
-or winning/losing validation signals are unavailable, the fixed stop remains
-in place and an email event reports the issue.
+Loss-trailing activation uses the same saved `/risk` paired-timeframe EMA(7)
+filter as Auto side entries. When **Allowed side** is not `AUTO`, or either
+timeframe does not identify a unique matching direction, the fixed stop
+remains in place.
 
 The first observed direction establishes a baseline. A transition from a
 direction matching the position to the opposite direction starts OANDA's

@@ -8,9 +8,9 @@ from fastapi.testclient import TestClient
 import freqtrade.forex.api as forex_api
 from freqtrade.forex.api import create_app
 from freqtrade.forex.auto_side import (
-    _calculator_trade_approved,
     analyze_volatility_side,
-    optimize_auto_side_thresholds,
+    validate_position_ranges,
+    validate_timeframe_pair,
     validate_volatility_threshold,
 )
 from freqtrade.forex.models import OandaPrice
@@ -25,213 +25,137 @@ def _candles(
     close: float,
 ) -> pd.DataFrame:
     dates = pd.date_range(start, periods=count, freq=frequency, tz="UTC")
-    return pd.DataFrame({
-        "date": dates,
-        "high": [high] * count,
-        "low": [low] * count,
-        "close": [close] * count,
-    })
+    return pd.DataFrame(
+        {
+            "date": dates,
+            "high": [high] * count,
+            "low": [low] * count,
+            "close": [close] * count,
+        }
+    )
 
 
-def test_daily_and_hourly_high_positions_approve_long() -> None:
-    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
-    hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
+def test_paired_ema_positions_approve_long_at_upper_tail() -> None:
+    lower = _candles("2026-01-01", "5min", 10, high=2, low=1, close=1.5)
+    higher = _candles("2026-01-01", "15min", 10, high=2, low=1, close=1.5)
 
-    analysis = analyze_volatility_side(daily, hourly, 1.98, 97, 56)
+    analysis = analyze_volatility_side(lower, higher, 1.98)
 
-    assert analysis["dailyPositionPercent"] == pytest.approx(98)
-    assert analysis["hourlyPositionPercent"] == pytest.approx(98)
+    assert analysis["lowerTimeframe"] == "M5"
+    assert analysis["higherTimeframe"] == "M15"
+    assert analysis["lowerPositionPercent"] == pytest.approx(98)
+    assert analysis["higherPositionPercent"] == pytest.approx(98)
     assert analysis["approvedSide"] == "LONG"
 
 
-def test_daily_and_hourly_low_positions_approve_short() -> None:
-    daily = _candles("2026-01-01", "D", 10, high=22.5, low=1, close=10)
-    hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
+def test_paired_position_filters_approve_short_inside_configured_range() -> None:
+    lower = _candles("2026-01-01", "15min", 10, high=2, low=1, close=1.5)
+    higher = _candles("2026-01-01", "30min", 10, high=2, low=1, close=1.5)
 
-    analysis = analyze_volatility_side(daily, hourly, 1.43, 97, 56)
+    analysis = analyze_volatility_side(
+        lower,
+        higher,
+        1.4,
+        "M15_M30",
+        long_low_percent=5,
+        long_high_percent=70,
+        short_low_percent=10,
+        short_high_percent=55,
+    )
 
-    assert analysis["dailyPositionPercent"] == pytest.approx(2)
-    assert analysis["hourlyPositionPercent"] == pytest.approx(43)
+    assert analysis["lowerTimeframe"] == "M15"
+    assert analysis["higherTimeframe"] == "M30"
+    assert analysis["lowerPositionPercent"] == pytest.approx(40)
+    assert analysis["higherPositionPercent"] == pytest.approx(40)
     assert analysis["approvedSide"] == "SHORT"
 
 
-def test_daily_short_position_must_be_below_the_complementary_threshold() -> None:
-    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
-    hourly = _candles("2026-01-11", "h", 8, high=20, low=1, close=10)
+def test_both_filters_mark_non_matching_positions_neutral() -> None:
+    lower = _candles("2026-01-01", "30min", 10, high=2, low=1, close=1.5)
+    higher = _candles("2026-01-01", "h", 10, high=2, low=1, close=1.5)
 
-    analysis = analyze_volatility_side(daily, hourly, 1.95, 10, 90)
+    analysis = analyze_volatility_side(lower, higher, 1.6, "M30_H1")
 
-    assert analysis["dailyPositionPercent"] == pytest.approx(95)
-    assert analysis["hourlyPositionPercent"] == pytest.approx(5)
+    assert analysis["lowerPositionPercent"] == pytest.approx(60)
+    assert analysis["higherPositionPercent"] == pytest.approx(60)
+    assert analysis["lowerIsNeutral"] is True
+    assert analysis["higherIsNeutral"] is True
     assert analysis["approvedSide"] is None
 
 
-def test_daily_short_complement_boundary_is_exclusive() -> None:
-    daily = _candles("2026-01-01", "D", 10, high=26, low=1, close=10)
-    hourly = _candles("2026-01-11", "h", 8, high=2.875, low=1, close=1.5)
+def test_overlapping_long_and_short_ranges_are_neutral() -> None:
+    candles = _candles("2026-01-01", "5min", 10, high=2, low=1, close=1.5)
 
-    analysis = analyze_volatility_side(daily, hourly, 1.75, 97, 56)
-
-    assert analysis["dailyPositionPercent"] == pytest.approx(3)
-    assert analysis["hourlyPositionPercent"] == pytest.approx(40)
-    assert analysis["approvedSide"] is None
-
-
-def test_overlapping_long_and_short_conditions_do_not_approve_two_sides() -> None:
-    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
-    hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
-
-    analysis = analyze_volatility_side(daily, hourly, 1.5, 30, 30)
-
-    assert analysis["dailyPositionPercent"] == pytest.approx(50)
-    assert analysis["hourlyPositionPercent"] == pytest.approx(50)
-    assert analysis["approvedSide"] is None
-
-
-def test_daily_overlap_blocks_calculator_even_when_hourly_only_allows_long() -> None:
-    assert not _calculator_trade_approved("LONG", 50, 90, 30, 70)
-    assert _calculator_trade_approved("LONG", 80, 90, 30, 70)
-    assert _calculator_trade_approved("SHORT", 20, 10, 30, 70)
-
-
-def test_daily_overlap_is_neutral_even_when_hourly_only_allows_long() -> None:
-    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
-    hourly = _candles("2026-01-11", "h", 8, high=1.51, low=1.4, close=1.5)
-
-    analysis = analyze_volatility_side(daily, hourly, 1.5, 30, 70)
-
-    assert analysis["dailyPositionPercent"] == pytest.approx(50)
-    assert analysis["dailyIsNeutral"] is True
-    assert analysis["hourlyPositionPercent"] == pytest.approx(90.9, abs=0.1)
-    assert analysis["approvedSide"] is None
-    assert analysis["dailyPermissionZones"] == []
-    assert [zone["side"] for zone in analysis["dailyNeutralZones"]] == ["NEUTRAL"]
-    assert [zone["side"] for zone in analysis["hourlyPermissionZones"]] == ["LONG"]
-
-
-def test_hourly_overlap_stays_independent_of_daily_neutral_classification() -> None:
-    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
-    hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
-
-    analysis = analyze_volatility_side(daily, hourly, 1.5, 80, 30)
-
-    assert analysis["dailyPermissionZones"] == []
-    assert analysis["dailyNeutralZones"] == []
-    assert analysis["dailyIsNeutral"] is False
-    assert {zone["side"] for zone in analysis["hourlyPermissionZones"]} == {"LONG", "SHORT"}
-
-
-def test_threshold_boundaries_do_not_approve_either_direction() -> None:
-    daily = _candles("2026-01-01", "D", 10, high=3, low=1, close=2)
-    hourly = _candles("2026-01-11", "h", 8, high=3, low=1, close=2)
-
-    analysis = analyze_volatility_side(daily, hourly, 2, 50, 50)
-
-    assert analysis["dailyPositionPercent"] == pytest.approx(50)
-    assert analysis["hourlyPositionPercent"] == pytest.approx(50)
-    assert analysis["approvedSide"] is None
-
-
-def test_unavailable_ranges_do_not_approve_a_side() -> None:
     analysis = analyze_volatility_side(
-        pd.DataFrame(columns=["date", "high", "low", "close"]),
-        pd.DataFrame(columns=["date", "high", "low", "close"]),
-        1.1,
+        candles,
+        candles,
+        1.55,
+        long_low_percent=60,
+        long_high_percent=80,
+        short_low_percent=50,
+        short_high_percent=70,
     )
 
+    assert analysis["lowerPositionPercent"] == pytest.approx(55)
+    assert analysis["lowerIsNeutral"] is True
+    assert analysis["higherIsNeutral"] is True
     assert analysis["approvedSide"] is None
-    assert analysis["dailyPositionPercent"] is None
-    assert analysis["hourlyPositionPercent"] is None
+
+
+def test_timeframe_pairs_and_range_validation() -> None:
+    assert validate_timeframe_pair("M5_M15") == ("M5", "M15")
+    assert validate_timeframe_pair("M15_M30") == ("M15", "M30")
+    assert validate_timeframe_pair("M30_H1") == ("M30", "H1")
+    assert validate_position_ranges(5, 70, 10, 55) == {
+        "longLowPercent": 5,
+        "longHighPercent": 70,
+        "shortLowPercent": 10,
+        "shortHighPercent": 55,
+    }
+    with pytest.raises(ValueError, match="LONG range lower bound"):
+        validate_position_ranges(70, 5, 10, 55)
+
+
+def test_unavailable_positions_do_not_approve_a_side() -> None:
+    empty = pd.DataFrame(columns=["date", "high", "low", "close"])
+
+    analysis = analyze_volatility_side(empty, empty, 1.1)
+
+    assert analysis["approvedSide"] is None
+    assert analysis["lowerPositionPercent"] is None
+    assert analysis["higherPositionPercent"] is None
     assert analysis["permissionZones"] == []
 
 
-def test_default_thresholds_are_daily_zero_and_hourly_one_hundred() -> None:
-    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
-    hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
+def test_chart_zones_include_generic_filter_and_neutral_regions() -> None:
+    lower = _candles("2026-01-01", "5min", 16, high=1.1, low=1, close=1.05)
+    higher = _candles("2025-12-31 22:00", "15min", 10, high=1.1, low=1, close=1.05)
 
-    analysis = analyze_volatility_side(daily, hourly, 1.5)
-
-    assert analysis["dailyThresholdPercent"] == 0
-    assert analysis["hourlyThresholdPercent"] == 100
-    assert analysis["approvedSide"] is None
-
-
-def test_fallback_threshold_calculator_uses_historical_winning_and_losing_signals() -> None:
-    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
-    hourly = _candles("2026-01-01", "h", 300, high=2, low=1, close=1.5)
-    signals = []
-    start = pd.Timestamp("2026-01-08T00:00:00Z")
-    for index in range(8):
-        winning = index % 2 == 0
-        entry = 1.8 if winning else 1.2
-        exit_price = 1.9 if winning else 1.1
-        entry_time = (start + pd.Timedelta(hours=index * 2)).isoformat()
-        exit_time = (start + pd.Timedelta(hours=index * 2 + 1)).isoformat()
-        signals.extend(
-            [
-                {
-                    "signalTime": entry_time,
-                    "signalType": "entry_long",
-                    "price": entry,
-                },
-                {
-                    "signalTime": (
-                        start + pd.Timedelta(hours=index * 2 + 0.5)
-                    ).isoformat(),
-                    "signalType": "entry_long",
-                    "price": entry,
-                    "repeat": True,
-                },
-                {
-                    "signalTime": exit_time,
-                    "signalType": "exit_long",
-                    "price": exit_price,
-                },
-            ]
-        )
-
-    thresholds = optimize_auto_side_thresholds(signals, daily, hourly)
-
-    assert thresholds in {(0, 20), (20, 0)}
-
-
-def test_chart_permission_zones_follow_volatility_approval_times() -> None:
-    daily = _candles("2026-01-01", "D", 14, high=1.1, low=1, close=1.05)
-    hourly = _candles("2026-01-15", "h", 8, high=1.1, low=1, close=1.095)
-
-    analysis = analyze_volatility_side(daily, hourly, 1.095, 10, 90)
-
-    assert analysis["permissionZones"][-1]["side"] == "LONG"
-    assert analysis["permissionZones"][-1]["startTime"] == (
-        hourly.iloc[3]["date"] + pd.Timedelta(minutes=5)
-    ).isoformat()
-    assert pd.Timestamp(analysis["permissionZones"][-1]["endTime"]) > pd.Timestamp(
-        analysis["permissionZones"][-1]["startTime"]
+    analysis = analyze_volatility_side(
+        lower,
+        higher,
+        1.05,
+        long_low_percent=40,
+        long_high_percent=80,
+        short_low_percent=50,
+        short_high_percent=70,
     )
 
-
-def test_daily_and_hourly_conditions_have_independent_chart_zones() -> None:
-    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
-    hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.9)
-
-    daily_only = analyze_volatility_side(daily, hourly, 1.9, 80, 95)
-    hourly_only = analyze_volatility_side(daily, hourly, 1.9, 95, 80)
-
-    assert [zone["side"] for zone in daily_only["dailyPermissionZones"]] == ["LONG"]
-    assert daily_only["hourlyPermissionZones"] == []
-    assert daily_only["permissionZones"] == []
-    assert hourly_only["dailyPermissionZones"] == []
-    assert [zone["side"] for zone in hourly_only["hourlyPermissionZones"]] == ["LONG"]
-    assert hourly_only["permissionZones"] == []
+    assert analysis["lowerNeutralZones"]
+    assert analysis["higherNeutralZones"]
+    assert analysis["neutralZones"] == analysis["higherNeutralZones"]
+    assert isinstance(analysis["lowerPermissionZones"], list)
+    assert isinstance(analysis["higherPermissionZones"], list)
+    assert analysis["permissionZones"] == []
 
 
 @pytest.mark.parametrize("value", [-0.1, 100.1, float("nan"), "invalid", True])
-def test_volatility_threshold_rejects_out_of_range_values(value: object) -> None:
+def test_volatility_range_bound_rejects_out_of_range_values(value: object) -> None:
     with pytest.raises(ValueError, match="number from 0 to 100"):
-        validate_volatility_threshold(value, "Daily threshold")
+        validate_volatility_threshold(value, "LONG lower range")
 
 
-def test_auto_side_preview_uses_saved_thresholds_and_live_quote(
+def test_auto_side_preview_uses_saved_generic_settings_and_live_quote(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -244,17 +168,19 @@ def test_auto_side_preview_uses_saved_thresholds_and_live_quote(
     monkeypatch.setenv("OANDA_CONFIG_PATH", str(tmp_path / "config.json"))
     risk_config_path = tmp_path / "risk-config.json"
     risk_config_path.write_text(
-        json.dumps({
-            "NZD/CHF": {
-                "pair": "NZD/CHF",
-                "side": "AUTO",
-                "autoSideDailyThresholdPercent": 12,
-                "autoSideHourlyThresholdPercent": 88,
-                "autoSideTimeframe": "H4",
-                "autoSideH1Length": 21,
-                "autoSideH4Length": 34,
-            },
-        }),
+        json.dumps(
+            {
+                "NZD/CHF": {
+                    "pair": "NZD/CHF",
+                    "side": "AUTO",
+                    "autoSideTimeframePair": "M30_H1",
+                    "autoSideLongLowPercent": 6,
+                    "autoSideLongHighPercent": 72,
+                    "autoSideShortLowPercent": 12,
+                    "autoSideShortHighPercent": 54,
+                },
+            }
+        ),
         encoding="utf-8",
     )
     monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_config_path))
@@ -276,12 +202,14 @@ def test_auto_side_preview_uses_saved_thresholds_and_live_quote(
 
         async def get_prices(self, instruments: tuple[str, ...]):
             assert instruments == ("NZD_CHF",)
-            return [OandaPrice(
-                instrument="NZD_CHF",
-                time="2026-01-01T00:00:00Z",
-                bid=Decimal("1.1"),
-                ask=Decimal("1.1002"),
-            )]
+            return [
+                OandaPrice(
+                    instrument="NZD_CHF",
+                    time="2026-01-01T00:00:00Z",
+                    bid=Decimal("1.1"),
+                    ask=Decimal("1.1002"),
+                )
+            ]
 
     monkeypatch.setattr(forex_api, "OandaClient", FakeOandaClient)
 
@@ -289,30 +217,31 @@ def test_auto_side_preview_uses_saved_thresholds_and_live_quote(
         response = client.get("/api/v1/account/risk/auto-side?pair=NZD%2FCHF")
         preview = client.get(
             "/api/v1/account/risk/auto-side?pair=NZD%2FCHF"
-            "&daily_threshold_percent=15&hourly_threshold_percent=85"
+            "&timeframe_pair=M15_M30&long_low_percent=8"
         )
         invalid_preview = client.get(
-            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&daily_threshold_percent=101"
+            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&long_low_percent=101"
         )
 
     assert response.status_code == 200, response.text
     result = response.json()
-    assert result["dailyThresholdPercent"] == 12
-    assert result["hourlyThresholdPercent"] == 88
+    assert result["lowerTimeframe"] == "M30"
+    assert result["higherTimeframe"] == "H1"
+    assert result["longLowPercent"] == 6
+    assert result["longHighPercent"] == 72
+    assert result["shortLowPercent"] == 12
+    assert result["shortHighPercent"] == 54
     assert result["approvedSide"] is None
-    assert result["dailyIsNeutral"] is False
-    assert isinstance(result["dailyPermissionZones"], list)
-    assert isinstance(result["dailyNeutralZones"], list)
-    assert isinstance(result["hourlyPermissionZones"], list)
-    assert "autoSideTimeframe" not in result
-    assert "autoSideH1Length" not in result
+    assert isinstance(result["lowerPermissionZones"], list)
+    assert isinstance(result["higherNeutralZones"], list)
     assert preview.status_code == 200, preview.text
-    assert preview.json()["dailyThresholdPercent"] == 15
-    assert preview.json()["hourlyThresholdPercent"] == 85
+    assert preview.json()["lowerTimeframe"] == "M15"
+    assert preview.json()["higherTimeframe"] == "M30"
+    assert preview.json()["longLowPercent"] == 8
     assert invalid_preview.status_code == 422
     assert candle_requests == [
-        ("NZD_CHF", "D", 30),
-        ("NZD_CHF", "M5", 500),
-        ("NZD_CHF", "D", 30),
-        ("NZD_CHF", "M5", 500),
+        ("NZD_CHF", "M30", 500),
+        ("NZD_CHF", "H1", 500),
+        ("NZD_CHF", "M15", 500),
+        ("NZD_CHF", "M30", 500),
     ]

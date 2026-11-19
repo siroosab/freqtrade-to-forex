@@ -1635,13 +1635,13 @@ async def test_auto_side_blocks_entry_when_volatility_positions_are_unavailable(
     assert results[0]["signal"] == "long"
     assert results[0]["status"] == "blocked"
     assert results[0]["autoSideRejected"] is True
-    assert results[0]["autoSideDailyPositionPercent"] == 100
-    assert results[0]["autoSideHourlyPositionPercent"] is None
+    assert results[0]["autoSideLowerPositionPercent"] is None
+    assert results[0]["autoSideHigherPositionPercent"] is None
     assert client.orders == []
 
 
 @pytest.mark.asyncio
-async def test_auto_side_submits_entry_when_daily_and_hourly_positions_approve_signal(
+async def test_auto_side_submits_entry_when_paired_positions_approve_signal(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1649,26 +1649,31 @@ async def test_auto_side_submits_entry_when_daily_and_hourly_positions_approve_s
     client = FakeOandaClient(_candles("long"))
     executor = _executor(client)
     executor.risk_configs["EUR/USD"]["side"] = "AUTO"
-    executor.risk_configs["EUR/USD"]["autoSideDailyThresholdPercent"] = 80
-    executor.risk_configs["EUR/USD"]["autoSideHourlyThresholdPercent"] = 90
-    daily_candles = [
-        OandaCandle(
-            time=(datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
-            complete=True,
-            open=Decimal("1.5"),
-            high=Decimal("1.11"),
-            low=Decimal(1),
-            close=Decimal("1.5"),
-            volume=0,
-        )
-        for index in range(10)
-    ]
-    hourly_candles = [
+    executor.risk_configs["EUR/USD"].update({
+        "autoSideTimeframePair": "M5_M15",
+        "autoSideLongLowPercent": 5,
+        "autoSideLongHighPercent": 70,
+        "autoSideShortLowPercent": 10,
+        "autoSideShortHighPercent": 55,
+    })
+    lower_candles = [
         OandaCandle(
             time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=5 * index)).isoformat(),
             complete=True,
             open=Decimal("1.05"),
-            high=Decimal("1.101"),
+            high=Decimal("1.11"),
+            low=Decimal(1),
+            close=Decimal("1.095"),
+            volume=0,
+        )
+        for index in range(8)
+    ]
+    higher_candles = [
+        OandaCandle(
+            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=15 * index)).isoformat(),
+            complete=True,
+            open=Decimal("1.05"),
+            high=Decimal("1.11"),
             low=Decimal(1),
             close=Decimal("1.095"),
             volume=0,
@@ -1683,10 +1688,10 @@ async def test_auto_side_submits_entry_when_daily_and_hourly_positions_approve_s
         client.candle_requests.append((instrument, granularity, count))
         if granularity == "M5":
             m5_calls += 1
-        return {
-            "D": daily_candles,
-            "M5": strategy_candles if m5_calls == 1 else hourly_candles,
-        }.get(granularity, strategy_candles)
+            return strategy_candles if m5_calls == 1 else lower_candles
+        if granularity == "M15":
+            return higher_candles
+        return strategy_candles
 
     client.get_candles = candles_by_granularity
 
@@ -1698,14 +1703,14 @@ async def test_auto_side_submits_entry_when_daily_and_hourly_positions_approve_s
     volatility_granularities = [
         granularity
         for _, granularity, _ in client.candle_requests
-        if granularity in {"D", "M5"}
+        if granularity in {"M5", "M15"}
     ]
-    assert "D" in volatility_granularities
     assert volatility_granularities.count("M5") >= 1
+    assert "M15" in volatility_granularities
 
 
 @pytest.mark.asyncio
-async def test_auto_side_reports_daily_overlap_as_neutral_even_when_hourly_passes(
+async def test_auto_side_reports_overlapping_filter_ranges_as_neutral(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1715,28 +1720,31 @@ async def test_auto_side_reports_daily_overlap_as_neutral_even_when_hourly_passe
     risk = executor.risk_configs["EUR/USD"]
     risk.update({
         "side": "AUTO",
-        "autoSideDailyThresholdPercent": 30,
-        "autoSideHourlyThresholdPercent": 70,
+        "autoSideTimeframePair": "M5_M15",
+        "autoSideLongLowPercent": 5,
+        "autoSideLongHighPercent": 80,
+        "autoSideShortLowPercent": 90,
+        "autoSideShortHighPercent": 95,
     })
-    daily_candles = [
-        OandaCandle(
-            time=(datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
-            complete=True,
-            open=Decimal("1.5"),
-            high=Decimal("1.2002"),
-            low=Decimal("1"),
-            close=Decimal("1.5"),
-            volume=0,
-        )
-        for index in range(10)
-    ]
-    hourly_candles = [
+    lower_candles = [
         OandaCandle(
             time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=5 * index)).isoformat(),
             complete=True,
             open=Decimal("1.05"),
-            high=Decimal("1.101"),
-            low=Decimal("1"),
+            high=Decimal("1.11"),
+            low=Decimal(1),
+            close=Decimal("1.05"),
+            volume=0,
+        )
+        for index in range(8)
+    ]
+    higher_candles = [
+        OandaCandle(
+            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=15 * index)).isoformat(),
+            complete=True,
+            open=Decimal("1.05"),
+            high=Decimal("1.11"),
+            low=Decimal(1),
             close=Decimal("1.05"),
             volume=0,
         )
@@ -1745,8 +1753,8 @@ async def test_auto_side_reports_daily_overlap_as_neutral_even_when_hourly_passe
 
     async def candles_by_granularity(instrument, granularity, *, count):
         return {
-            "D": daily_candles,
-            "M5": hourly_candles,
+            "M5": lower_candles,
+            "M15": higher_candles,
         }.get(granularity, client.candles)
 
     client.get_candles = candles_by_granularity
@@ -1766,8 +1774,8 @@ async def test_auto_side_reports_daily_overlap_as_neutral_even_when_hourly_passe
     assert result is not None
     assert result["status"] == "blocked"
     assert result["approvedSide"] is None
-    assert "Daily overlap is neutral" in str(result["reason"])
-    assert "Daily 50.0%" in str(result["reason"])
+    assert "neutral" in str(result["reason"]).lower()
+    assert "M5 position 91.0%" in str(result["reason"])
 
 
 @pytest.mark.asyncio
@@ -2927,8 +2935,11 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
             json={
                 "pair": "EUR/USD",
                 "side": "AUTO",
-                "autoSideDailyThresholdPercent": 13,
-                "autoSideHourlyThresholdPercent": 84,
+                "autoSideTimeframePair": "M15_M30",
+                "autoSideLongLowPercent": 6,
+                "autoSideLongHighPercent": 72,
+                "autoSideShortLowPercent": 12,
+                "autoSideShortHighPercent": 54,
                 "maxExposure": "$10,000",
                 "maxExposureMode": "absolute",
                 "stopLoss": "10",
@@ -2940,7 +2951,7 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
             "/api/v1/account/risk/config",
             json={
                 "pair": "EUR/USD",
-                "autoSideDailyThresholdPercent": 100.1,
+                "autoSideLongHighPercent": 100.1,
             },
             headers=headers,
         )
@@ -2962,8 +2973,11 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
     assert risk_response.status_code == 200, risk_response.text
     assert invalid_threshold.status_code == 400
     assert risk_response.json()["side"] == "AUTO"
-    assert risk_response.json()["autoSideDailyThresholdPercent"] == 13
-    assert risk_response.json()["autoSideHourlyThresholdPercent"] == 84
+    assert risk_response.json()["autoSideTimeframePair"] == "M15_M30"
+    assert risk_response.json()["autoSideLongLowPercent"] == 6
+    assert risk_response.json()["autoSideLongHighPercent"] == 72
+    assert risk_response.json()["autoSideShortLowPercent"] == 12
+    assert risk_response.json()["autoSideShortHighPercent"] == 54
     assert "autoSideTimeframe" not in risk_response.json()
     assert enable.status_code == 200, enable.text
     assert executed_instruments
