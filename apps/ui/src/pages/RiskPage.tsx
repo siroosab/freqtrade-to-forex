@@ -122,7 +122,7 @@ function AutoSidePositionRangeControl({
         />
       </div>
       <small><strong>SHORT:</strong> {minimum}% &lt; {timeframe} position &lt; {maximum}%</small>
-      <small><strong>LONG:</strong> {100 - maximum}% &gt; {timeframe} position &lt; {100 - minimum}%</small>
+      <small><strong>LONG:</strong> {100 - maximum}% &lt; {timeframe} position &lt; {100 - minimum}%</small>
       <small>If both rules or neither rule match, this timeframe is neutral.</small>
     </fieldset>
   )

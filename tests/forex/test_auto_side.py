@@ -35,16 +35,24 @@ def _candles(
     )
 
 
-def test_paired_ema_positions_approve_long_on_reversed_range() -> None:
+def test_paired_ema_positions_approve_long_in_complementary_upper_range() -> None:
     lower = _candles("2026-01-01", "5min", 10, high=2, low=1, close=1.5)
     higher = _candles("2026-01-01", "15min", 10, high=2, low=1, close=1.5)
 
-    analysis = analyze_volatility_side(lower, higher, 1.15)
+    analysis = analyze_volatility_side(
+        lower,
+        higher,
+        1.75,
+        lower_min_percent=5,
+        lower_max_percent=40,
+        higher_min_percent=5,
+        higher_max_percent=40,
+    )
 
     assert analysis["lowerTimeframe"] == "M5"
     assert analysis["higherTimeframe"] == "M15"
-    assert analysis["lowerPositionPercent"] == pytest.approx(15)
-    assert analysis["higherPositionPercent"] == pytest.approx(15)
+    assert analysis["lowerPositionPercent"] == pytest.approx(75)
+    assert analysis["higherPositionPercent"] == pytest.approx(75)
     assert analysis["approvedSide"] == "LONG"
 
 
@@ -55,18 +63,18 @@ def test_paired_position_filters_approve_short_inside_configured_range() -> None
     analysis = analyze_volatility_side(
         lower,
         higher,
-        1.75,
+        1.25,
         "M15_M30",
-        lower_min_percent=30,
-        lower_max_percent=80,
-        higher_min_percent=30,
-        higher_max_percent=80,
+        lower_min_percent=5,
+        lower_max_percent=40,
+        higher_min_percent=5,
+        higher_max_percent=40,
     )
 
     assert analysis["lowerTimeframe"] == "M15"
     assert analysis["higherTimeframe"] == "M30"
-    assert analysis["lowerPositionPercent"] == pytest.approx(75)
-    assert analysis["higherPositionPercent"] == pytest.approx(75)
+    assert analysis["lowerPositionPercent"] == pytest.approx(25)
+    assert analysis["higherPositionPercent"] == pytest.approx(25)
     assert analysis["approvedSide"] == "SHORT"
 
 
@@ -77,17 +85,17 @@ def test_each_timeframe_uses_its_own_position_range() -> None:
     analysis = analyze_volatility_side(
         lower,
         higher,
-        1.15,
+        1.75,
         lower_min_percent=30,
         lower_max_percent=80,
-        higher_min_percent=70,
-        higher_max_percent=90,
+        higher_min_percent=5,
+        higher_max_percent=40,
     )
 
     assert analysis["lowerMinPercent"] == 30
-    assert analysis["higherMinPercent"] == 70
+    assert analysis["higherMinPercent"] == 5
     assert analysis["lowerIsNeutral"] is False
-    assert analysis["higherIsNeutral"] is True
+    assert analysis["higherIsNeutral"] is False
     assert analysis["approvedSide"] is None
 
 
@@ -110,14 +118,14 @@ def test_overlapping_long_and_short_ranges_are_neutral() -> None:
     analysis = analyze_volatility_side(
         candles,
         candles,
-        1.3,
-        lower_min_percent=10,
-        lower_max_percent=40,
-        higher_min_percent=10,
-        higher_max_percent=40,
+        1.5,
+        lower_min_percent=30,
+        lower_max_percent=80,
+        higher_min_percent=30,
+        higher_max_percent=80,
     )
 
-    assert analysis["lowerPositionPercent"] == pytest.approx(30)
+    assert analysis["lowerPositionPercent"] == pytest.approx(50)
     assert analysis["lowerIsNeutral"] is True
     assert analysis["higherIsNeutral"] is True
     assert analysis["approvedSide"] is None

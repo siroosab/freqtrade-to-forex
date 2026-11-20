@@ -166,7 +166,7 @@ export function classifyAutoSidePosition(
   maximum: number,
 ): 'LONG' | 'SHORT' | 'NEUTRAL' {
   if (!Number.isFinite(position)) return 'NEUTRAL'
-  const long = 100 - maximum > position && position < 100 - minimum
+  const long = 100 - maximum < position && position < 100 - minimum
   const short = minimum < position && position < maximum
   if (long === short) return 'NEUTRAL'
   return long ? 'LONG' : 'SHORT'

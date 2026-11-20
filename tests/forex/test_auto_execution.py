@@ -1652,10 +1652,10 @@ async def test_auto_side_submits_entry_when_paired_positions_approve_signal(
     executor.risk_configs["EUR/USD"].update(
         {
             "autoSideTimeframePair": "M5_M15",
-            "autoSideLowerMinPercent": 1,
-            "autoSideLowerMaxPercent": 5,
-            "autoSideHigherMinPercent": 1,
-            "autoSideHigherMaxPercent": 5,
+            "autoSideLowerMinPercent": 5,
+            "autoSideLowerMaxPercent": 40,
+            "autoSideHigherMinPercent": 5,
+            "autoSideHigherMaxPercent": 40,
         }
     )
     lower_candles = [
@@ -1725,9 +1725,9 @@ async def test_auto_side_reports_overlapping_filter_ranges_as_neutral(
             "side": "AUTO",
             "autoSideTimeframePair": "M5_M15",
             "autoSideLowerMinPercent": 5,
-            "autoSideLowerMaxPercent": 80,
+            "autoSideLowerMaxPercent": 95,
             "autoSideHigherMinPercent": 5,
-            "autoSideHigherMaxPercent": 80,
+            "autoSideHigherMaxPercent": 95,
         }
     )
     lower_candles = [
