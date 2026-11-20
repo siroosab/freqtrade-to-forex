@@ -13,7 +13,7 @@ import pandas as pd
 
 from freqtrade.forex.auto_side import (
     analyze_volatility_side,
-    validate_position_ranges,
+    position_ranges_from_config,
     validate_timeframe_pair,
 )
 from freqtrade.forex.config import OandaSettings
@@ -820,12 +820,7 @@ class OandaAutoStrategyExecutor:
         if allowed_side == "AUTO":
             timeframe_pair = str(risk.get("autoSideTimeframePair", "M5_M15"))
             lower_timeframe, higher_timeframe = validate_timeframe_pair(timeframe_pair)
-            ranges = validate_position_ranges(
-                risk.get("autoSideLongLowPercent", 5),
-                risk.get("autoSideLongHighPercent", 70),
-                risk.get("autoSideShortLowPercent", 10),
-                risk.get("autoSideShortHighPercent", 55),
-            )
+            ranges = position_ranges_from_config(risk)
             lower_raw, higher_raw = await asyncio.gather(
                 self.client.get_candles(instrument, lower_timeframe, count=500),
                 self.client.get_candles(instrument, higher_timeframe, count=500),
@@ -835,10 +830,10 @@ class OandaAutoStrategyExecutor:
                 _candle_frame(higher_raw),
                 float(live_price),
                 timeframe_pair,
-                long_low_percent=ranges["longLowPercent"],
-                long_high_percent=ranges["longHighPercent"],
-                short_low_percent=ranges["shortLowPercent"],
-                short_high_percent=ranges["shortHighPercent"],
+                lower_min_percent=ranges["lowerMinPercent"],
+                lower_max_percent=ranges["lowerMaxPercent"],
+                higher_min_percent=ranges["higherMinPercent"],
+                higher_max_percent=ranges["higherMaxPercent"],
             )
             approved_side = analysis["approvedSide"]
             if approved_side == side.upper():
@@ -866,10 +861,10 @@ class OandaAutoStrategyExecutor:
                 "autoSideLowerPositionPercent": lower_position,
                 "autoSideHigherPositionPercent": higher_position,
                 "autoSideTimeframePair": timeframe_pair,
-                "autoSideLongLowPercent": ranges["longLowPercent"],
-                "autoSideLongHighPercent": ranges["longHighPercent"],
-                "autoSideShortLowPercent": ranges["shortLowPercent"],
-                "autoSideShortHighPercent": ranges["shortHighPercent"],
+                "autoSideLowerMinPercent": ranges["lowerMinPercent"],
+                "autoSideLowerMaxPercent": ranges["lowerMaxPercent"],
+                "autoSideHigherMinPercent": ranges["higherMinPercent"],
+                "autoSideHigherMaxPercent": ranges["higherMaxPercent"],
                 "reason": (
                     f"{pair} Auto side rejected {side} entry: {details}; "
                     + (

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { ForexChart } from '../components/ForexChart'
 import { ChartDataControls } from '../components/ChartDataControls'
 import { chartCandleCount, chartTimeframeFromStrategy } from '../components/chartOptions'
@@ -43,10 +43,10 @@ const AUTO_SIDE_TIMEFRAME_PAIRS: Array<{
   { value: 'M30_H1', lower: 'M30', higher: 'H1' },
 ]
 const AUTO_SIDE_DEFAULT_RANGES: AutoSidePositionRanges = {
-  longLowPercent: 5,
-  longHighPercent: 70,
-  shortLowPercent: 10,
-  shortHighPercent: 55,
+  lowerMinPercent: 30,
+  lowerMaxPercent: 80,
+  higherMinPercent: 30,
+  higherMaxPercent: 80,
 }
 const ENTRY_PRICE_SOURCES: Array<{
   value: PortfolioRiskConfig['entryPriceSource']
@@ -59,6 +59,75 @@ const ENTRY_PRICE_SOURCES: Array<{
 type ApprovedHyperopt = NonNullable<
   NonNullable<StrategyReview['approvedRevision']>['hyperopt']
 >
+
+function autoSideSettingsFromConfig(form?: RiskConfig): AutoSideFilterSettings {
+  const legacyMinimum = form?.autoSideShortLowPercent
+  const legacyMaximum = form?.autoSideShortHighPercent
+  return {
+    timeframePair: form?.autoSideTimeframePair ?? 'M5_M15',
+    lowerMinPercent: form?.autoSideLowerMinPercent ?? legacyMinimum ?? AUTO_SIDE_DEFAULT_RANGES.lowerMinPercent,
+    lowerMaxPercent: form?.autoSideLowerMaxPercent ?? legacyMaximum ?? AUTO_SIDE_DEFAULT_RANGES.lowerMaxPercent,
+    higherMinPercent: form?.autoSideHigherMinPercent ?? legacyMinimum ?? AUTO_SIDE_DEFAULT_RANGES.higherMinPercent,
+    higherMaxPercent: form?.autoSideHigherMaxPercent ?? legacyMaximum ?? AUTO_SIDE_DEFAULT_RANGES.higherMaxPercent,
+  }
+}
+
+function AutoSidePositionRangeControl({
+  timeframe,
+  minimum,
+  maximum,
+  onMinimumChange,
+  onMaximumChange,
+}: {
+  timeframe: string
+  minimum: number
+  maximum: number
+  onMinimumChange: (value: number) => void
+  onMaximumChange: (value: number) => void
+}) {
+  const rangeStyle = {
+    '--range-start': `${minimum}%`,
+    '--range-end': `${maximum}%`,
+  } as CSSProperties
+  return (
+    <fieldset className="auto-side-range-control">
+      <legend>{timeframe} position range</legend>
+      <div className="auto-side-range-values">
+        <span>0%</span>
+        <output>{minimum}% – {maximum}%</output>
+        <span>100%</span>
+      </div>
+      <div className="auto-side-dual-range" style={rangeStyle}>
+        <span className="auto-side-range-track" aria-hidden="true" />
+        <span className="auto-side-range-selection" aria-hidden="true" />
+        <input
+          type="range"
+          min="0"
+          max={maximum - 1}
+          step="1"
+          value={minimum}
+          aria-label={`${timeframe} position range minimum`}
+          aria-valuetext={`Minimum ${minimum} percent`}
+          onChange={(event) => onMinimumChange(Number(event.target.value))}
+        />
+        <input
+          type="range"
+          min={minimum + 1}
+          max="100"
+          step="1"
+          value={maximum}
+          aria-label={`${timeframe} position range maximum`}
+          aria-valuetext={`Maximum ${maximum} percent`}
+          onChange={(event) => onMaximumChange(Number(event.target.value))}
+        />
+      </div>
+      <small>
+        SHORT triggers strictly inside {minimum}–{maximum}%; LONG mirrors that range
+        ({100 - maximum}–{100 - minimum}%). Overlap or neither condition is neutral.
+      </small>
+    </fieldset>
+  )
+}
 
 function resolvePrice(
   value: string | null,
@@ -299,29 +368,20 @@ export function RiskPage() {
     : null
   const rawForm = formDrafts[selectedPair] ?? pairConfig
   const form = rawForm
-  const autoSideSettings = useMemo<AutoSideFilterSettings>(() => ({
-    timeframePair: form?.autoSideTimeframePair ?? 'M5_M15',
-    longLowPercent: form?.autoSideLongLowPercent ?? AUTO_SIDE_DEFAULT_RANGES.longLowPercent,
-    longHighPercent: form?.autoSideLongHighPercent ?? AUTO_SIDE_DEFAULT_RANGES.longHighPercent,
-    shortLowPercent: form?.autoSideShortLowPercent ?? AUTO_SIDE_DEFAULT_RANGES.shortLowPercent,
-    shortHighPercent: form?.autoSideShortHighPercent ?? AUTO_SIDE_DEFAULT_RANGES.shortHighPercent,
-  }), [
-    form?.autoSideTimeframePair,
-    form?.autoSideLongLowPercent,
-    form?.autoSideLongHighPercent,
-    form?.autoSideShortLowPercent,
-    form?.autoSideShortHighPercent,
-  ])
+  const autoSideSettings = useMemo(
+    () => autoSideSettingsFromConfig(form),
+    [form],
+  )
   const autoSideTimeframes = AUTO_SIDE_TIMEFRAME_PAIRS.find(
     (option) => option.value === autoSideSettings.timeframePair,
   ) ?? AUTO_SIDE_TIMEFRAME_PAIRS[0]
   const autoSideSettingsMatch = (left: AutoSideFilterSettings | undefined, right: AutoSideFilterSettings) =>
     Boolean(left
       && left.timeframePair === right.timeframePair
-      && left.longLowPercent === right.longLowPercent
-      && left.longHighPercent === right.longHighPercent
-      && left.shortLowPercent === right.shortLowPercent
-      && left.shortHighPercent === right.shortHighPercent)
+      && left.lowerMinPercent === right.lowerMinPercent
+      && left.lowerMaxPercent === right.lowerMaxPercent
+      && left.higherMinPercent === right.higherMinPercent
+      && left.higherMaxPercent === right.higherMaxPercent)
   const [analysisRequest, setAnalysisRequest] = useState({
     pair: '',
     settings: {
@@ -365,24 +425,20 @@ export function RiskPage() {
   const autoSideAnalysisMatchesDraft = autoSideRequestMatchesDraft
     && autoSideQuery.data?.lowerTimeframe === autoSideTimeframes.lower
     && autoSideQuery.data?.higherTimeframe === autoSideTimeframes.higher
-    && autoSideQuery.data?.longLowPercent === autoSideSettings.longLowPercent
-    && autoSideQuery.data?.longHighPercent === autoSideSettings.longHighPercent
-    && autoSideQuery.data?.shortLowPercent === autoSideSettings.shortLowPercent
-    && autoSideQuery.data?.shortHighPercent === autoSideSettings.shortHighPercent
+    && autoSideQuery.data?.lowerMinPercent === autoSideSettings.lowerMinPercent
+    && autoSideQuery.data?.lowerMaxPercent === autoSideSettings.lowerMaxPercent
+    && autoSideQuery.data?.higherMinPercent === autoSideSettings.higherMinPercent
+    && autoSideQuery.data?.higherMaxPercent === autoSideSettings.higherMaxPercent
   const autoSideThresholdsUnsaved = Boolean(pairConfig && form
     && !autoSideSettingsMatch({
-      timeframePair: pairConfig.autoSideTimeframePair ?? 'M5_M15',
-      longLowPercent: pairConfig.autoSideLongLowPercent ?? AUTO_SIDE_DEFAULT_RANGES.longLowPercent,
-      longHighPercent: pairConfig.autoSideLongHighPercent ?? AUTO_SIDE_DEFAULT_RANGES.longHighPercent,
-      shortLowPercent: pairConfig.autoSideShortLowPercent ?? AUTO_SIDE_DEFAULT_RANGES.shortLowPercent,
-      shortHighPercent: pairConfig.autoSideShortHighPercent ?? AUTO_SIDE_DEFAULT_RANGES.shortHighPercent,
+      ...autoSideSettingsFromConfig(pairConfig),
     }, autoSideSettings))
   const update = <Key extends keyof RiskConfig,>(key: Key, value: RiskConfig[Key]) => setFormDrafts((current) => {
     const config = current[selectedPair] ?? form ?? configQuery.data
     return config ? { ...current, [selectedPair]: { ...config, [key]: value } } : current
   })
   const updateAutoSideRange = (
-    key: 'autoSideLongLowPercent' | 'autoSideLongHighPercent' | 'autoSideShortLowPercent' | 'autoSideShortHighPercent',
+    key: 'autoSideLowerMinPercent' | 'autoSideLowerMaxPercent' | 'autoSideHigherMinPercent' | 'autoSideHigherMaxPercent',
     value: number,
   ) => update(key, value)
   const applyCalculatedAutoSideSettings = (settings: AutoSideFilterSettings) => {
@@ -394,10 +450,10 @@ export function RiskPage() {
         [selectedPair]: {
           ...config,
           autoSideTimeframePair: settings.timeframePair,
-          autoSideLongLowPercent: settings.longLowPercent,
-          autoSideLongHighPercent: settings.longHighPercent,
-          autoSideShortLowPercent: settings.shortLowPercent,
-          autoSideShortHighPercent: settings.shortHighPercent,
+          autoSideLowerMinPercent: settings.lowerMinPercent,
+          autoSideLowerMaxPercent: settings.lowerMaxPercent,
+          autoSideHigherMinPercent: settings.higherMinPercent,
+          autoSideHigherMaxPercent: settings.higherMaxPercent,
         },
       }
     })
@@ -1236,7 +1292,7 @@ export function RiskPage() {
                 <div className="auto-side-settings-heading">
                   <div>
                     <strong>Paired-timeframe EMA(7) position filter</strong>
-                    <small>Both timeframes must agree. LONG uses the lower/upper tails; SHORT uses the middle range. EMA(7) is calculated from 7 completed candles.</small>
+                    <small>Set one minimum–maximum range per timeframe. LONG reads the same range in reverse; both timeframes must agree. EMA(7) uses 7 completed candles.</small>
                   </div>
                   <button
                     type="button"
@@ -1261,41 +1317,23 @@ export function RiskPage() {
                   </select>
                 </label>
                 <div className="auto-side-thresholds">
-                  <label className="field-block auto-side-range-field">
-                    <span>LONG lower boundary <output>{autoSideSettings.longLowPercent}%</output></span>
-                    <input type="range" min="0" max={autoSideSettings.longHighPercent - 1} step="1" value={autoSideSettings.longLowPercent}
-                      aria-label="LONG lower position boundary"
-                      aria-valuetext={`Below ${autoSideSettings.longLowPercent} percent`}
-                      onChange={(event) => updateAutoSideRange('autoSideLongLowPercent', Number(event.target.value))} />
-                    <small>LONG is eligible below this position.</small>
-                  </label>
-                  <label className="field-block auto-side-range-field">
-                    <span>LONG upper boundary <output>{autoSideSettings.longHighPercent}%</output></span>
-                    <input type="range" min={autoSideSettings.longLowPercent + 1} max="100" step="1" value={autoSideSettings.longHighPercent}
-                      aria-label="LONG upper position boundary"
-                      aria-valuetext={`Above ${autoSideSettings.longHighPercent} percent`}
-                      onChange={(event) => updateAutoSideRange('autoSideLongHighPercent', Number(event.target.value))} />
-                    <small>LONG is also eligible above this position.</small>
-                  </label>
-                  <label className="field-block auto-side-range-field">
-                    <span>SHORT lower boundary <output>{autoSideSettings.shortLowPercent}%</output></span>
-                    <input type="range" min="0" max={autoSideSettings.shortHighPercent - 1} step="1" value={autoSideSettings.shortLowPercent}
-                      aria-label="SHORT lower position boundary"
-                      aria-valuetext={`Above ${autoSideSettings.shortLowPercent} percent`}
-                      onChange={(event) => updateAutoSideRange('autoSideShortLowPercent', Number(event.target.value))} />
-                    <small>SHORT is eligible above this position.</small>
-                  </label>
-                  <label className="field-block auto-side-range-field">
-                    <span>SHORT upper boundary <output>{autoSideSettings.shortHighPercent}%</output></span>
-                    <input type="range" min={autoSideSettings.shortLowPercent + 1} max="100" step="1" value={autoSideSettings.shortHighPercent}
-                      aria-label="SHORT upper position boundary"
-                      aria-valuetext={`Below ${autoSideSettings.shortHighPercent} percent`}
-                      onChange={(event) => updateAutoSideRange('autoSideShortHighPercent', Number(event.target.value))} />
-                    <small>SHORT is eligible below this position.</small>
-                  </label>
+                  <AutoSidePositionRangeControl
+                    timeframe={autoSideTimeframes.lower}
+                    minimum={autoSideSettings.lowerMinPercent}
+                    maximum={autoSideSettings.lowerMaxPercent}
+                    onMinimumChange={(value) => updateAutoSideRange('autoSideLowerMinPercent', value)}
+                    onMaximumChange={(value) => updateAutoSideRange('autoSideLowerMaxPercent', value)}
+                  />
+                  <AutoSidePositionRangeControl
+                    timeframe={autoSideTimeframes.higher}
+                    minimum={autoSideSettings.higherMinPercent}
+                    maximum={autoSideSettings.higherMaxPercent}
+                    onMinimumChange={(value) => updateAutoSideRange('autoSideHigherMinPercent', value)}
+                    onMaximumChange={(value) => updateAutoSideRange('autoSideHigherMaxPercent', value)}
+                  />
                 </div>
                 <p className="auto-side-status" role="note">
-                  Current rules: LONG &lt; {autoSideSettings.longLowPercent}% or &gt; {autoSideSettings.longHighPercent}%; SHORT &gt; {autoSideSettings.shortLowPercent}% and &lt; {autoSideSettings.shortHighPercent}%. Neutral or disagreeing filters block entry.
+                  Current ranges: {autoSideTimeframes.lower} {autoSideSettings.lowerMinPercent}–{autoSideSettings.lowerMaxPercent}% · {autoSideTimeframes.higher} {autoSideSettings.higherMinPercent}–{autoSideSettings.higherMaxPercent}%. Each range is mirrored for LONG; neutral or disagreeing filters block entry.
                 </p>
                 {autoSideThresholdsUnsaved && <p className="auto-side-status" role="status">Previewing these settings; save the policy to use them for new trades.</p>}
                 {!autoSideAnalysisMatchesDraft && !autoSideQuery.isError && <p className="auto-side-status" role="status">Updating the live volatility preview…</p>}

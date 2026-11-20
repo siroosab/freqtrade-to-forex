@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import TypedDict
 
@@ -23,10 +24,10 @@ class VolatilitySideAnalysis(TypedDict):
     higherPositionPercent: float | None
     lowerIsNeutral: bool
     higherIsNeutral: bool
-    longLowPercent: float
-    longHighPercent: float
-    shortLowPercent: float
-    shortHighPercent: float
+    lowerMinPercent: float
+    lowerMaxPercent: float
+    higherMinPercent: float
+    higherMaxPercent: float
     lowerPermissionZones: list[PermissionZone]
     higherPermissionZones: list[PermissionZone]
     lowerNeutralZones: list[PermissionZone]
@@ -71,22 +72,33 @@ def validate_timeframe_pair(value: object) -> tuple[str, str]:
 
 
 def validate_position_ranges(
-    long_low: object,
-    long_high: object,
-    short_low: object,
-    short_high: object,
+    lower_min: object,
+    lower_max: object,
+    higher_min: object,
+    higher_max: object,
 ) -> dict[str, float]:
     ranges = {
-        "longLowPercent": validate_volatility_threshold(long_low, "LONG lower range"),
-        "longHighPercent": validate_volatility_threshold(long_high, "LONG upper range"),
-        "shortLowPercent": validate_volatility_threshold(short_low, "SHORT lower range"),
-        "shortHighPercent": validate_volatility_threshold(short_high, "SHORT upper range"),
+        "lowerMinPercent": validate_volatility_threshold(lower_min, "Lower timeframe minimum"),
+        "lowerMaxPercent": validate_volatility_threshold(lower_max, "Lower timeframe maximum"),
+        "higherMinPercent": validate_volatility_threshold(higher_min, "Higher timeframe minimum"),
+        "higherMaxPercent": validate_volatility_threshold(higher_max, "Higher timeframe maximum"),
     }
-    if ranges["longLowPercent"] >= ranges["longHighPercent"]:
-        raise ValueError("LONG range lower bound must be below its upper bound")
-    if ranges["shortLowPercent"] >= ranges["shortHighPercent"]:
-        raise ValueError("SHORT range lower bound must be below its upper bound")
+    if ranges["lowerMinPercent"] >= ranges["lowerMaxPercent"]:
+        raise ValueError("Lower timeframe minimum must be below its maximum")
+    if ranges["higherMinPercent"] >= ranges["higherMaxPercent"]:
+        raise ValueError("Higher timeframe minimum must be below its maximum")
     return ranges
+
+
+def position_ranges_from_config(config: Mapping[str, object]) -> dict[str, float]:
+    legacy_minimum = config.get("autoSideShortLowPercent", 30)
+    legacy_maximum = config.get("autoSideShortHighPercent", 80)
+    return validate_position_ranges(
+        config.get("autoSideLowerMinPercent", legacy_minimum),
+        config.get("autoSideLowerMaxPercent", legacy_maximum),
+        config.get("autoSideHigherMinPercent", legacy_minimum),
+        config.get("autoSideHigherMaxPercent", legacy_maximum),
+    )
 
 
 def _ema_last(values: list[float], period: int) -> float | None:
@@ -107,25 +119,30 @@ def _position_percent(price: float, low: float, high: float) -> float | None:
 
 def _condition_sides(
     position: float | None,
-    ranges: dict[str, float],
+    minimum: float,
+    maximum: float,
 ) -> tuple[str, ...]:
     if position is None:
         return ()
-    sides = []
-    if position < ranges["longLowPercent"] or position > ranges["longHighPercent"]:
-        sides.append("LONG")
-    if ranges["shortLowPercent"] < position < ranges["shortHighPercent"]:
-        sides.append("SHORT")
-    return tuple(sides)
+    long_position = 100 - position
+    long = minimum < long_position < maximum
+    short = minimum < position < maximum
+    if long == short:
+        return ()
+    return ("LONG",) if long else ("SHORT",)
 
 
-def _unique_side(position: float | None, ranges: dict[str, float]) -> str | None:
-    sides = _condition_sides(position, ranges)
-    return sides[0] if len(sides) == 1 else None
+def _unique_side(
+    position: float | None,
+    minimum: float,
+    maximum: float,
+) -> str | None:
+    sides = _condition_sides(position, minimum, maximum)
+    return sides[0] if sides else None
 
 
-def _is_neutral(position: float | None, ranges: dict[str, float]) -> bool:
-    return len(_condition_sides(position, ranges)) != 1
+def _is_neutral(position: float | None, minimum: float, maximum: float) -> bool:
+    return not _condition_sides(position, minimum, maximum)
 
 
 def _approved_side(
@@ -133,8 +150,16 @@ def _approved_side(
     higher_position: float | None,
     ranges: dict[str, float],
 ) -> str | None:
-    lower_side = _unique_side(lower_position, ranges)
-    higher_side = _unique_side(higher_position, ranges)
+    lower_side = _unique_side(
+        lower_position,
+        ranges["lowerMinPercent"],
+        ranges["lowerMaxPercent"],
+    )
+    higher_side = _unique_side(
+        higher_position,
+        ranges["higherMinPercent"],
+        ranges["higherMaxPercent"],
+    )
     return lower_side if lower_side is not None and lower_side == higher_side else None
 
 
@@ -260,20 +285,40 @@ def _historical_permission_zones(
         )
         if lower_position is None or higher_position is None:
             continue
-        lower_side = _unique_side(lower_position, ranges)
-        higher_side = _unique_side(higher_position, ranges)
+        lower_side = _unique_side(
+            lower_position,
+            ranges["lowerMinPercent"],
+            ranges["lowerMaxPercent"],
+        )
+        higher_side = _unique_side(
+            higher_position,
+            ranges["higherMinPercent"],
+            ranges["higherMaxPercent"],
+        )
         lower_positions.append((close_time, (lower_side,) if lower_side else ()))
         higher_positions.append((close_time, (higher_side,) if higher_side else ()))
         lower_neutral.append(
             (
                 close_time,
-                ("NEUTRAL",) if _is_neutral(lower_position, ranges) else (),
+                ("NEUTRAL",)
+                if _is_neutral(
+                    lower_position,
+                    ranges["lowerMinPercent"],
+                    ranges["lowerMaxPercent"],
+                )
+                else (),
             )
         )
         higher_neutral.append(
             (
                 close_time,
-                ("NEUTRAL",) if _is_neutral(higher_position, ranges) else (),
+                ("NEUTRAL",)
+                if _is_neutral(
+                    higher_position,
+                    ranges["higherMinPercent"],
+                    ranges["higherMaxPercent"],
+                )
+                else (),
             )
         )
         approved_side = lower_side if lower_side == higher_side else None
@@ -319,27 +364,35 @@ def analyze_volatility_side(
     higher_candles: pd.DataFrame,
     latest_price: float,
     timeframe_pair: object = "M5_M15",
-    long_low_percent: object = 5,
-    long_high_percent: object = 70,
-    short_low_percent: object = 10,
-    short_high_percent: object = 55,
+    lower_min_percent: object = 30,
+    lower_max_percent: object = 80,
+    higher_min_percent: object = 30,
+    higher_max_percent: object = 80,
 ) -> VolatilitySideAnalysis:
     if not isinstance(timeframe_pair, str):
         raise ValueError("Auto side timeframe pair must be a supported string")
     lower_timeframe, higher_timeframe = validate_timeframe_pair(timeframe_pair)
     ranges = validate_position_ranges(
-        long_low_percent,
-        long_high_percent,
-        short_low_percent,
-        short_high_percent,
+        lower_min_percent,
+        lower_max_percent,
+        higher_min_percent,
+        higher_max_percent,
     )
     if not math.isfinite(latest_price) or latest_price <= 0:
         raise ValueError("Live market price must be a positive finite number")
 
     lower_position = _position_from_candles(lower_candles, latest_price)
     higher_position = _position_from_candles(higher_candles, latest_price)
-    lower_neutral = _is_neutral(lower_position, ranges)
-    higher_neutral = _is_neutral(higher_position, ranges)
+    lower_neutral = _is_neutral(
+        lower_position,
+        ranges["lowerMinPercent"],
+        ranges["lowerMaxPercent"],
+    )
+    higher_neutral = _is_neutral(
+        higher_position,
+        ranges["higherMinPercent"],
+        ranges["higherMaxPercent"],
+    )
     approved_side = _approved_side(lower_position, higher_position, ranges)
     historical_zones = _historical_permission_zones(
         lower_candles,
@@ -359,13 +412,22 @@ def analyze_volatility_side(
             live_start,
             pd.Timestamp(datetime.now(UTC) + timedelta(minutes=TIMEFRAME_MINUTES[lower_timeframe])),
         )
+        lower_side = _unique_side(
+            lower_position,
+            ranges["lowerMinPercent"],
+            ranges["lowerMaxPercent"],
+        )
         _extend_live_zones(
             historical_zones["lower"],
-            (_unique_side(lower_position, ranges),) if _unique_side(lower_position, ranges) else (),
+            (lower_side,) if lower_side else (),
             live_start,
             live_end,
         )
-        higher_side = _unique_side(higher_position, ranges)
+        higher_side = _unique_side(
+            higher_position,
+            ranges["higherMinPercent"],
+            ranges["higherMaxPercent"],
+        )
         _extend_live_zones(
             historical_zones["higher"],
             (higher_side,) if higher_side else (),

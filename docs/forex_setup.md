@@ -110,18 +110,19 @@ pair-level blockers together, and keeps the last failed-start reason visible
 in Setup until the next start attempt or a later execution error replaces it.
 The Risk page's **Auto side** policy compares the live OANDA midpoint with EMA(7)
 high/low bands formed from the latest seven completed candles on a selectable
-timeframe pair: M5/M15, M15/M30, or M30/H1. For each pair, set four position
-bounds. LONG is eligible below its lower bound or above its upper bound; SHORT
-is eligible strictly between its lower and upper bounds. If neither condition
-or both conditions apply to a timeframe, that timeframe is neutral. Automatic
-entries are approved only when both timeframes identify the same unique side.
-The defaults are LONG below 5% or above 70%, and SHORT between 10% and 55%.
-The live preview and chart update with the selected pair and bounds, including
-neutral zones. The Calculator analyzes candle history without strategy signals
-and suggests bounds for the selected pair; its historical request is capped at
-5,000 candles per timeframe instead of failing when the visible chart spans a
-larger range. Saving the policy applies the same paired filter to automatic
-entries and loss-trailing activation.
+timeframe pair: M5/M15, M15/M30, or M30/H1. Set one minimum–maximum position
+range for the lower timeframe and one for the higher timeframe. SHORT uses the
+selected range directly; LONG uses the same range mirrored across 0–100%.
+Because those mirrored ranges can overlap, a timeframe is neutral whenever
+both directions or neither direction qualify. Automatic entries are approved
+only when both timeframes identify the same unique side. Both ranges default
+to 30–80%. The live preview and chart update with the selected pair and ranges,
+including neutral zones. The Calculator analyzes candle history without
+strategy signals and suggests one range per timeframe; its historical request
+is capped at 5,000 candles per timeframe instead of failing when the visible
+chart spans a larger range. Older saved policies are migrated using their
+previous SHORT range for both timeframes. Saving the policy applies the same
+paired filter to automatic entries and loss-trailing activation.
 Enable **Auto side rejected a signal** in Settings → Email delivery settings
 to receive an email when this policy blocks an entry.
 Automatic order sizing uses OANDA's account pricing endpoint with

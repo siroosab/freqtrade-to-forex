@@ -35,16 +35,16 @@ def _candles(
     )
 
 
-def test_paired_ema_positions_approve_long_at_upper_tail() -> None:
+def test_paired_ema_positions_approve_long_on_reversed_range() -> None:
     lower = _candles("2026-01-01", "5min", 10, high=2, low=1, close=1.5)
     higher = _candles("2026-01-01", "15min", 10, high=2, low=1, close=1.5)
 
-    analysis = analyze_volatility_side(lower, higher, 1.98)
+    analysis = analyze_volatility_side(lower, higher, 1.25)
 
     assert analysis["lowerTimeframe"] == "M5"
     assert analysis["higherTimeframe"] == "M15"
-    assert analysis["lowerPositionPercent"] == pytest.approx(98)
-    assert analysis["higherPositionPercent"] == pytest.approx(98)
+    assert analysis["lowerPositionPercent"] == pytest.approx(25)
+    assert analysis["higherPositionPercent"] == pytest.approx(25)
     assert analysis["approvedSide"] == "LONG"
 
 
@@ -55,19 +55,38 @@ def test_paired_position_filters_approve_short_inside_configured_range() -> None
     analysis = analyze_volatility_side(
         lower,
         higher,
-        1.4,
+        1.75,
         "M15_M30",
-        long_low_percent=5,
-        long_high_percent=70,
-        short_low_percent=10,
-        short_high_percent=55,
+        lower_min_percent=30,
+        lower_max_percent=80,
+        higher_min_percent=30,
+        higher_max_percent=80,
     )
 
     assert analysis["lowerTimeframe"] == "M15"
     assert analysis["higherTimeframe"] == "M30"
-    assert analysis["lowerPositionPercent"] == pytest.approx(40)
-    assert analysis["higherPositionPercent"] == pytest.approx(40)
+    assert analysis["lowerPositionPercent"] == pytest.approx(75)
+    assert analysis["higherPositionPercent"] == pytest.approx(75)
     assert analysis["approvedSide"] == "SHORT"
+
+
+def test_each_timeframe_uses_its_own_shared_range_for_both_sides() -> None:
+    lower = _candles("2026-01-01", "5min", 10, high=2, low=1, close=1.5)
+    higher = _candles("2026-01-01", "15min", 10, high=2, low=1, close=1.5)
+
+    analysis = analyze_volatility_side(
+        lower,
+        higher,
+        1.25,
+        lower_min_percent=30,
+        lower_max_percent=80,
+        higher_min_percent=70,
+        higher_max_percent=80,
+    )
+
+    assert analysis["lowerMinPercent"] == 30
+    assert analysis["higherMinPercent"] == 70
+    assert analysis["approvedSide"] == "LONG"
 
 
 def test_both_filters_mark_non_matching_positions_neutral() -> None:
@@ -89,14 +108,14 @@ def test_overlapping_long_and_short_ranges_are_neutral() -> None:
     analysis = analyze_volatility_side(
         candles,
         candles,
-        1.55,
-        long_low_percent=60,
-        long_high_percent=80,
-        short_low_percent=50,
-        short_high_percent=70,
+        1.5,
+        lower_min_percent=30,
+        lower_max_percent=80,
+        higher_min_percent=30,
+        higher_max_percent=80,
     )
 
-    assert analysis["lowerPositionPercent"] == pytest.approx(55)
+    assert analysis["lowerPositionPercent"] == pytest.approx(50)
     assert analysis["lowerIsNeutral"] is True
     assert analysis["higherIsNeutral"] is True
     assert analysis["approvedSide"] is None
@@ -106,14 +125,16 @@ def test_timeframe_pairs_and_range_validation() -> None:
     assert validate_timeframe_pair("M5_M15") == ("M5", "M15")
     assert validate_timeframe_pair("M15_M30") == ("M15", "M30")
     assert validate_timeframe_pair("M30_H1") == ("M30", "H1")
-    assert validate_position_ranges(5, 70, 10, 55) == {
-        "longLowPercent": 5,
-        "longHighPercent": 70,
-        "shortLowPercent": 10,
-        "shortHighPercent": 55,
+    assert validate_position_ranges(30, 80, 40, 90) == {
+        "lowerMinPercent": 30,
+        "lowerMaxPercent": 80,
+        "higherMinPercent": 40,
+        "higherMaxPercent": 90,
     }
-    with pytest.raises(ValueError, match="LONG range lower bound"):
-        validate_position_ranges(70, 5, 10, 55)
+    with pytest.raises(ValueError, match="Lower timeframe minimum"):
+        validate_position_ranges(80, 70, 10, 55)
+    with pytest.raises(ValueError, match="Higher timeframe minimum"):
+        validate_position_ranges(10, 90, 90, 80)
 
 
 def test_unavailable_positions_do_not_approve_a_side() -> None:
@@ -135,10 +156,10 @@ def test_chart_zones_include_generic_filter_and_neutral_regions() -> None:
         lower,
         higher,
         1.05,
-        long_low_percent=40,
-        long_high_percent=80,
-        short_low_percent=50,
-        short_high_percent=70,
+        lower_min_percent=40,
+        lower_max_percent=80,
+        higher_min_percent=50,
+        higher_max_percent=70,
     )
 
     assert analysis["lowerNeutralZones"]
@@ -217,27 +238,27 @@ def test_auto_side_preview_uses_saved_generic_settings_and_live_quote(
         response = client.get("/api/v1/account/risk/auto-side?pair=NZD%2FCHF")
         preview = client.get(
             "/api/v1/account/risk/auto-side?pair=NZD%2FCHF"
-            "&timeframe_pair=M15_M30&long_low_percent=8"
+            "&timeframe_pair=M15_M30&lower_min_percent=8"
         )
         invalid_preview = client.get(
-            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&long_low_percent=101"
+            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&lower_min_percent=101"
         )
 
     assert response.status_code == 200, response.text
     result = response.json()
     assert result["lowerTimeframe"] == "M30"
     assert result["higherTimeframe"] == "H1"
-    assert result["longLowPercent"] == 6
-    assert result["longHighPercent"] == 72
-    assert result["shortLowPercent"] == 12
-    assert result["shortHighPercent"] == 54
+    assert result["lowerMinPercent"] == 12
+    assert result["lowerMaxPercent"] == 54
+    assert result["higherMinPercent"] == 12
+    assert result["higherMaxPercent"] == 54
     assert result["approvedSide"] is None
     assert isinstance(result["lowerPermissionZones"], list)
     assert isinstance(result["higherNeutralZones"], list)
     assert preview.status_code == 200, preview.text
     assert preview.json()["lowerTimeframe"] == "M15"
     assert preview.json()["higherTimeframe"] == "M30"
-    assert preview.json()["longLowPercent"] == 8
+    assert preview.json()["lowerMinPercent"] == 8
     assert invalid_preview.status_code == 422
     assert candle_requests == [
         ("NZD_CHF", "M30", 500),

@@ -783,10 +783,10 @@ export function DashboardPage() {
         if (riskConfig.side !== 'AUTO') return null
         return getVolatilitySideAnalysis(pair, {
           timeframePair: riskConfig.autoSideTimeframePair ?? 'M5_M15',
-          longLowPercent: riskConfig.autoSideLongLowPercent ?? 5,
-          longHighPercent: riskConfig.autoSideLongHighPercent ?? 70,
-          shortLowPercent: riskConfig.autoSideShortLowPercent ?? 10,
-          shortHighPercent: riskConfig.autoSideShortHighPercent ?? 55,
+          lowerMinPercent: riskConfig.autoSideLowerMinPercent ?? riskConfig.autoSideShortLowPercent ?? 30,
+          lowerMaxPercent: riskConfig.autoSideLowerMaxPercent ?? riskConfig.autoSideShortHighPercent ?? 80,
+          higherMinPercent: riskConfig.autoSideHigherMinPercent ?? riskConfig.autoSideShortLowPercent ?? 30,
+          higherMaxPercent: riskConfig.autoSideHigherMaxPercent ?? riskConfig.autoSideShortHighPercent ?? 80,
         })
       },
       refetchInterval: 15000,

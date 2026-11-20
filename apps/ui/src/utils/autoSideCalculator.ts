@@ -56,10 +56,10 @@ type EvaluatedSettings = {
 
 const EMA_LOOKBACK = 7
 const VALID_RANGE_KEYS = [
-  'longLowPercent',
-  'longHighPercent',
-  'shortLowPercent',
-  'shortHighPercent',
+  'lowerMinPercent',
+  'lowerMaxPercent',
+  'higherMinPercent',
+  'higherMaxPercent',
 ] as const
 
 function timeframeDurationMs(timeframe: string): number {
@@ -162,25 +162,21 @@ function directionalObservations(
 
 export function classifyAutoSidePosition(
   position: number,
-  ranges: AutoSidePositionRanges,
+  minimum: number,
+  maximum: number,
 ): 'LONG' | 'SHORT' | 'NEUTRAL' {
   if (!Number.isFinite(position)) return 'NEUTRAL'
-  const long = position < ranges.longLowPercent || position > ranges.longHighPercent
-  const short = position > ranges.shortLowPercent && position < ranges.shortHighPercent
+  const long = minimum < 100 - position && 100 - position < maximum
+  const short = minimum < position && position < maximum
   if (long === short) return 'NEUTRAL'
   return long ? 'LONG' : 'SHORT'
 }
 
 function validRanges(ranges: AutoSidePositionRanges): boolean {
-  const values = [
-    ranges.longLowPercent,
-    ranges.longHighPercent,
-    ranges.shortLowPercent,
-    ranges.shortHighPercent,
-  ]
+  const values = Object.values(ranges)
   return values.every((value) => Number.isFinite(value) && value >= 0 && value <= 100)
-    && ranges.longLowPercent < ranges.longHighPercent
-    && ranges.shortLowPercent < ranges.shortHighPercent
+    && ranges.lowerMinPercent < ranges.lowerMaxPercent
+    && ranges.higherMinPercent < ranges.higherMaxPercent
 }
 
 function evaluateSettings(
@@ -200,8 +196,16 @@ function evaluateSettings(
   } | null = null
 
   for (const observation of observations) {
-    const lowerSide = classifyAutoSidePosition(observation.lowerPosition, settings)
-    const higherSide = classifyAutoSidePosition(observation.higherPosition, settings)
+    const lowerSide = classifyAutoSidePosition(
+      observation.lowerPosition,
+      settings.lowerMinPercent,
+      settings.lowerMaxPercent,
+    )
+    const higherSide = classifyAutoSidePosition(
+      observation.higherPosition,
+      settings.higherMinPercent,
+      settings.higherMaxPercent,
+    )
     const approvedSide = lowerSide === higherSide ? lowerSide : 'NEUTRAL'
     if (approvedSide === 'NEUTRAL') neutralSamples += 1
     if (approvedSide === observation.direction) alignedSamples += 1

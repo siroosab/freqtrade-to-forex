@@ -1649,13 +1649,15 @@ async def test_auto_side_submits_entry_when_paired_positions_approve_signal(
     client = FakeOandaClient(_candles("long"))
     executor = _executor(client)
     executor.risk_configs["EUR/USD"]["side"] = "AUTO"
-    executor.risk_configs["EUR/USD"].update({
-        "autoSideTimeframePair": "M5_M15",
-        "autoSideLongLowPercent": 5,
-        "autoSideLongHighPercent": 70,
-        "autoSideShortLowPercent": 10,
-        "autoSideShortHighPercent": 55,
-    })
+    executor.risk_configs["EUR/USD"].update(
+        {
+            "autoSideTimeframePair": "M5_M15",
+            "autoSideLowerMinPercent": 5,
+            "autoSideLowerMaxPercent": 15,
+            "autoSideHigherMinPercent": 5,
+            "autoSideHigherMaxPercent": 15,
+        }
+    )
     lower_candles = [
         OandaCandle(
             time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=5 * index)).isoformat(),
@@ -1718,14 +1720,16 @@ async def test_auto_side_reports_overlapping_filter_ranges_as_neutral(
     client = FakeOandaClient(_candles("long"))
     executor = _executor(client)
     risk = executor.risk_configs["EUR/USD"]
-    risk.update({
-        "side": "AUTO",
-        "autoSideTimeframePair": "M5_M15",
-        "autoSideLongLowPercent": 5,
-        "autoSideLongHighPercent": 80,
-        "autoSideShortLowPercent": 90,
-        "autoSideShortHighPercent": 95,
-    })
+    risk.update(
+        {
+            "side": "AUTO",
+            "autoSideTimeframePair": "M5_M15",
+            "autoSideLowerMinPercent": 5,
+            "autoSideLowerMaxPercent": 95,
+            "autoSideHigherMinPercent": 5,
+            "autoSideHigherMaxPercent": 95,
+        }
+    )
     lower_candles = [
         OandaCandle(
             time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=5 * index)).isoformat(),
@@ -2936,10 +2940,10 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
                 "pair": "EUR/USD",
                 "side": "AUTO",
                 "autoSideTimeframePair": "M15_M30",
-                "autoSideLongLowPercent": 6,
-                "autoSideLongHighPercent": 72,
-                "autoSideShortLowPercent": 12,
-                "autoSideShortHighPercent": 54,
+                "autoSideLowerMinPercent": 6,
+                "autoSideLowerMaxPercent": 72,
+                "autoSideHigherMinPercent": 12,
+                "autoSideHigherMaxPercent": 54,
                 "maxExposure": "$10,000",
                 "maxExposureMode": "absolute",
                 "stopLoss": "10",
@@ -2951,7 +2955,7 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
             "/api/v1/account/risk/config",
             json={
                 "pair": "EUR/USD",
-                "autoSideLongHighPercent": 100.1,
+                "autoSideHigherMaxPercent": 100.1,
             },
             headers=headers,
         )
@@ -2974,10 +2978,10 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
     assert invalid_threshold.status_code == 400
     assert risk_response.json()["side"] == "AUTO"
     assert risk_response.json()["autoSideTimeframePair"] == "M15_M30"
-    assert risk_response.json()["autoSideLongLowPercent"] == 6
-    assert risk_response.json()["autoSideLongHighPercent"] == 72
-    assert risk_response.json()["autoSideShortLowPercent"] == 12
-    assert risk_response.json()["autoSideShortHighPercent"] == 54
+    assert risk_response.json()["autoSideLowerMinPercent"] == 6
+    assert risk_response.json()["autoSideLowerMaxPercent"] == 72
+    assert risk_response.json()["autoSideHigherMinPercent"] == 12
+    assert risk_response.json()["autoSideHigherMaxPercent"] == 54
     assert "autoSideTimeframe" not in risk_response.json()
     assert enable.status_code == 200, enable.text
     assert executed_instruments

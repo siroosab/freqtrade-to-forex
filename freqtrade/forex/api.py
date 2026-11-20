@@ -44,6 +44,7 @@ from freqtrade.forex.auto_execution import (
 )
 from freqtrade.forex.auto_side import (
     analyze_volatility_side,
+    position_ranges_from_config,
     validate_position_ranges,
     validate_timeframe_pair,
 )
@@ -1445,10 +1446,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "autoSideDailyThresholdPercent": 0,
             "autoSideHourlyThresholdPercent": 100,
             "autoSideTimeframePair": "M5_M15",
-            "autoSideLongLowPercent": 5,
-            "autoSideLongHighPercent": 70,
-            "autoSideShortLowPercent": 10,
-            "autoSideShortHighPercent": 55,
+            "autoSideLowerMinPercent": 30,
+            "autoSideLowerMaxPercent": 80,
+            "autoSideHigherMinPercent": 30,
+            "autoSideHigherMaxPercent": 80,
             "stopLoss": None,
             "stopLossMode": "price",
             "trailingProfitBufferPips": "3",
@@ -1461,13 +1462,36 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         }
         if normalized not in RISK_CONFIG_BY_PAIR:
             RISK_CONFIG_BY_PAIR[normalized] = defaults
-        config = {**defaults, **RISK_CONFIG_BY_PAIR[normalized]}
+        saved_config = RISK_CONFIG_BY_PAIR[normalized]
+        if not any(
+            key in saved_config
+            for key in (
+                "autoSideLowerMinPercent",
+                "autoSideLowerMaxPercent",
+                "autoSideHigherMinPercent",
+                "autoSideHigherMaxPercent",
+            )
+        ):
+            migrated_ranges = position_ranges_from_config(saved_config)
+            saved_config.update(
+                {
+                    "autoSideLowerMinPercent": migrated_ranges["lowerMinPercent"],
+                    "autoSideLowerMaxPercent": migrated_ranges["lowerMaxPercent"],
+                    "autoSideHigherMinPercent": migrated_ranges["higherMinPercent"],
+                    "autoSideHigherMaxPercent": migrated_ranges["higherMaxPercent"],
+                }
+            )
+        config = {**defaults, **saved_config}
         config.pop("units", None)
         config.pop("riskBudget", None)
         config.pop("riskBudgetMode", None)
         config.pop("autoSideTimeframe", None)
         config.pop("autoSideH1Length", None)
         config.pop("autoSideH4Length", None)
+        config.pop("autoSideLongLowPercent", None)
+        config.pop("autoSideLongHighPercent", None)
+        config.pop("autoSideShortLowPercent", None)
+        config.pop("autoSideShortHighPercent", None)
         if isinstance(config["maxExposure"], str):
             config["maxExposure"] = (
                 config["maxExposure"].replace("$", "").replace(",", "").replace("%", "").strip()
@@ -1816,12 +1840,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             elif str(risk.get("side", "")).upper() == "AUTO":
                 try:
                     validate_timeframe_pair(risk.get("autoSideTimeframePair"))
-                    validate_position_ranges(
-                        risk.get("autoSideLongLowPercent"),
-                        risk.get("autoSideLongHighPercent"),
-                        risk.get("autoSideShortLowPercent"),
-                        risk.get("autoSideShortHighPercent"),
-                    )
+                    position_ranges_from_config(risk)
                 except ValueError as exc:
                     issues.append(f"Configure valid Auto side position filters for {pair}: {exc}")
             if not risk.get("maxExposure"):
@@ -3743,10 +3762,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     async def risk_auto_side(
         pair: str = "EUR/USD",
         timeframe_pair: str | None = None,
-        long_low_percent: float | None = None,
-        long_high_percent: float | None = None,
-        short_low_percent: float | None = None,
-        short_high_percent: float | None = None,
+        lower_min_percent: float | None = None,
+        lower_max_percent: float | None = None,
+        higher_min_percent: float | None = None,
+        higher_max_percent: float | None = None,
     ) -> dict:
         normalized_pair = normalize_pair(pair)
         instrument = normalized_pair.replace("/", "_")
@@ -3760,19 +3779,20 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             lower_timeframe, higher_timeframe = validate_timeframe_pair(
                 selected_timeframe_pair
             )
+            saved_ranges = position_ranges_from_config(risk)
             ranges = validate_position_ranges(
-                long_low_percent
-                if long_low_percent is not None
-                else risk.get("autoSideLongLowPercent"),
-                long_high_percent
-                if long_high_percent is not None
-                else risk.get("autoSideLongHighPercent"),
-                short_low_percent
-                if short_low_percent is not None
-                else risk.get("autoSideShortLowPercent"),
-                short_high_percent
-                if short_high_percent is not None
-                else risk.get("autoSideShortHighPercent"),
+                lower_min_percent
+                if lower_min_percent is not None
+                else saved_ranges["lowerMinPercent"],
+                lower_max_percent
+                if lower_max_percent is not None
+                else saved_ranges["lowerMaxPercent"],
+                higher_min_percent
+                if higher_min_percent is not None
+                else saved_ranges["higherMinPercent"],
+                higher_max_percent
+                if higher_max_percent is not None
+                else saved_ranges["higherMaxPercent"],
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -3803,10 +3823,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     _candle_frame(higher_candles),
                     float(prices[0].midpoint),
                     selected_timeframe_pair,
-                    long_low_percent=ranges["longLowPercent"],
-                    long_high_percent=ranges["longHighPercent"],
-                    short_low_percent=ranges["shortLowPercent"],
-                    short_high_percent=ranges["shortHighPercent"],
+                    lower_min_percent=ranges["lowerMinPercent"],
+                    lower_max_percent=ranges["lowerMaxPercent"],
+                    higher_min_percent=ranges["higherMinPercent"],
+                    higher_max_percent=ranges["higherMaxPercent"],
                 )
         except (OandaAPIError, OSError, ValueError) as exc:
             raise HTTPException(
@@ -3855,10 +3875,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "autoSideDailyThresholdPercent",
             "autoSideHourlyThresholdPercent",
             "autoSideTimeframePair",
-            "autoSideLongLowPercent",
-            "autoSideLongHighPercent",
-            "autoSideShortLowPercent",
-            "autoSideShortHighPercent",
+            "autoSideLowerMinPercent",
+            "autoSideLowerMaxPercent",
+            "autoSideHigherMinPercent",
+            "autoSideHigherMaxPercent",
             "stopLoss",
             "stopLossMode",
             "takeProfit",
@@ -3888,18 +3908,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             )
         try:
             validate_timeframe_pair(candidate["autoSideTimeframePair"])
-            ranges = validate_position_ranges(
-                candidate["autoSideLongLowPercent"],
-                candidate["autoSideLongHighPercent"],
-                candidate["autoSideShortLowPercent"],
-                candidate["autoSideShortHighPercent"],
-            )
-            candidate["autoSideLongLowPercent"] = ranges["longLowPercent"]
-            candidate["autoSideLongHighPercent"] = ranges["longHighPercent"]
-            candidate["autoSideShortLowPercent"] = ranges["shortLowPercent"]
-            candidate["autoSideShortHighPercent"] = ranges["shortHighPercent"]
+            ranges = position_ranges_from_config(candidate)
+            candidate["autoSideLowerMinPercent"] = ranges["lowerMinPercent"]
+            candidate["autoSideLowerMaxPercent"] = ranges["lowerMaxPercent"]
+            candidate["autoSideHigherMinPercent"] = ranges["higherMinPercent"]
+            candidate["autoSideHigherMaxPercent"] = ranges["higherMaxPercent"]
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        candidate.pop("autoSideLongLowPercent", None)
+        candidate.pop("autoSideLongHighPercent", None)
+        candidate.pop("autoSideShortLowPercent", None)
+        candidate.pop("autoSideShortHighPercent", None)
         if candidate["maxExposureMode"] not in {
             "margin_gbp",
             "margin_percent",
@@ -10490,12 +10509,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 }
             timeframe_pair = str(risk.get("autoSideTimeframePair", "M5_M15"))
             lower_timeframe, higher_timeframe = validate_timeframe_pair(timeframe_pair)
-            ranges = validate_position_ranges(
-                risk.get("autoSideLongLowPercent", 5),
-                risk.get("autoSideLongHighPercent", 70),
-                risk.get("autoSideShortLowPercent", 10),
-                risk.get("autoSideShortHighPercent", 55),
-            )
+            ranges = position_ranges_from_config(risk)
             lower_raw, higher_raw = await asyncio.gather(
                 client.get_candles(instrument_name, lower_timeframe, count=500),
                 client.get_candles(instrument_name, higher_timeframe, count=500),
@@ -10505,10 +10519,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 completed_candle_frame(higher_raw),
                 float(quote.midpoint),
                 timeframe_pair,
-                long_low_percent=ranges["longLowPercent"],
-                long_high_percent=ranges["longHighPercent"],
-                short_low_percent=ranges["shortLowPercent"],
-                short_high_percent=ranges["shortHighPercent"],
+                lower_min_percent=ranges["lowerMinPercent"],
+                lower_max_percent=ranges["lowerMaxPercent"],
+                higher_min_percent=ranges["higherMinPercent"],
+                higher_max_percent=ranges["higherMaxPercent"],
             )
             app.state.trailing_direction_retry_after.pop(instrument_name, None)
             return {

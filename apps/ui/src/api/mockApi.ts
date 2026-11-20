@@ -14,10 +14,10 @@ import type { ForexChartData } from '../components/ForexChart'
 
 export type AutoSideTimeframePair = 'M5_M15' | 'M15_M30' | 'M30_H1'
 export type AutoSidePositionRanges = {
-  longLowPercent: number
-  longHighPercent: number
-  shortLowPercent: number
-  shortHighPercent: number
+  lowerMinPercent: number
+  lowerMaxPercent: number
+  higherMinPercent: number
+  higherMaxPercent: number
 }
 export type AutoSideFilterSettings = AutoSidePositionRanges & {
   timeframePair: AutoSideTimeframePair
@@ -33,9 +33,17 @@ export type RiskConfig = {
   /** @deprecated Retained for older saved configurations. */
   autoSideHourlyThresholdPercent?: number
   autoSideTimeframePair?: AutoSideTimeframePair
+  autoSideLowerMinPercent?: number
+  autoSideLowerMaxPercent?: number
+  autoSideHigherMinPercent?: number
+  autoSideHigherMaxPercent?: number
+  /** @deprecated Migrated to the shared timeframe position ranges. */
   autoSideLongLowPercent?: number
+  /** @deprecated Migrated to the shared timeframe position ranges. */
   autoSideLongHighPercent?: number
+  /** @deprecated Migrated to the shared timeframe position ranges. */
   autoSideShortLowPercent?: number
+  /** @deprecated Migrated to the shared timeframe position ranges. */
   autoSideShortHighPercent?: number
   stopLoss: string | null
   stopLossMode: 'percent' | 'price' | 'pips'
@@ -60,10 +68,10 @@ export type VolatilitySideAnalysis = {
   higherPositionPercent: number | null
   lowerIsNeutral: boolean
   higherIsNeutral: boolean
-  longLowPercent: number
-  longHighPercent: number
-  shortLowPercent: number
-  shortHighPercent: number
+  lowerMinPercent: number
+  lowerMaxPercent: number
+  higherMinPercent: number
+  higherMaxPercent: number
   lowerPermissionZones: Array<{ side: 'LONG' | 'SHORT'; startTime: string; endTime: string }>
   higherPermissionZones: Array<{ side: 'LONG' | 'SHORT'; startTime: string; endTime: string }>
   lowerNeutralZones: Array<{ side: 'NEUTRAL'; startTime: string; endTime: string }>
@@ -1394,10 +1402,10 @@ export async function getVolatilitySideAnalysis(
   const params = new URLSearchParams({
     pair,
     timeframe_pair: settings.timeframePair,
-    long_low_percent: String(settings.longLowPercent),
-    long_high_percent: String(settings.longHighPercent),
-    short_low_percent: String(settings.shortLowPercent),
-    short_high_percent: String(settings.shortHighPercent),
+    lower_min_percent: String(settings.lowerMinPercent),
+    lower_max_percent: String(settings.lowerMaxPercent),
+    higher_min_percent: String(settings.higherMinPercent),
+    higher_max_percent: String(settings.higherMaxPercent),
   })
   const response = await fetch(buildApiUrl(`/api/v1/account/risk/auto-side?${params.toString()}`))
   if (!response.ok) {
