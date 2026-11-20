@@ -121,10 +121,9 @@ function AutoSidePositionRangeControl({
           onChange={(event) => onMaximumChange(Number(event.target.value))}
         />
       </div>
-      <small>
-        SHORT triggers strictly inside {minimum}–{maximum}%; LONG mirrors that range
-        ({100 - maximum}–{100 - minimum}%). Overlap or neither condition is neutral.
-      </small>
+      <small><strong>SHORT:</strong> {minimum}% &lt; {timeframe} position &lt; {maximum}%</small>
+      <small><strong>LONG:</strong> {100 - maximum}% &lt; {timeframe} position &lt; {100 - minimum}%</small>
+      <small>If both rules or neither rule match, this timeframe is neutral.</small>
     </fieldset>
   )
 }

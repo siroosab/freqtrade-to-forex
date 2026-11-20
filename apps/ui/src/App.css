@@ -1058,6 +1058,10 @@
   line-height: 1.5;
 }
 
+.auto-side-range-control small strong {
+  color: #bfdbfe;
+}
+
 .auto-side-balance-field {
   grid-column: 1 / -1;
 }
