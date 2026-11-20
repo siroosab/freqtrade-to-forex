@@ -122,7 +122,7 @@ function AutoSidePositionRangeControl({
         />
       </div>
       <small><strong>SHORT:</strong> {minimum}% &lt; {timeframe} position &lt; {maximum}%</small>
-      <small><strong>LONG:</strong> {100 - maximum}% &lt; {timeframe} position &lt; {100 - minimum}%</small>
+      <small><strong>LONG:</strong> {100 - maximum}% &gt; {timeframe} position &lt; {100 - minimum}%</small>
       <small>If both rules or neither rule match, this timeframe is neutral.</small>
     </fieldset>
   )
@@ -1291,7 +1291,7 @@ export function RiskPage() {
                 <div className="auto-side-settings-heading">
                   <div>
                     <strong>Paired-timeframe EMA(7) position filter</strong>
-                    <small>Set one minimum–maximum range per timeframe. LONG reads the same range in reverse; both timeframes must agree. EMA(7) uses 7 completed candles.</small>
+                    <small>Set one minimum–maximum range per timeframe. The exact LONG and SHORT inequalities are shown below each slider; both timeframes must agree. EMA(7) uses 7 completed candles.</small>
                   </div>
                   <button
                     type="button"
@@ -1332,7 +1332,7 @@ export function RiskPage() {
                   />
                 </div>
                 <p className="auto-side-status" role="note">
-                  Current ranges: {autoSideTimeframes.lower} {autoSideSettings.lowerMinPercent}–{autoSideSettings.lowerMaxPercent}% · {autoSideTimeframes.higher} {autoSideSettings.higherMinPercent}–{autoSideSettings.higherMaxPercent}%. Each range is mirrored for LONG; neutral or disagreeing filters block entry.
+                  Current ranges: {autoSideTimeframes.lower} {autoSideSettings.lowerMinPercent}–{autoSideSettings.lowerMaxPercent}% · {autoSideTimeframes.higher} {autoSideSettings.higherMinPercent}–{autoSideSettings.higherMaxPercent}%. See each slider for exact LONG/SHORT rules; neutral or disagreeing filters block entry.
                 </p>
                 {autoSideThresholdsUnsaved && <p className="auto-side-status" role="status">Previewing these settings; save the policy to use them for new trades.</p>}
                 {!autoSideAnalysisMatchesDraft && !autoSideQuery.isError && <p className="auto-side-status" role="status">Updating the live volatility preview…</p>}

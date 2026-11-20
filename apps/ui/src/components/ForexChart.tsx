@@ -666,7 +666,6 @@ export function ForexChart({
           <small>
             {autoSidePositions?.lowerTimeframe ?? 'Lower'} {autoSideSettings.lowerMinPercent}–{autoSideSettings.lowerMaxPercent}% ·
             {' '}{autoSidePositions?.higherTimeframe ?? 'Higher'} {autoSideSettings.higherMinPercent}–{autoSideSettings.higherMaxPercent}%
-            {' '}· LONG uses the reversed range
             {' '}· {autoSidePositions?.lowerTimeframe ?? 'Lower'} {autoSidePositions?.lower?.toFixed(1) ?? '—'}%
             {' '}· {autoSidePositions?.higherTimeframe ?? 'Higher'} {autoSidePositions?.higher?.toFixed(1) ?? '—'}%
           </small>
@@ -681,7 +680,7 @@ export function ForexChart({
           </button>}
           {autoSideCalculation?.result && <small className="auto-side-calculator-feedback" role="status" aria-live="polite">
             {autoSideCalculation.result.method === 'price-ranges'
-              ? <>EMA(7) candle suggestion: lower {autoSideCalculation.result.settings.lowerMinPercent}–{autoSideCalculation.result.settings.lowerMaxPercent}% · higher {autoSideCalculation.result.settings.higherMinPercent}–{autoSideCalculation.result.settings.higherMaxPercent}%; LONG uses the reversed ranges.</>
+              ? <>EMA(7) candle suggestion: lower {autoSideCalculation.result.settings.lowerMinPercent}–{autoSideCalculation.result.settings.lowerMaxPercent}% · higher {autoSideCalculation.result.settings.higherMinPercent}–{autoSideCalculation.result.settings.higherMaxPercent}%. The exact LONG/SHORT rules appear under each slider.</>
               : <>Current settings kept. {autoSideCalculation.result.reason}</>}
             {autoSideCalculation.result.method === 'price-ranges'
               ? <>

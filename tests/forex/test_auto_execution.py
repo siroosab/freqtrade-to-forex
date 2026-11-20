@@ -1652,10 +1652,10 @@ async def test_auto_side_submits_entry_when_paired_positions_approve_signal(
     executor.risk_configs["EUR/USD"].update(
         {
             "autoSideTimeframePair": "M5_M15",
-            "autoSideLowerMinPercent": 5,
-            "autoSideLowerMaxPercent": 15,
-            "autoSideHigherMinPercent": 5,
-            "autoSideHigherMaxPercent": 15,
+            "autoSideLowerMinPercent": 1,
+            "autoSideLowerMaxPercent": 5,
+            "autoSideHigherMinPercent": 1,
+            "autoSideHigherMaxPercent": 5,
         }
     )
     lower_candles = [
@@ -1725,9 +1725,9 @@ async def test_auto_side_reports_overlapping_filter_ranges_as_neutral(
             "side": "AUTO",
             "autoSideTimeframePair": "M5_M15",
             "autoSideLowerMinPercent": 5,
-            "autoSideLowerMaxPercent": 95,
+            "autoSideLowerMaxPercent": 80,
             "autoSideHigherMinPercent": 5,
-            "autoSideHigherMaxPercent": 95,
+            "autoSideHigherMaxPercent": 80,
         }
     )
     lower_candles = [
@@ -1772,14 +1772,14 @@ async def test_auto_side_reports_overlapping_filter_ranges_as_neutral(
         "long",
         risk,
         "1.1",
-        Decimal("1.1001"),
+        Decimal("1.01"),
     )
 
     assert result is not None
     assert result["status"] == "blocked"
     assert result["approvedSide"] is None
     assert "neutral" in str(result["reason"]).lower()
-    assert "M5 position 91.0%" in str(result["reason"])
+    assert "M5 position 9.1%" in str(result["reason"])
 
 
 @pytest.mark.asyncio

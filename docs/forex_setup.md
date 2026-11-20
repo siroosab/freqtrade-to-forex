@@ -111,9 +111,9 @@ in Setup until the next start attempt or a later execution error replaces it.
 The Risk page's **Auto side** policy compares the live OANDA midpoint with EMA(7)
 high/low bands formed from the latest seven completed candles on a selectable
 timeframe pair: M5/M15, M15/M30, or M30/H1. Set one minimum–maximum position
-range for the lower timeframe and one for the higher timeframe. SHORT uses the
-selected range directly; LONG uses the same range mirrored across 0–100%.
-Because those mirrored ranges can overlap, a timeframe is neutral whenever
+range for the lower timeframe and one for the higher timeframe. For each
+timeframe, SHORT requires `minimum < position < maximum`; LONG requires
+`100 - maximum > position < 100 - minimum`. A timeframe is neutral whenever
 both directions or neither direction qualify. Automatic entries are approved
 only when both timeframes identify the same unique side. Both ranges default
 to 30–80%. The live preview and chart update with the selected pair and ranges,

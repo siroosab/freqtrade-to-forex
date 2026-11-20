@@ -124,8 +124,7 @@ def _condition_sides(
 ) -> tuple[str, ...]:
     if position is None:
         return ()
-    long_position = 100 - position
-    long = minimum < long_position < maximum
+    long = 100 - maximum > position < 100 - minimum
     short = minimum < position < maximum
     if long == short:
         return ()
