@@ -225,6 +225,28 @@ def test_daily_and_hourly_conditions_have_independent_chart_zones() -> None:
     assert hourly_only["permissionZones"] == []
 
 
+def test_position_history_contains_values_for_each_hourly_candle() -> None:
+    daily = _candles("2026-01-01", "D", 14, high=2, low=1, close=1.5)
+    hourly = _candles("2026-01-15", "h", 8, high=2, low=1, close=1.5)
+    hourly["close"] = [1.2, 1.8, 1.2, 1.8, 1.2, 1.8, 1.2, 1.8]
+
+    analysis = analyze_volatility_side(daily, hourly, 1.5, 10, 90)
+    history = analysis["positionHistory"]
+
+    assert len(history) == len(hourly)
+    assert history[0] == {
+        "time": (hourly.iloc[0]["date"] + pd.Timedelta(hours=1)).isoformat(),
+        "dailyPositionPercent": pytest.approx(20),
+        "hourlyPositionPercent": None,
+    }
+    assert history[3]["dailyPositionPercent"] == pytest.approx(80)
+    assert history[3]["hourlyPositionPercent"] == pytest.approx(80)
+    assert history[4]["dailyPositionPercent"] == pytest.approx(20)
+    assert history[4]["hourlyPositionPercent"] == pytest.approx(20)
+    assert history[-1]["dailyPositionPercent"] == pytest.approx(50)
+    assert history[-1]["hourlyPositionPercent"] == pytest.approx(50)
+
+
 @pytest.mark.parametrize("value", [-0.1, 100.1, float("nan"), "invalid", True])
 def test_volatility_threshold_rejects_out_of_range_values(value: object) -> None:
     with pytest.raises(ValueError, match="number from 0 to 100"):

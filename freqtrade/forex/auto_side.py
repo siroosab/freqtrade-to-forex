@@ -15,6 +15,20 @@ class PermissionZone(TypedDict):
     endTime: str
 
 
+class VolatilityPosition(TypedDict):
+    time: str
+    dailyPositionPercent: float | None
+    hourlyPositionPercent: float | None
+
+
+class HistoricalPermissionZones(TypedDict):
+    daily: list[PermissionZone]
+    dailyNeutral: list[PermissionZone]
+    hourly: list[PermissionZone]
+    approved: list[PermissionZone]
+    positionHistory: list[VolatilityPosition]
+
+
 class VolatilitySideAnalysis(TypedDict):
     approvedSide: str | None
     dailyPositionPercent: float | None
@@ -26,6 +40,7 @@ class VolatilitySideAnalysis(TypedDict):
     dailyNeutralZones: list[PermissionZone]
     hourlyPermissionZones: list[PermissionZone]
     permissionZones: list[PermissionZone]
+    positionHistory: list[VolatilityPosition]
 
 
 def validate_volatility_threshold(value: object, name: str) -> float:
@@ -186,13 +201,14 @@ def _historical_permission_zones(
     hourly_candles: pd.DataFrame,
     daily_threshold: float,
     hourly_threshold: float,
-) -> dict[str, list[PermissionZone]]:
+) -> HistoricalPermissionZones:
     if daily_candles.empty or hourly_candles.empty:
         return {
             "daily": [],
             "dailyNeutral": [],
             "hourly": [],
             "approved": [],
+            "positionHistory": [],
         }
 
     daily = daily_candles.sort_values("date").reset_index(drop=True)
@@ -212,6 +228,7 @@ def _historical_permission_zones(
     positions: list[
         tuple[pd.Timestamp, tuple[str, ...], bool, tuple[str, ...], str | None]
     ] = []
+    position_history: list[VolatilityPosition] = []
     for index, timestamp in enumerate(hourly_dates):
         completed_daily = daily_dates + pd.Timedelta(days=1) <= timestamp
         daily_indices = daily.index[completed_daily][-7:]
@@ -248,6 +265,11 @@ def _historical_permission_zones(
                 hourly_threshold,
             ),
         ))
+        position_history.append({
+            "time": (timestamp + pd.Timedelta(hours=1)).isoformat(),
+            "dailyPositionPercent": daily_position,
+            "hourlyPositionPercent": hourly_position,
+        })
 
     end_time = hourly_dates.iloc[-1] + pd.Timedelta(hours=1)
 
@@ -275,6 +297,7 @@ def _historical_permission_zones(
             ],
             end_time,
         ),
+        "positionHistory": position_history,
     }
 
 
@@ -338,6 +361,16 @@ def analyze_volatility_side(
             live_start,
             pd.Timestamp(datetime.now(UTC) + timedelta(hours=1)),
         )
+        live_position: VolatilityPosition = {
+            "time": live_start.isoformat(),
+            "dailyPositionPercent": daily_position,
+            "hourlyPositionPercent": hourly_position,
+        }
+        position_history = historical_zones["positionHistory"]
+        if position_history and position_history[-1]["time"] == live_position["time"]:
+            position_history[-1] = live_position
+        else:
+            position_history.append(live_position)
         _extend_live_zones(
             historical_zones["daily"],
             _daily_condition_sides(daily_position, daily_limit),
@@ -373,6 +406,7 @@ def analyze_volatility_side(
         "dailyNeutralZones": historical_zones["dailyNeutral"],
         "hourlyPermissionZones": historical_zones["hourly"],
         "permissionZones": historical_zones["approved"],
+        "positionHistory": historical_zones["positionHistory"],
     }
 
 

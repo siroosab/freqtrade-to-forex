@@ -1106,8 +1106,9 @@ export function RiskPage() {
           onAutoSideBalanceChange={form?.side === 'AUTO' ? updateAutoSideBalance : undefined}
           onAutoSideCalculate={form?.side === 'AUTO' ? calculateAutoSideThresholds : undefined}
           autoSideCalculation={form?.side === 'AUTO' ? autoSideCalculation : undefined}
-          dailyVolatilityPercent={volatilityPercent}
-          hourlyVolatilityPercent={hourlyVolatilityPercent}
+          volatilityPositionHistory={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft
+            ? autoSideQuery.data?.positionHistory
+            : undefined}
           height={546}
           onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)}
         />}

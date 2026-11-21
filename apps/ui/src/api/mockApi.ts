@@ -37,6 +37,11 @@ export type VolatilitySideAnalysis = {
     startTime: string
     endTime: string
   }>
+  positionHistory: Array<{
+    time: string
+    dailyPositionPercent: number | null
+    hourlyPositionPercent: number | null
+  }>
   permissionZones: Array<{
     side: 'LONG' | 'SHORT'
     startTime: string

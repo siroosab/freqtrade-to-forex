@@ -30,6 +30,11 @@ type ChartNeutralZone = {
 }
 export type StrategyChartIndicator = { panel: 'overlay' | 'lower'; values: Array<number | null> }
 export type PriceGuide = { id: string; label: string; value: number; color: string }
+export type VolatilityPosition = {
+  time: string
+  dailyPositionPercent: number | null
+  hourlyPositionPercent: number | null
+}
 
 export type ForexChartData = {
   pair: string
@@ -88,12 +93,11 @@ export function ForexChart({
   autoSideThresholds,
   autoSideBalance,
   autoSidePositions,
+  volatilityPositionHistory,
   onAutoSideThresholdChange,
   onAutoSideBalanceChange,
   onAutoSideCalculate,
   autoSideCalculation,
-  dailyVolatilityPercent,
-  hourlyVolatilityPercent,
   activePriceGuide,
   onPriceGuideChange,
   height: chartHeight,
@@ -115,6 +119,7 @@ export function ForexChart({
     approvedSide: 'LONG' | 'SHORT' | null
     dailyNeutral?: boolean
   }
+  volatilityPositionHistory?: VolatilityPosition[]
   onAutoSideThresholdChange?: (period: 'daily' | 'hourly', threshold: number) => void
   onAutoSideBalanceChange?: (balance: number) => void
   onAutoSideCalculate?: () => void
@@ -124,8 +129,6 @@ export function ForexChart({
     error?: string
     progress?: AutoSideOptimizationProgress
   }
-  dailyVolatilityPercent?: number
-  hourlyVolatilityPercent?: number
   activePriceGuide?: string
   onPriceGuideChange?: (id: string, price: number) => void
   height?: number
@@ -266,6 +269,19 @@ export function ForexChart({
   }, [data, height, plotWidth, selectedIndicators, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex])
 
   const hoveredCandle = hoveredIndex === null ? null : data.candles[hoveredIndex]
+  const hoveredVolatilityPosition = useMemo(() => {
+    if (!hoveredCandle || !volatilityPositionHistory?.length) return null
+    const candleTime = Date.parse(hoveredCandle.time)
+    if (!Number.isFinite(candleTime)) return null
+    let low = 0
+    let high = volatilityPositionHistory.length
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2)
+      if (Date.parse(volatilityPositionHistory[middle].time) <= candleTime) low = middle + 1
+      else high = middle
+    }
+    return low ? volatilityPositionHistory[low - 1] : null
+  }, [hoveredCandle, volatilityPositionHistory])
   const hoveredSignal = hoveredCandle ? data.signals.find((signal) => signal.time === hoveredCandle.time) : undefined
   const hoveredIndicatorValues = hoveredIndex === null
     ? []
@@ -279,8 +295,8 @@ export function ForexChart({
       ? '—'
       : new Intl.NumberFormat(undefined, { maximumSignificantDigits: 7 }).format(value)
   )
-  const formatPercent = (value: number, digits: number) => (
-    Number.isFinite(value) ? `${value.toFixed(digits)}%` : '—'
+  const formatPercent = (value: number | null | undefined, digits: number) => (
+    value !== null && value !== undefined && Number.isFinite(value) ? `${value.toFixed(digits)}%` : '—'
   )
   const toggle = (key: keyof typeof visible) => setVisible((current) => ({ ...current, [key]: !current[key] }))
   const zoom = (direction: -1 | 1) => {
@@ -558,8 +574,10 @@ export function ForexChart({
             <strong>{new Date(hoveredCandle.time).toLocaleString()}</strong>
             <span>O {formatValue(hoveredCandle.open)} · H {formatValue(hoveredCandle.high)}</span>
             <span>L {formatValue(hoveredCandle.low)} · C {formatValue(hoveredCandle.close)}</span>
-            {dailyVolatilityPercent !== undefined && <span>Daily volatility estimate · {formatPercent(dailyVolatilityPercent, 2)}</span>}
-            {hourlyVolatilityPercent !== undefined && <span>Hourly volatility estimate · {formatPercent(hourlyVolatilityPercent, 3)}</span>}
+            {volatilityPositionHistory && <>
+              <span>Daily filter position · {formatPercent(hoveredVolatilityPosition?.dailyPositionPercent, 1)}</span>
+              <span>Hourly filter position · {formatPercent(hoveredVolatilityPosition?.hourlyPositionPercent, 1)}</span>
+            </>}
             {visible.ema20 && <span><i className="tooltip-color" style={{ background: '#fbbf24' }} />EMA 20 {formatValue(chart.ema20[hoveredIndex])}</span>}
             {visible.ema50 && <span><i className="tooltip-color" style={{ background: '#c084fc' }} />EMA 50 {formatValue(chart.ema50[hoveredIndex])}</span>}
             {visible.ema100 && <span><i className="tooltip-color" style={{ background: '#f97316' }} />EMA 100 {formatValue(chart.ema100[hoveredIndex])}</span>}
