@@ -1120,6 +1120,7 @@
 
 .auto-side-consensus.long { color: #6ee7b7; }
 .auto-side-consensus.short { color: #fda4af; }
+.auto-side-consensus.both { color: #bfdbfe; }
 .auto-side-consensus.neutral { color: #fcd34d; }
 
 .auto-side-status {
@@ -1266,6 +1267,7 @@
 
 .auto-side-chart-decision.long { color: #6ee7b7; }
 .auto-side-chart-decision.short { color: #fda4af; }
+.auto-side-chart-decision.both { color: #bfdbfe; }
 .auto-side-chart-decision.neutral { color: #fcd34d; }
 
 .risk-margin-panel {
@@ -3379,6 +3381,10 @@
 .strategy-pair-approval.short {
   background: rgba(251, 113, 133, 0.12);
   color: #fda4af;
+}
+
+.strategy-pair-approval.long-short {
+  color: #bfdbfe;
 }
 
 .strategy-pair-approval.no-direction {

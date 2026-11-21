@@ -1712,7 +1712,7 @@ async def test_auto_side_submits_entry_when_paired_positions_approve_signal(
 
 
 @pytest.mark.asyncio
-async def test_auto_side_reports_overlapping_filter_ranges_as_neutral(
+async def test_auto_side_allows_entry_when_higher_filter_ranges_overlap(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1725,7 +1725,7 @@ async def test_auto_side_reports_overlapping_filter_ranges_as_neutral(
             "side": "AUTO",
             "autoSideTimeframePair": "M5_M15",
             "autoSideLowerMinPercent": 5,
-            "autoSideLowerMaxPercent": 95,
+            "autoSideLowerMaxPercent": 40,
             "autoSideHigherMinPercent": 5,
             "autoSideHigherMaxPercent": 95,
         }
@@ -1768,18 +1768,14 @@ async def test_auto_side_reports_overlapping_filter_ranges_as_neutral(
         "EUR/USD",
         "5m",
         "2026-01-11T08:00:00+00:00",
-        Signal.LONG,
-        "long",
+        Signal.SHORT,
+        "short",
         risk,
         "1.1",
         Decimal("1.01"),
     )
 
-    assert result is not None
-    assert result["status"] == "blocked"
-    assert result["approvedSide"] is None
-    assert "neutral" in str(result["reason"]).lower()
-    assert "M5 position 9.1%" in str(result["reason"])
+    assert result is None
 
 
 @pytest.mark.asyncio

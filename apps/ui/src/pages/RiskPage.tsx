@@ -123,7 +123,7 @@ function AutoSidePositionRangeControl({
       </div>
       <small><strong>SHORT:</strong> {minimum}% &lt; {timeframe} position &lt; {maximum}%</small>
       <small><strong>LONG:</strong> {100 - maximum}% &lt; {timeframe} position &lt; {100 - minimum}%</small>
-      <small>If both rules or neither rule match, this timeframe is neutral.</small>
+      <small>If both rules match, both sides are allowed; if neither matches, this timeframe is neutral.</small>
     </fieldset>
   )
 }
@@ -1130,7 +1130,7 @@ export function RiskPage() {
           <span><i className="auto-side-chart-swatch daily" aria-hidden="true" /> {autoSideTimeframes.higher} filter</span>
           <span><i className="auto-side-chart-swatch daily-neutral" aria-hidden="true" /> Neutral zones</span>
           <span><i className="auto-side-chart-swatch approved" aria-hidden="true" /> Both conditions met</span>
-          <small>Both timeframes use EMA(7) bands from 7 completed candles; amber marks neutral conditions.</small>
+          <small>Both timeframes use EMA(7) bands from 7 completed candles; amber marks positions where neither side matches.</small>
         </div>}
         {chartQuery.data && <ForexChart
           data={chartQuery.data}
@@ -1149,6 +1149,7 @@ export function RiskPage() {
               lowerTimeframe: autoSideQuery.data.lowerTimeframe,
               higherTimeframe: autoSideQuery.data.higherTimeframe,
               approvedSide: autoSideQuery.data.approvedSide,
+              approvedSides: autoSideQuery.data.approvedSides,
               lowerNeutral: autoSideQuery.data.lowerIsNeutral,
               higherNeutral: autoSideQuery.data.higherIsNeutral,
             }
@@ -1291,7 +1292,7 @@ export function RiskPage() {
                 <div className="auto-side-settings-heading">
                   <div>
                     <strong>Paired-timeframe EMA(7) position filter</strong>
-                    <small>Set one minimum–maximum range per timeframe. The exact LONG and SHORT inequalities are shown below each slider; both timeframes must agree. EMA(7) uses 7 completed candles.</small>
+                    <small>Set one minimum–maximum range per timeframe. Both matching rules allow both sides; only neither matching is neutral. EMA(7) uses 7 completed candles.</small>
                   </div>
                   <button
                     type="button"
@@ -1355,11 +1356,13 @@ export function RiskPage() {
                   </div>
                   <p className={`auto-side-consensus${autoSideQuery.data.lowerIsNeutral || autoSideQuery.data.higherIsNeutral
                     ? ' neutral'
-                    : autoSideQuery.data.approvedSide ? ` ${autoSideQuery.data.approvedSide.toLowerCase()}` : ''}`}>
+                    : autoSideQuery.data.approvedSides.length > 1
+                      ? ' both'
+                      : autoSideQuery.data.approvedSide ? ` ${autoSideQuery.data.approvedSide.toLowerCase()}` : ''}`}>
                     {autoSideQuery.data.lowerIsNeutral || autoSideQuery.data.higherIsNeutral
                       ? `NEUTRAL · ${autoSideQuery.data.lowerIsNeutral ? autoSideQuery.data.lowerTimeframe : autoSideQuery.data.higherTimeframe} position does not identify one eligible direction`
-                      : autoSideQuery.data.approvedSide
-                        ? `${autoSideQuery.data.approvedSide} entries approved`
+                      : autoSideQuery.data.approvedSides.length
+                        ? `${autoSideQuery.data.approvedSides.join(' + ')} entries approved`
                         : 'The two timeframe filters do not currently agree'}
                   </p>
                 </div>}

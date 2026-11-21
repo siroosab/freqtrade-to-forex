@@ -18,6 +18,7 @@ class PermissionZone(TypedDict):
 
 class VolatilitySideAnalysis(TypedDict):
     approvedSide: str | None
+    approvedSides: list[str]
     lowerTimeframe: str
     higherTimeframe: str
     lowerPositionPercent: float | None
@@ -126,40 +127,29 @@ def _condition_sides(
         return ()
     long = 100 - maximum < position < 100 - minimum
     short = minimum < position < maximum
-    if long == short:
-        return ()
-    return ("LONG",) if long else ("SHORT",)
-
-
-def _unique_side(
-    position: float | None,
-    minimum: float,
-    maximum: float,
-) -> str | None:
-    sides = _condition_sides(position, minimum, maximum)
-    return sides[0] if sides else None
+    return tuple(side for side, matches in (("LONG", long), ("SHORT", short)) if matches)
 
 
 def _is_neutral(position: float | None, minimum: float, maximum: float) -> bool:
     return not _condition_sides(position, minimum, maximum)
 
 
-def _approved_side(
+def _approved_sides(
     lower_position: float | None,
     higher_position: float | None,
     ranges: dict[str, float],
-) -> str | None:
-    lower_side = _unique_side(
+) -> list[str]:
+    lower_sides = _condition_sides(
         lower_position,
         ranges["lowerMinPercent"],
         ranges["lowerMaxPercent"],
     )
-    higher_side = _unique_side(
+    higher_sides = _condition_sides(
         higher_position,
         ranges["higherMinPercent"],
         ranges["higherMaxPercent"],
     )
-    return lower_side if lower_side is not None and lower_side == higher_side else None
+    return [side for side in ("LONG", "SHORT") if side in lower_sides and side in higher_sides]
 
 
 def _zones_for_sides(
@@ -284,18 +274,18 @@ def _historical_permission_zones(
         )
         if lower_position is None or higher_position is None:
             continue
-        lower_side = _unique_side(
+        lower_sides = _condition_sides(
             lower_position,
             ranges["lowerMinPercent"],
             ranges["lowerMaxPercent"],
         )
-        higher_side = _unique_side(
+        higher_sides = _condition_sides(
             higher_position,
             ranges["higherMinPercent"],
             ranges["higherMaxPercent"],
         )
-        lower_positions.append((close_time, (lower_side,) if lower_side else ()))
-        higher_positions.append((close_time, (higher_side,) if higher_side else ()))
+        lower_positions.append((close_time, lower_sides))
+        higher_positions.append((close_time, higher_sides))
         lower_neutral.append(
             (
                 close_time,
@@ -320,8 +310,8 @@ def _historical_permission_zones(
                 else (),
             )
         )
-        approved_side = lower_side if lower_side == higher_side else None
-        approvals.append((close_time, (approved_side,) if approved_side else ()))
+        approved_sides = tuple(side for side in lower_sides if side in higher_sides)
+        approvals.append((close_time, approved_sides))
 
     end_time = lower_close_times.iloc[-1]
     return {
@@ -392,7 +382,8 @@ def analyze_volatility_side(
         ranges["higherMinPercent"],
         ranges["higherMaxPercent"],
     )
-    approved_side = _approved_side(lower_position, higher_position, ranges)
+    approved_sides = _approved_sides(lower_position, higher_position, ranges)
+    approved_side = approved_sides[0] if len(approved_sides) == 1 else None
     historical_zones = _historical_permission_zones(
         lower_candles,
         higher_candles,
@@ -411,25 +402,25 @@ def analyze_volatility_side(
             live_start,
             pd.Timestamp(datetime.now(UTC) + timedelta(minutes=TIMEFRAME_MINUTES[lower_timeframe])),
         )
-        lower_side = _unique_side(
+        lower_sides = _condition_sides(
             lower_position,
             ranges["lowerMinPercent"],
             ranges["lowerMaxPercent"],
         )
         _extend_live_zones(
             historical_zones["lower"],
-            (lower_side,) if lower_side else (),
+            lower_sides,
             live_start,
             live_end,
         )
-        higher_side = _unique_side(
+        higher_sides = _condition_sides(
             higher_position,
             ranges["higherMinPercent"],
             ranges["higherMaxPercent"],
         )
         _extend_live_zones(
             historical_zones["higher"],
-            (higher_side,) if higher_side else (),
+            higher_sides,
             live_start,
             live_end,
         )
@@ -447,12 +438,13 @@ def analyze_volatility_side(
         )
         _extend_live_zones(
             historical_zones["approved"],
-            (approved_side,) if approved_side is not None else (),
+            tuple(approved_sides),
             live_start,
             live_end,
         )
     return {
         "approvedSide": approved_side,
+        "approvedSides": approved_sides,
         "lowerTimeframe": lower_timeframe,
         "higherTimeframe": higher_timeframe,
         "lowerPositionPercent": lower_position,

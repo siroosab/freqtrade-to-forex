@@ -112,6 +112,7 @@ export function ForexChart({
     lowerTimeframe: string
     higherTimeframe: string
     approvedSide: 'LONG' | 'SHORT' | null
+    approvedSides: Array<'LONG' | 'SHORT'>
     lowerNeutral: boolean
     higherNeutral: boolean
   }
@@ -355,6 +356,7 @@ export function ForexChart({
     { label: `${autoSidePositions?.lowerTimeframe ?? 'Lower'} SHORT`, zones: lowerPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 23, color: '#fb7185', opacity: 0.78 },
     { label: `${autoSidePositions?.higherTimeframe ?? 'Higher'} SHORT`, zones: higherPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 13, color: '#f43f5e', opacity: 0.95 },
   ]
+  const approvedSides = autoSidePositions?.approvedSides ?? []
 
   return (
     <div className="forex-chart-shell">
@@ -658,10 +660,12 @@ export function ForexChart({
           <span className="auto-side-chart-title">
             EMA(7) position · {autoSidePositions?.lowerTimeframe ?? 'Lower'}/{autoSidePositions?.higherTimeframe ?? 'Higher'}
           </span>
-          <strong className={`auto-side-chart-decision${autoSidePositions?.lowerNeutral || autoSidePositions?.higherNeutral ? ' neutral' : autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
+          <strong className={`auto-side-chart-decision${autoSidePositions?.lowerNeutral || autoSidePositions?.higherNeutral ? ' neutral' : approvedSides.length > 1 ? ' both' : autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
             {autoSidePositions?.lowerNeutral || autoSidePositions?.higherNeutral
               ? `NEUTRAL · ${autoSidePositions.lowerNeutral ? autoSidePositions.lowerTimeframe : autoSidePositions.higherTimeframe} filter`
-              : autoSidePositions?.approvedSide ?? 'No side'}
+              : approvedSides.length
+                ? approvedSides.join(' + ')
+                : 'No side'}
           </strong>
           <small>
             {autoSidePositions?.lowerTimeframe ?? 'Lower'} {autoSideSettings.lowerMinPercent}–{autoSideSettings.lowerMaxPercent}% ·

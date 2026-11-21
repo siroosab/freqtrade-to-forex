@@ -164,12 +164,14 @@ export function classifyAutoSidePosition(
   position: number,
   minimum: number,
   maximum: number,
-): 'LONG' | 'SHORT' | 'NEUTRAL' {
-  if (!Number.isFinite(position)) return 'NEUTRAL'
+): Array<'LONG' | 'SHORT'> {
+  if (!Number.isFinite(position)) return []
   const long = 100 - maximum < position && position < 100 - minimum
   const short = minimum < position && position < maximum
-  if (long === short) return 'NEUTRAL'
-  return long ? 'LONG' : 'SHORT'
+  return [
+    ...(long ? ['LONG' as const] : []),
+    ...(short ? ['SHORT' as const] : []),
+  ]
 }
 
 function validRanges(ranges: AutoSidePositionRanges): boolean {
@@ -206,10 +208,11 @@ function evaluateSettings(
       settings.higherMinPercent,
       settings.higherMaxPercent,
     )
-    const approvedSide = lowerSide === higherSide ? lowerSide : 'NEUTRAL'
-    if (approvedSide === 'NEUTRAL') neutralSamples += 1
-    if (approvedSide === observation.direction) alignedSamples += 1
-    if (approvedSide !== observation.direction) {
+    const approvedSides = lowerSide.filter((side) => higherSide.includes(side))
+    if (!approvedSides.length) neutralSamples += 1
+    const isAligned = approvedSides.includes(observation.direction)
+    if (isAligned) alignedSamples += 1
+    if (!isAligned) {
       activeRun = null
       continue
     }

@@ -1931,9 +1931,9 @@ export function DashboardPage() {
                           {pairAutoSideQuery?.data && (
                             <div className="strategy-pair-live-detail">
                               <span>Paired-timeframe filter</span>
-                              <strong className={`strategy-pair-approval${pairAutoSideQuery.data.approvedSide ? ` ${pairAutoSideQuery.data.approvedSide.toLowerCase()}` : ' no-direction'}`}>
-                                {pairAutoSideQuery.data.approvedSide
-                                  ? `${pairAutoSideQuery.data.approvedSide} entries approved`
+                              <strong className={`strategy-pair-approval${pairAutoSideQuery.data.approvedSides.length ? ` ${pairAutoSideQuery.data.approvedSides.join('-').toLowerCase()}` : ' no-direction'}`}>
+                                {pairAutoSideQuery.data.approvedSides.length
+                                  ? `${pairAutoSideQuery.data.approvedSides.join(' + ')} entries approved`
                                   : 'The paired-timeframe filters do not currently agree'}
                               </strong>
                             </div>

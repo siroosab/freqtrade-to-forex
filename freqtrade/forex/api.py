@@ -10504,6 +10504,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             if str(risk.get("side", "")).upper() != "AUTO":
                 return {
                     "approvedSide": None,
+                    "approvedSides": [],
                     "enabled": False,
                     "source": "Paired-timeframe position filter is not set to AUTO",
                 }
@@ -10527,6 +10528,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             app.state.trailing_direction_retry_after.pop(instrument_name, None)
             return {
                 "approvedSide": analysis["approvedSide"],
+                "approvedSides": analysis["approvedSides"],
                 "isNeutral": analysis["lowerIsNeutral"] or analysis["higherIsNeutral"],
                 "enabled": True,
                 "lowerTimeframe": analysis["lowerTimeframe"],
@@ -10793,6 +10795,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         )
                                         direction_frames[instrument_name] = None
                                 filter_state = direction_frames[instrument_name]
+                                approved_sides = (
+                                    [
+                                        side
+                                        for side in filter_state.get("approvedSides", [])
+                                        if side in {"LONG", "SHORT"}
+                                    ]
+                                    if isinstance(filter_state, dict)
+                                    else []
+                                )
                                 current_direction = (
                                     str(filter_state["approvedSide"])
                                     if isinstance(filter_state, dict)
@@ -10800,6 +10811,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     else None
                                 )
                                 trade_side = "LONG" if units > 0 else "SHORT"
+                                adverse_direction = (
+                                    "SHORT" if trade_side == "LONG" else "LONG"
+                                )
+                                if (
+                                    current_direction is None
+                                    and adverse_direction in approved_sides
+                                ):
+                                    current_direction = adverse_direction
                                 trade_states = app.state.trailing_direction_state["trades"]
                                 if not isinstance(trade_states, dict):
                                     raise RuntimeError("Trailing direction trade state is invalid")
@@ -10854,7 +10873,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         configured_distance_pips=Decimal(
                                             str(config["globalStopLossPips"])
                                         ),
-                                        filter_direction=current_direction,
+                                        filter_direction=(
+                                            trade_side
+                                            if trade_side in approved_sides
+                                            else current_direction
+                                        ),
                                         filter_is_neutral=(
                                             isinstance(filter_state, dict)
                                             and filter_state.get("isNeutral") is True

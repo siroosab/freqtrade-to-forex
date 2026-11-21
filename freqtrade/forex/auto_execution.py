@@ -835,15 +835,16 @@ class OandaAutoStrategyExecutor:
                 higher_min_percent=ranges["higherMinPercent"],
                 higher_max_percent=ranges["higherMaxPercent"],
             )
-            approved_side = analysis["approvedSide"]
-            if approved_side == side.upper():
+            approved_sides = analysis["approvedSides"]
+            if side.upper() in approved_sides:
                 return None
+            approved_side = analysis["approvedSide"]
             lower_position = analysis["lowerPositionPercent"]
             higher_position = analysis["higherPositionPercent"]
             details = (
                 f"{lower_timeframe} position {lower_position:.1f}% and "
-                f"{higher_timeframe} position {higher_position:.1f}% must both be in "
-                f"the same unique LONG/SHORT range"
+                f"{higher_timeframe} position {higher_position:.1f}% must both permit "
+                f"the requested {side.upper()} direction"
                 if lower_position is not None and higher_position is not None
                 else f"{lower_timeframe} or {higher_timeframe} position is unavailable"
             )
@@ -856,6 +857,7 @@ class OandaAutoStrategyExecutor:
                 "status": "blocked",
                 "autoSideRejected": True,
                 "approvedSide": approved_side,
+                "approvedSides": approved_sides,
                 "autoSideLowerTimeframe": lower_timeframe,
                 "autoSideHigherTimeframe": higher_timeframe,
                 "autoSideLowerPositionPercent": lower_position,

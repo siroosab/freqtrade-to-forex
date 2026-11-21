@@ -62,6 +62,7 @@ export type VolatilitySideAnalysis = {
   pair: string
   checkedAt: string
   approvedSide: 'LONG' | 'SHORT' | null
+  approvedSides: Array<'LONG' | 'SHORT'>
   lowerTimeframe: string
   higherTimeframe: string
   lowerPositionPercent: number | null
