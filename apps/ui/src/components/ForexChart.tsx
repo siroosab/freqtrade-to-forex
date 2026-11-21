@@ -99,6 +99,8 @@ export function ForexChart({
   onAutoSideThresholdChange,
   onAutoSideBalanceChange,
   onAutoSideCalculate,
+  onAutoSideApplySuggestion,
+  autoSideSuggestionApplied = false,
   autoSideCalculation,
   activePriceGuide,
   onPriceGuideChange,
@@ -125,6 +127,8 @@ export function ForexChart({
   onAutoSideThresholdChange?: (key: AutoSideThresholdKey, threshold: number) => void
   onAutoSideBalanceChange?: (balance: number) => void
   onAutoSideCalculate?: () => void
+  onAutoSideApplySuggestion?: () => void
+  autoSideSuggestionApplied?: boolean
   autoSideCalculation?: {
     isPending: boolean
     result?: AutoSideOptimizationResult
@@ -770,21 +774,6 @@ export function ForexChart({
           >
             {autoSideCalculation?.isPending ? 'Calculating…' : 'Calculator'}
           </button>}
-          {autoSideCalculation?.result && <small className="auto-side-calculator-feedback" role="status" aria-live="polite">
-          {autoSideCalculation.result.method === 'joint-next-hour'
-            ? <>
-              Joint next-H1 suggestion: D1 LONG &gt; {autoSideCalculation.result.dailyLongMin}% / SHORT &lt; {autoSideCalculation.result.dailyShortMax}%;
-              {' '}H1 LONG &gt; {autoSideCalculation.result.hourlyLongMin}% / SHORT &lt; {autoSideCalculation.result.hourlyShortMax}%.
-              {' '}Training balanced F1 {autoSideCalculation.result.training.balancedF1Percent.toFixed(1)}%;
-              {' '}held-out balanced F1 {autoSideCalculation.result.validation.balancedF1Percent.toFixed(1)}%
-              {' '}({autoSideCalculation.result.validation.samples} H1 observations, {autoSideCalculation.result.validation.longSignals} LONG / {autoSideCalculation.result.validation.shortSignals} SHORT signals).
-              {' '}Held-out false-signal rate {autoSideCalculation.result.validation.falseSignalPercent === null
-                ? 'unavailable'
-                : `${autoSideCalculation.result.validation.falseSignalPercent.toFixed(1)}%`}.
-              {' '}This candle-direction estimate excludes strategy signals and trading costs; it is not a profitability estimate.
-            </>
-            : <>Current settings kept. {autoSideCalculation.result.reason}</>}
-          </small>}
           {autoSideCalculation?.progress && <div className="auto-side-calculator-progress" role="status" aria-live="polite">
             <span>{autoSideCalculation.progress.stage}</span>
             <progress
@@ -798,6 +787,53 @@ export function ForexChart({
             {autoSideCalculation.error}
           </small>}
         </div>}
+        {autoSideCalculation?.result && <section className="auto-side-optimization-result" aria-label="Hyperopt results" aria-live="polite">
+          <div className="auto-side-optimization-heading">
+            <div>
+              <strong>Hyperopt result</strong>
+              <small>Joint four-cutoff search · next-H1 direction · chronological 80/20 split</small>
+            </div>
+          </div>
+          {autoSideCalculation.result.method === 'joint-next-hour' ? <>
+            <div className="auto-side-optimization-cutoffs">
+              <div><span>Daily LONG minimum</span><strong>&gt; {autoSideCalculation.result.dailyLongMin}%</strong></div>
+              <div><span>Daily SHORT maximum</span><strong>&lt; {autoSideCalculation.result.dailyShortMax}%</strong></div>
+              <div><span>Hourly LONG minimum</span><strong>&gt; {autoSideCalculation.result.hourlyLongMin}%</strong></div>
+              <div><span>Hourly SHORT maximum</span><strong>&lt; {autoSideCalculation.result.hourlyShortMax}%</strong></div>
+            </div>
+            <div className="auto-side-optimization-metrics">
+              <div>
+                <strong>Training</strong>
+                <span>Balanced F1 {autoSideCalculation.result.training.balancedF1Percent.toFixed(1)}%</span>
+                <small>{autoSideCalculation.result.training.samples} H1 candles · {autoSideCalculation.result.training.longSignals} LONG / {autoSideCalculation.result.training.shortSignals} SHORT signals</small>
+              </div>
+              <div>
+                <strong>Held-out validation</strong>
+                <span>Balanced F1 {autoSideCalculation.result.validation.balancedF1Percent.toFixed(1)}%</span>
+                <small>
+                  {autoSideCalculation.result.validation.samples} H1 candles · false-signal rate{' '}
+                  {autoSideCalculation.result.validation.falseSignalPercent === null
+                    ? 'unavailable'
+                    : `${autoSideCalculation.result.validation.falseSignalPercent.toFixed(1)}%`}
+                </small>
+              </div>
+            </div>
+            <p className="auto-side-optimization-note">Candle-direction classification only; this is not a strategy backtest and excludes spread, slippage, and other trading costs.</p>
+            <div className="auto-side-optimization-actions">
+              {onAutoSideApplySuggestion && <button
+                type="button"
+                className="risk-action-button"
+                onClick={onAutoSideApplySuggestion}
+                disabled={autoSideSuggestionApplied}
+              >
+                {autoSideSuggestionApplied ? 'Suggestion applied' : 'Apply suggested cutoffs'}
+              </button>}
+              <small>You can fine-tune with the four cutoff sliders above; save the Risk policy to persist changes.</small>
+            </div>
+          </> : <p className="auto-side-status" role="status">
+            No cutoff suggestion was produced. {autoSideCalculation.result.reason}
+          </p>}
+        </section>}
       </div>
     </div>
   )

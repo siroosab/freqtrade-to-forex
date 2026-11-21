@@ -943,6 +943,12 @@
   width: 100%;
 }
 
+.auto-side-manual-heading {
+  grid-column: 1 / -1;
+  color: #bfdbfe;
+  font-size: 0.82rem;
+}
+
 .auto-side-cutoff-field {
   display: grid;
   min-width: 0;
@@ -1031,6 +1037,108 @@
 
 .auto-side-status.error {
   color: #fda4af;
+}
+
+.auto-side-optimization-result {
+  display: grid;
+  flex: 1 1 100%;
+  gap: 12px;
+  min-width: 0;
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  border-radius: 10px;
+  background: linear-gradient(145deg, rgba(30, 58, 138, 0.2), rgba(2, 6, 23, 0.38));
+}
+
+.auto-side-optimization-heading,
+.auto-side-optimization-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.auto-side-optimization-heading > div {
+  display: grid;
+  gap: 3px;
+}
+
+.auto-side-optimization-heading strong {
+  color: #dbeafe;
+}
+
+.auto-side-optimization-heading small,
+.auto-side-optimization-note,
+.auto-side-optimization-actions small {
+  color: #94a3b8;
+  font-size: 0.76rem;
+}
+
+.auto-side-optimization-cutoffs,
+.auto-side-optimization-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.auto-side-optimization-cutoffs > div,
+.auto-side-optimization-metrics > div {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  padding: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 8px;
+  background: rgba(2, 6, 23, 0.32);
+}
+
+.auto-side-optimization-cutoffs span,
+.auto-side-optimization-metrics small {
+  color: #94a3b8;
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
+}
+
+.auto-side-optimization-cutoffs strong,
+.auto-side-optimization-metrics span {
+  color: #e2e8f0;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.auto-side-optimization-metrics {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.auto-side-optimization-metrics > div > strong {
+  color: #bfdbfe;
+  font-size: 0.78rem;
+}
+
+.auto-side-optimization-note {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.auto-side-optimization-actions {
+  justify-content: flex-start;
+}
+
+.auto-side-optimization-actions .risk-action-button:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+@media (max-width: 560px) {
+  .auto-side-optimization-cutoffs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .auto-side-optimization-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .auto-side-chart-legend {

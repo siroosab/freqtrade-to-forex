@@ -587,45 +587,14 @@ export function RiskPage() {
         }),
       )
     },
-    onSuccess: (result, variables) => {
-      if (form?.side !== 'AUTO' || variables.pair !== selectedPair
-        || variables.chartTimeframe !== timeframe || variables.chart !== chartQuery.data
-        || !autoSideThresholdBoundsMatch(variables.searchBounds, autoSideThresholdBounds)
-        || result.method === 'current-settings') return
-      applyAutoSideThresholds(result)
-    },
   })
-  const chartResultMatches = autoSideCalculatorMutation.variables?.pair === selectedPair
+  const calculatorScopeMatches = autoSideCalculatorMutation.variables?.pair === selectedPair
     && autoSideCalculatorMutation.variables?.chartTimeframe === timeframe
-    && autoSideCalculatorMutation.variables?.chart === chartQuery.data
-  const calculatorResultThresholdsMatch = autoSideCalculatorMutation.data?.method === 'joint-next-hour'
-    ? autoSideCalculatorMutation.data.dailyLongMin === autoSideThresholds.dailyLongMin
-      && autoSideCalculatorMutation.data.dailyShortMax === autoSideThresholds.dailyShortMax
-      && autoSideCalculatorMutation.data.hourlyLongMin === autoSideThresholds.hourlyLongMin
-      && autoSideCalculatorMutation.data.hourlyShortMax === autoSideThresholds.hourlyShortMax
-      && autoSideThresholdBoundsMatch(
-        autoSideCalculatorMutation.variables?.searchBounds,
-        autoSideThresholdBounds,
-      )
-    : autoSideCalculatorMutation.data?.method !== 'current-settings'
-      || (autoSideCalculatorMutation.data.dailyLongMin
-        === autoSideCalculatorMutation.variables?.currentThresholds.dailyLongMin
-        && autoSideCalculatorMutation.data.dailyShortMax
-        === autoSideCalculatorMutation.variables?.currentThresholds.dailyShortMax
-        && autoSideCalculatorMutation.data.hourlyLongMin
-        === autoSideCalculatorMutation.variables?.currentThresholds.hourlyLongMin
-        && autoSideCalculatorMutation.data.hourlyShortMax
-        === autoSideCalculatorMutation.variables?.currentThresholds.hourlyShortMax
-        && autoSideCalculatorMutation.variables?.currentThresholds.dailyLongMin === autoSideThresholds.dailyLongMin
-        && autoSideCalculatorMutation.variables?.currentThresholds.dailyShortMax === autoSideThresholds.dailyShortMax
-        && autoSideCalculatorMutation.variables?.currentThresholds.hourlyLongMin === autoSideThresholds.hourlyLongMin
-        && autoSideCalculatorMutation.variables?.currentThresholds.hourlyShortMax === autoSideThresholds.hourlyShortMax
-        && autoSideThresholdBoundsMatch(
-          autoSideCalculatorMutation.variables?.searchBounds,
-          autoSideThresholdBounds,
-        ))
-  const autoSideCalculation = chartResultMatches
-    && calculatorResultThresholdsMatch
+  const calculatorResultBoundsMatch = autoSideThresholdBoundsMatch(
+    autoSideCalculatorMutation.variables?.searchBounds,
+    autoSideThresholdBounds,
+  )
+  const autoSideCalculation = calculatorScopeMatches && calculatorResultBoundsMatch
     ? {
       isPending: autoSideCalculatorMutation.isPending,
       result: autoSideCalculatorMutation.data,
@@ -639,6 +608,14 @@ export function RiskPage() {
         : undefined,
     }
     : { isPending: autoSideCalculatorMutation.isPending }
+  const autoSideSuggestion = autoSideCalculation.result?.method === 'joint-next-hour'
+    ? autoSideCalculation.result
+    : null
+  const autoSideSuggestionApplied = Boolean(autoSideSuggestion
+    && autoSideSuggestion.dailyLongMin === autoSideThresholds.dailyLongMin
+    && autoSideSuggestion.dailyShortMax === autoSideThresholds.dailyShortMax
+    && autoSideSuggestion.hourlyLongMin === autoSideThresholds.hourlyLongMin
+    && autoSideSuggestion.hourlyShortMax === autoSideThresholds.hourlyShortMax)
   const calculateAutoSideThresholds = () => {
     if (!chartQuery.data || form?.side !== 'AUTO') return
     autoSideCalculatorMutation.mutate({
@@ -1275,6 +1252,10 @@ export function RiskPage() {
           onAutoSideThresholdChange={form?.side === 'AUTO' ? updateAutoSideThreshold : undefined}
           onAutoSideBalanceChange={form?.side === 'AUTO' ? updateAutoSideBalance : undefined}
           onAutoSideCalculate={form?.side === 'AUTO' ? calculateAutoSideThresholds : undefined}
+          onAutoSideApplySuggestion={form?.side === 'AUTO' && autoSideSuggestion
+            ? () => applyAutoSideThresholds(autoSideSuggestion)
+            : undefined}
+          autoSideSuggestionApplied={autoSideSuggestionApplied}
           autoSideCalculation={form?.side === 'AUTO' ? autoSideCalculation : undefined}
           volatilityPositionHistory={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft
             ? autoSideQuery.data?.positionHistory
@@ -1415,7 +1396,7 @@ export function RiskPage() {
                 <div className="auto-side-settings-heading">
                   <div>
                     <strong>Daily + hourly volatility filter</strong>
-                    <small>Set a search range for each cutoff. The Calculator jointly optimizes all four values; initial D1 bounds are LONG 80–90% and SHORT 10–20%, while H1 searches 0–100%.</small>
+                    <small>Set a search range for each cutoff. Calculator jointly optimizes all four values; initial D1 bounds are LONG 80–90% and SHORT 10–20%, while H1 searches 0–100%. Use the cutoff sliders below for manual tuning.</small>
                   </div>
                   <button
                     type="button"
@@ -1427,6 +1408,7 @@ export function RiskPage() {
                   </button>
                 </div>
                 <div className="auto-side-thresholds">
+                  <strong className="auto-side-manual-heading">Current cutoffs · manual fine-tuning</strong>
                   {([
                     { key: 'dailyLongMin', label: 'Daily LONG minimum', operator: '>' },
                     { key: 'dailyShortMax', label: 'Daily SHORT maximum', operator: '<' },
