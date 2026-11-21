@@ -13,11 +13,10 @@ import type {
 import type { ForexChartData } from '../components/ForexChart'
 
 export type AutoSideTimeframePair =
-  | 'M15_M30'
   | 'M15_H1'
-  | 'M15_H4'
-  | 'M15_H8'
-  | 'M15_H12'
+  | 'M30_H4'
+  | 'H1_H8'
+  | 'H4_H12'
 export type AutoSidePositionRanges = {
   lowerMinPercent: number
   lowerMaxPercent: number

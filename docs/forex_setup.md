@@ -110,8 +110,8 @@ pair-level blockers together, and keeps the last failed-start reason visible
 in Setup until the next start attempt or a later execution error replaces it.
 The Risk page's **Auto side** policy compares the live OANDA midpoint with EMA(7)
 high/low bands formed from the latest seven completed candles on a selectable
-timeframe pair: 15m/30m, 15m/1h, 15m/4h, 15m/8h, or 15m/12h; the selector
-defaults to 15m/30m. Set one minimum–maximum position range for the lower
+timeframe pair: 15m/1h, 30m/4h, 1h/8h, or 4h/12h; the selector
+defaults to 15m/1h. Set one minimum–maximum position range for the lower
 timeframe and one for the higher timeframe. For each timeframe, SHORT requires
 `minimum < position < maximum`; LONG requires
 `100 - maximum < position < 100 - minimum`. For example, a SHORT range of
@@ -125,15 +125,16 @@ to 30–80%. The live preview identifies ambiguous ranges, and the chart shades
 only final LONG/SHORT regions approved by both timeframes.
 
 The Calculator analyzes candle history without strategy signals. It uses each
-M15 close's EMA(7) position to predict the direction of the **next** M15 close,
-optimizes on an earlier training segment, and reports performance on a later
-holdout segment. Candidate ranges do not cross 50%; its feedback reports
-LONG/SHORT F1, approval coverage, alignment among approved moves, ambiguous,
-neutral, and conflicting samples. Its historical request is capped at 5,000
-candles per timeframe instead of failing when the visible chart spans a larger
-range.
-Legacy 5m/15m and 30m/1h pair settings are mapped to 15m/30m; older saved
-policies also migrate their previous SHORT range to both timeframes. Saving
+selected lower-timeframe close's EMA(7) position to predict the direction of
+the **next** lower-timeframe close, optimizes on an earlier training segment,
+and reports performance on a later holdout segment. Candidate ranges do not
+cross 50%; its feedback reports LONG/SHORT F1, approval coverage, alignment
+among approved moves, ambiguous, neutral, and conflicting samples. Its
+historical request is capped at 5,000 candles per timeframe instead of failing
+when the visible chart spans a larger range.
+Legacy 5m/15m, 15m/30m, and 30m/1h pair settings map to 15m/1h. Legacy
+15m/4h, 15m/8h, and 15m/12h settings map to 30m/4h, 1h/8h, and 4h/12h.
+Older saved policies also migrate their previous SHORT range to both timeframes. Saving
 the policy applies the same paired filter to automatic entries and
 loss-trailing activation.
 Enable **Auto side rejected a signal** in Settings → Email delivery settings

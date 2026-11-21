@@ -1446,7 +1446,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "side": "BOTH",
             "autoSideDailyThresholdPercent": 0,
             "autoSideHourlyThresholdPercent": 100,
-            "autoSideTimeframePair": "M15_M30",
+            "autoSideTimeframePair": "M15_H1",
             "autoSideLowerMinPercent": 30,
             "autoSideLowerMaxPercent": 80,
             "autoSideHigherMinPercent": 30,
@@ -3783,7 +3783,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             selected_timeframe_pair = (
                 timeframe_pair
                 if timeframe_pair is not None
-                else str(risk.get("autoSideTimeframePair", "M15_M30"))
+                else str(risk.get("autoSideTimeframePair", "M15_H1"))
             )
             lower_timeframe, higher_timeframe = validate_timeframe_pair(
                 selected_timeframe_pair
@@ -10521,7 +10521,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     "enabled": False,
                     "source": "Paired-timeframe position filter is not set to AUTO",
                 }
-            timeframe_pair = str(risk.get("autoSideTimeframePair", "M15_M30"))
+            timeframe_pair = str(risk.get("autoSideTimeframePair", "M15_H1"))
             lower_timeframe, higher_timeframe = validate_timeframe_pair(timeframe_pair)
             ranges = position_ranges_from_config(risk)
             lower_raw, higher_raw = await asyncio.gather(

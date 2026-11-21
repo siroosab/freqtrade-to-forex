@@ -39,11 +39,10 @@ const AUTO_SIDE_TIMEFRAME_PAIRS: Array<{
   higher: string
   label: string
 }> = [
-  { value: 'M15_M30', lower: 'M15', higher: 'M30', label: '15m + 30m' },
   { value: 'M15_H1', lower: 'M15', higher: 'H1', label: '15m + 1h' },
-  { value: 'M15_H4', lower: 'M15', higher: 'H4', label: '15m + 4h' },
-  { value: 'M15_H8', lower: 'M15', higher: 'H8', label: '15m + 8h' },
-  { value: 'M15_H12', lower: 'M15', higher: 'H12', label: '15m + 12h' },
+  { value: 'M30_H4', lower: 'M30', higher: 'H4', label: '30m + 4h' },
+  { value: 'H1_H8', lower: 'H1', higher: 'H8', label: '1h + 8h' },
+  { value: 'H4_H12', lower: 'H4', higher: 'H12', label: '4h + 12h' },
 ]
 const AUTO_SIDE_DEFAULT_RANGES: AutoSidePositionRanges = {
   lowerMinPercent: 30,
@@ -67,7 +66,7 @@ function autoSideSettingsFromConfig(form?: RiskConfig): AutoSideFilterSettings {
   const legacyMinimum = form?.autoSideShortLowPercent
   const legacyMaximum = form?.autoSideShortHighPercent
   return {
-    timeframePair: form?.autoSideTimeframePair ?? 'M15_M30',
+    timeframePair: form?.autoSideTimeframePair ?? 'M15_H1',
     lowerMinPercent: form?.autoSideLowerMinPercent ?? legacyMinimum ?? AUTO_SIDE_DEFAULT_RANGES.lowerMinPercent,
     lowerMaxPercent: form?.autoSideLowerMaxPercent ?? legacyMaximum ?? AUTO_SIDE_DEFAULT_RANGES.lowerMaxPercent,
     higherMinPercent: form?.autoSideHigherMinPercent ?? legacyMinimum ?? AUTO_SIDE_DEFAULT_RANGES.higherMinPercent,
@@ -389,7 +388,7 @@ export function RiskPage() {
   const [analysisRequest, setAnalysisRequest] = useState({
     pair: '',
     settings: {
-      timeframePair: 'M15_M30',
+      timeframePair: 'M15_H1',
       ...AUTO_SIDE_DEFAULT_RANGES,
     } as AutoSideFilterSettings,
   })

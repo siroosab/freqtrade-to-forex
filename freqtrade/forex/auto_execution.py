@@ -818,7 +818,7 @@ class OandaAutoStrategyExecutor:
     ) -> dict[str, object] | None:
         allowed_side = str(risk.get("side", "NONE")).upper()
         if allowed_side == "AUTO":
-            timeframe_pair = str(risk.get("autoSideTimeframePair", "M15_M30"))
+            timeframe_pair = str(risk.get("autoSideTimeframePair", "M15_H1"))
             lower_timeframe, higher_timeframe = validate_timeframe_pair(timeframe_pair)
             ranges = position_ranges_from_config(risk)
             lower_raw, higher_raw = await asyncio.gather(

@@ -47,15 +47,18 @@ class VolatilitySideAnalysis(TypedDict):
 
 
 TIMEFRAME_PAIRS: dict[str, tuple[str, str]] = {
-    "M15_M30": ("M15", "M30"),
     "M15_H1": ("M15", "H1"),
-    "M15_H4": ("M15", "H4"),
-    "M15_H8": ("M15", "H8"),
-    "M15_H12": ("M15", "H12"),
+    "M30_H4": ("M30", "H4"),
+    "H1_H8": ("H1", "H8"),
+    "H4_H12": ("H4", "H12"),
 }
 LEGACY_TIMEFRAME_PAIR_ALIASES = {
-    "M5_M15": "M15_M30",
-    "M30_H1": "M15_M30",
+    "M5_M15": "M15_H1",
+    "M15_M30": "M15_H1",
+    "M30_H1": "M15_H1",
+    "M15_H4": "M30_H4",
+    "M15_H8": "H1_H8",
+    "M15_H12": "H4_H12",
 }
 TIMEFRAME_MINUTES = {
     "M15": 15,
@@ -84,12 +87,12 @@ def validate_volatility_threshold(value: object, name: str) -> float:
 def validate_timeframe_pair(value: object) -> tuple[str, str]:
     if not isinstance(value, str):
         raise ValueError(
-            "Auto side timeframe pair must be M15_M30, M15_H1, M15_H4, M15_H8, or M15_H12"
+            "Auto side timeframe pair must be M15_H1, M30_H4, H1_H8, or H4_H12"
         )
     canonical_pair = LEGACY_TIMEFRAME_PAIR_ALIASES.get(value, value)
     if canonical_pair not in TIMEFRAME_PAIRS:
         raise ValueError(
-            "Auto side timeframe pair must be M15_M30, M15_H1, M15_H4, M15_H8, or M15_H12"
+            "Auto side timeframe pair must be M15_H1, M30_H4, H1_H8, or H4_H12"
         )
     return TIMEFRAME_PAIRS[canonical_pair]
 
@@ -387,7 +390,7 @@ def analyze_volatility_side(
     lower_candles: pd.DataFrame,
     higher_candles: pd.DataFrame,
     latest_price: float,
-    timeframe_pair: object = "M15_M30",
+    timeframe_pair: object = "M15_H1",
     lower_min_percent: object = 30,
     lower_max_percent: object = 80,
     higher_min_percent: object = 30,

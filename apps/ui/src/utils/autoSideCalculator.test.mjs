@@ -29,6 +29,10 @@ function settings(timeframePair) {
 function history(timeframe, count) {
   const durationMs = {
     M15: 15 * 60 * 1000,
+    M30: 30 * 60 * 1000,
+    H1: 60 * 60 * 1000,
+    H4: 4 * 60 * 60 * 1000,
+    H8: 8 * 60 * 60 * 1000,
     H12: 12 * 60 * 60 * 1000,
   }[timeframe]
   const candles = Array.from({ length: count }, (_, index) => {
@@ -46,46 +50,52 @@ function history(timeframe, count) {
 }
 
 test('accepts timeframe-pair settings without treating the pair key as a range', async () => {
-  const currentSettings = settings('M15_H4')
+  const currentSettings = settings('M15_H1')
   const result = await optimizeAutoSideThresholds(
     chart,
     chart,
     currentSettings,
     'M15',
-    'H4',
+    'H1',
   )
 
   assert.equal(result.method, 'current-settings')
   assert.equal(result.settings, currentSettings)
-  assert.match(result.reason, /M15\/H4/)
+  assert.match(result.reason, /M15\/H1/)
 })
 
-test('supports every configured higher timeframe in Calculator history', async () => {
-  for (const higherTimeframe of ['M30', 'H1', 'H4', 'H8', 'H12']) {
+test('supports every configured timeframe pair in Calculator history', async () => {
+  const pairs = [
+    { pair: 'M15_H1', lower: 'M15', higher: 'H1' },
+    { pair: 'M30_H4', lower: 'M30', higher: 'H4' },
+    { pair: 'H1_H8', lower: 'H1', higher: 'H8' },
+    { pair: 'H4_H12', lower: 'H4', higher: 'H12' },
+  ]
+  for (const { pair, lower, higher } of pairs) {
     const result = await optimizeAutoSideThresholds(
       chart,
       chart,
-      settings(`M15_${higherTimeframe}`),
-      'M15',
-      higherTimeframe,
+      settings(pair),
+      lower,
+      higher,
     )
 
     assert.equal(result.method, 'current-settings')
-    assert.equal(result.settings.timeframePair, `M15_${higherTimeframe}`)
+    assert.equal(result.settings.timeframePair, pair)
   }
 })
 
-test('calculates ranges with 15m and 12h histories', async () => {
+test('calculates ranges with 4h and 12h histories', async () => {
   const result = await optimizeAutoSideThresholds(
-    history('M15', 600),
-    history('H12', 14),
-    settings('M15_H12'),
-    'M15',
+    history('H4', 200),
+    history('H12', 80),
+    settings('H4_H12'),
+    'H4',
     'H12',
   )
 
   assert.equal(result.method, 'price-ranges')
-  assert.equal(result.settings.timeframePair, 'M15_H12')
+  assert.equal(result.settings.timeframePair, 'H4_H12')
   assert.ok(result.sampleCount > 0)
   assert.ok(result.validationSampleCount > 0)
   assert.ok(result.lowerMinPercent < result.lowerMaxPercent)
@@ -107,8 +117,8 @@ test('rejects invalid numeric ranges explicitly', async () => {
     optimizeAutoSideThresholds(
       chart,
       chart,
-      { ...settings('M15_H12'), higherMinPercent: 90, higherMaxPercent: 80 },
-      'M15',
+      { ...settings('H4_H12'), higherMinPercent: 90, higherMaxPercent: 80 },
+      'H4',
       'H12',
     ),
     { message: 'Auto side position ranges are invalid.' },

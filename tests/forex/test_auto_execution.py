@@ -1651,7 +1651,7 @@ async def test_auto_side_submits_entry_when_paired_positions_approve_signal(
     executor.risk_configs["EUR/USD"]["side"] = "AUTO"
     executor.risk_configs["EUR/USD"].update(
         {
-            "autoSideTimeframePair": "M15_M30",
+            "autoSideTimeframePair": "M15_H1",
             "autoSideLowerMinPercent": 5,
             "autoSideLowerMaxPercent": 40,
             "autoSideHigherMinPercent": 5,
@@ -1672,7 +1672,7 @@ async def test_auto_side_submits_entry_when_paired_positions_approve_signal(
     ]
     higher_candles = [
         OandaCandle(
-            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=30 * index)).isoformat(),
+            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
             complete=True,
             open=Decimal("1.05"),
             high=Decimal("1.11"),
@@ -1688,7 +1688,7 @@ async def test_auto_side_submits_entry_when_paired_positions_approve_signal(
         client.candle_requests.append((instrument, granularity, count))
         if granularity == "M15":
             return lower_candles
-        if granularity == "M30":
+        if granularity == "H1":
             return higher_candles
         return strategy_candles
 
@@ -1700,10 +1700,10 @@ async def test_auto_side_submits_entry_when_paired_positions_approve_signal(
     assert results[0]["status"] == "filled"
     assert client.orders[0][0] == ("EUR_USD", 1500)
     volatility_granularities = [
-        granularity for _, granularity, _ in client.candle_requests if granularity in {"M15", "M30"}
+        granularity for _, granularity, _ in client.candle_requests if granularity in {"M15", "H1"}
     ]
     assert "M15" in volatility_granularities
-    assert "M30" in volatility_granularities
+    assert "H1" in volatility_granularities
 
 
 @pytest.mark.asyncio
@@ -1718,7 +1718,7 @@ async def test_auto_side_blocks_entry_when_higher_filter_ranges_overlap(
     risk.update(
         {
             "side": "AUTO",
-            "autoSideTimeframePair": "M15_M30",
+            "autoSideTimeframePair": "M15_H1",
             "autoSideLowerMinPercent": 10,
             "autoSideLowerMaxPercent": 50,
             "autoSideHigherMinPercent": 5,
@@ -1739,7 +1739,7 @@ async def test_auto_side_blocks_entry_when_higher_filter_ranges_overlap(
     ]
     higher_candles = [
         OandaCandle(
-            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=30 * index)).isoformat(),
+            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
             complete=True,
             open=Decimal("1.05"),
             high=Decimal("1.11"),
@@ -1753,7 +1753,7 @@ async def test_auto_side_blocks_entry_when_higher_filter_ranges_overlap(
     async def candles_by_granularity(instrument, granularity, *, count):
         return {
             "M15": lower_candles,
-            "M30": higher_candles,
+            "H1": higher_candles,
         }.get(granularity, client.candles)
 
     client.get_candles = candles_by_granularity
@@ -1774,7 +1774,7 @@ async def test_auto_side_blocks_entry_when_higher_filter_ranges_overlap(
     assert result["status"] == "blocked"
     assert result["autoSideRejected"] is True
     assert result["autoSideHigherAmbiguous"] is True
-    assert "M30 LONG/SHORT ranges overlap and are ambiguous" in result["reason"]
+    assert "H1 LONG/SHORT ranges overlap and are ambiguous" in result["reason"]
 
 
 @pytest.mark.asyncio
@@ -2972,7 +2972,7 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
     assert risk_response.status_code == 200, risk_response.text
     assert invalid_threshold.status_code == 400
     assert risk_response.json()["side"] == "AUTO"
-    assert risk_response.json()["autoSideTimeframePair"] == "M15_M30"
+    assert risk_response.json()["autoSideTimeframePair"] == "M15_H1"
     assert risk_response.json()["autoSideLowerMinPercent"] == 6
     assert risk_response.json()["autoSideLowerMaxPercent"] == 72
     assert risk_response.json()["autoSideHigherMinPercent"] == 12
