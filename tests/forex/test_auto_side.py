@@ -36,8 +36,8 @@ def _candles(
 
 
 def test_paired_ema_positions_approve_long_in_complementary_upper_range() -> None:
-    lower = _candles("2026-01-01", "5min", 10, high=2, low=1, close=1.5)
-    higher = _candles("2026-01-01", "15min", 10, high=2, low=1, close=1.5)
+    lower = _candles("2026-01-01", "15min", 10, high=2, low=1, close=1.5)
+    higher = _candles("2026-01-01", "30min", 10, high=2, low=1, close=1.5)
 
     analysis = analyze_volatility_side(
         lower,
@@ -49,8 +49,8 @@ def test_paired_ema_positions_approve_long_in_complementary_upper_range() -> Non
         higher_max_percent=40,
     )
 
-    assert analysis["lowerTimeframe"] == "M5"
-    assert analysis["higherTimeframe"] == "M15"
+    assert analysis["lowerTimeframe"] == "M15"
+    assert analysis["higherTimeframe"] == "M30"
     assert analysis["lowerPositionPercent"] == pytest.approx(75)
     assert analysis["higherPositionPercent"] == pytest.approx(75)
     assert analysis["approvedSide"] == "LONG"
@@ -79,8 +79,8 @@ def test_paired_position_filters_approve_short_inside_configured_range() -> None
 
 
 def test_each_timeframe_uses_its_own_position_range() -> None:
-    lower = _candles("2026-01-01", "5min", 10, high=2, low=1, close=1.5)
-    higher = _candles("2026-01-01", "15min", 10, high=2, low=1, close=1.5)
+    lower = _candles("2026-01-01", "15min", 10, high=2, low=1, close=1.5)
+    higher = _candles("2026-01-01", "30min", 10, high=2, low=1, close=1.5)
 
     analysis = analyze_volatility_side(
         lower,
@@ -100,10 +100,10 @@ def test_each_timeframe_uses_its_own_position_range() -> None:
 
 
 def test_both_filters_mark_non_matching_positions_neutral() -> None:
-    lower = _candles("2026-01-01", "30min", 10, high=2, low=1, close=1.5)
+    lower = _candles("2026-01-01", "15min", 10, high=2, low=1, close=1.5)
     higher = _candles("2026-01-01", "h", 10, high=2, low=1, close=1.5)
 
-    analysis = analyze_volatility_side(lower, higher, 1.9, "M30_H1")
+    analysis = analyze_volatility_side(lower, higher, 1.9, "M15_H1")
 
     assert analysis["lowerPositionPercent"] == pytest.approx(90)
     assert analysis["higherPositionPercent"] == pytest.approx(90)
@@ -113,12 +113,14 @@ def test_both_filters_mark_non_matching_positions_neutral() -> None:
 
 
 def test_long_short_overlap_is_directional_for_both_sides() -> None:
-    candles = _candles("2026-01-01", "5min", 10, high=2, low=1, close=1.5)
+    lower = _candles("2026-01-01", "15min", 10, high=2, low=1, close=1.5)
+    higher = _candles("2026-01-01", "30min", 10, high=2, low=1, close=1.5)
 
     analysis = analyze_volatility_side(
-        candles,
-        candles,
+        lower,
+        higher,
         1.5,
+        "M15_M30",
         lower_min_percent=30,
         lower_max_percent=80,
         higher_min_percent=30,
@@ -137,9 +139,24 @@ def test_long_short_overlap_is_directional_for_both_sides() -> None:
 
 
 def test_timeframe_pairs_and_range_validation() -> None:
-    assert validate_timeframe_pair("M5_M15") == ("M5", "M15")
     assert validate_timeframe_pair("M15_M30") == ("M15", "M30")
-    assert validate_timeframe_pair("M30_H1") == ("M30", "H1")
+    assert validate_timeframe_pair("M15_H1") == ("M15", "H1")
+    assert validate_timeframe_pair("M15_H4") == ("M15", "H4")
+    assert validate_timeframe_pair("M15_H8") == ("M15", "H8")
+    assert validate_timeframe_pair("M15_H12") == ("M15", "H12")
+    assert validate_timeframe_pair("M5_M15") == ("M15", "M30")
+    assert validate_timeframe_pair("M30_H1") == ("M15", "M30")
+    with pytest.raises(ValueError, match="M15_M30, M15_H1, M15_H4, M15_H8, or M15_H12"):
+        validate_timeframe_pair("M30_H4")
+    assert (
+        analyze_volatility_side(
+            _candles("2026-01-01", "15min", 10, high=2, low=1, close=1.5),
+            _candles("2026-01-01", "12h", 10, high=2, low=1, close=1.5),
+            1.5,
+            "M15_H12",
+        )["higherTimeframe"]
+        == "H12"
+    )
     assert validate_position_ranges(30, 80, 40, 90) == {
         "lowerMinPercent": 30,
         "lowerMaxPercent": 80,
@@ -164,8 +181,8 @@ def test_unavailable_positions_do_not_approve_a_side() -> None:
 
 
 def test_chart_zones_include_generic_filter_and_neutral_regions() -> None:
-    lower = _candles("2026-01-01", "5min", 16, high=1.1, low=1, close=1.09)
-    higher = _candles("2025-12-31 22:00", "15min", 10, high=1.1, low=1, close=1.09)
+    lower = _candles("2026-01-01", "15min", 16, high=1.1, low=1, close=1.09)
+    higher = _candles("2025-12-31 22:00", "30min", 10, high=1.1, low=1, close=1.09)
 
     analysis = analyze_volatility_side(
         lower,
@@ -186,13 +203,14 @@ def test_chart_zones_include_generic_filter_and_neutral_regions() -> None:
 
 
 def test_higher_timeframe_overlap_is_permission_not_neutral_zone() -> None:
-    lower = _candles("2026-01-01", "5min", 16, high=2, low=1, close=1.25)
-    higher = _candles("2025-12-31 22:00", "15min", 10, high=1.5, low=1, close=1.25)
+    lower = _candles("2026-01-01", "15min", 16, high=2, low=1, close=1.25)
+    higher = _candles("2025-12-31 22:00", "1h", 10, high=1.5, low=1, close=1.25)
 
     analysis = analyze_volatility_side(
         lower,
         higher,
         1.25,
+        "M15_H1",
         lower_min_percent=5,
         lower_max_percent=40,
         higher_min_percent=30,
@@ -283,8 +301,8 @@ def test_auto_side_preview_uses_saved_generic_settings_and_live_quote(
 
     assert response.status_code == 200, response.text
     result = response.json()
-    assert result["lowerTimeframe"] == "M30"
-    assert result["higherTimeframe"] == "H1"
+    assert result["lowerTimeframe"] == "M15"
+    assert result["higherTimeframe"] == "M30"
     assert result["lowerMinPercent"] == 12
     assert result["lowerMaxPercent"] == 54
     assert result["higherMinPercent"] == 12
@@ -293,14 +311,25 @@ def test_auto_side_preview_uses_saved_generic_settings_and_live_quote(
     assert result["approvedSides"] == []
     assert isinstance(result["lowerPermissionZones"], list)
     assert isinstance(result["higherNeutralZones"], list)
+    risk_config = client.get("/api/v1/account/risk/config?pair=NZD%2FCHF")
+    assert risk_config.status_code == 200
+    assert risk_config.json()["autoSideTimeframePair"] == "M15_M30"
     assert preview.status_code == 200, preview.text
     assert preview.json()["lowerTimeframe"] == "M15"
     assert preview.json()["higherTimeframe"] == "M30"
     assert preview.json()["lowerMinPercent"] == 8
+    long_preview = client.get(
+        "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&timeframe_pair=M15_H12"
+    )
+    assert long_preview.status_code == 200, long_preview.text
+    assert long_preview.json()["lowerTimeframe"] == "M15"
+    assert long_preview.json()["higherTimeframe"] == "H12"
     assert invalid_preview.status_code == 422
     assert candle_requests == [
-        ("NZD_CHF", "M30", 500),
-        ("NZD_CHF", "H1", 500),
         ("NZD_CHF", "M15", 500),
         ("NZD_CHF", "M30", 500),
+        ("NZD_CHF", "M15", 500),
+        ("NZD_CHF", "M30", 500),
+        ("NZD_CHF", "M15", 500),
+        ("NZD_CHF", "H12", 500),
     ]

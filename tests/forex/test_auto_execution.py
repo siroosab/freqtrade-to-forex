@@ -1651,7 +1651,7 @@ async def test_auto_side_submits_entry_when_paired_positions_approve_signal(
     executor.risk_configs["EUR/USD"]["side"] = "AUTO"
     executor.risk_configs["EUR/USD"].update(
         {
-            "autoSideTimeframePair": "M5_M15",
+            "autoSideTimeframePair": "M15_M30",
             "autoSideLowerMinPercent": 5,
             "autoSideLowerMaxPercent": 40,
             "autoSideHigherMinPercent": 5,
@@ -1659,18 +1659,6 @@ async def test_auto_side_submits_entry_when_paired_positions_approve_signal(
         }
     )
     lower_candles = [
-        OandaCandle(
-            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=5 * index)).isoformat(),
-            complete=True,
-            open=Decimal("1.05"),
-            high=Decimal("1.11"),
-            low=Decimal(1),
-            close=Decimal("1.095"),
-            volume=0,
-        )
-        for index in range(8)
-    ]
-    higher_candles = [
         OandaCandle(
             time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=15 * index)).isoformat(),
             complete=True,
@@ -1682,16 +1670,25 @@ async def test_auto_side_submits_entry_when_paired_positions_approve_signal(
         )
         for index in range(8)
     ]
+    higher_candles = [
+        OandaCandle(
+            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=30 * index)).isoformat(),
+            complete=True,
+            open=Decimal("1.05"),
+            high=Decimal("1.11"),
+            low=Decimal(1),
+            close=Decimal("1.095"),
+            volume=0,
+        )
+        for index in range(8)
+    ]
     strategy_candles = client.candles
-    m5_calls = 0
 
     async def candles_by_granularity(instrument, granularity, *, count):
-        nonlocal m5_calls
         client.candle_requests.append((instrument, granularity, count))
-        if granularity == "M5":
-            m5_calls += 1
-            return strategy_candles if m5_calls == 1 else lower_candles
         if granularity == "M15":
+            return lower_candles
+        if granularity == "M30":
             return higher_candles
         return strategy_candles
 
@@ -1703,12 +1700,10 @@ async def test_auto_side_submits_entry_when_paired_positions_approve_signal(
     assert results[0]["status"] == "filled"
     assert client.orders[0][0] == ("EUR_USD", 1500)
     volatility_granularities = [
-        granularity
-        for _, granularity, _ in client.candle_requests
-        if granularity in {"M5", "M15"}
+        granularity for _, granularity, _ in client.candle_requests if granularity in {"M15", "M30"}
     ]
-    assert volatility_granularities.count("M5") >= 1
     assert "M15" in volatility_granularities
+    assert "M30" in volatility_granularities
 
 
 @pytest.mark.asyncio
@@ -1723,7 +1718,7 @@ async def test_auto_side_allows_entry_when_higher_filter_ranges_overlap(
     risk.update(
         {
             "side": "AUTO",
-            "autoSideTimeframePair": "M5_M15",
+            "autoSideTimeframePair": "M15_M30",
             "autoSideLowerMinPercent": 5,
             "autoSideLowerMaxPercent": 40,
             "autoSideHigherMinPercent": 5,
@@ -1732,7 +1727,7 @@ async def test_auto_side_allows_entry_when_higher_filter_ranges_overlap(
     )
     lower_candles = [
         OandaCandle(
-            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=5 * index)).isoformat(),
+            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=15 * index)).isoformat(),
             complete=True,
             open=Decimal("1.05"),
             high=Decimal("1.11"),
@@ -1744,7 +1739,7 @@ async def test_auto_side_allows_entry_when_higher_filter_ranges_overlap(
     ]
     higher_candles = [
         OandaCandle(
-            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=15 * index)).isoformat(),
+            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(minutes=30 * index)).isoformat(),
             complete=True,
             open=Decimal("1.05"),
             high=Decimal("1.11"),
@@ -1757,8 +1752,8 @@ async def test_auto_side_allows_entry_when_higher_filter_ranges_overlap(
 
     async def candles_by_granularity(instrument, granularity, *, count):
         return {
-            "M5": lower_candles,
-            "M15": higher_candles,
+            "M15": lower_candles,
+            "M30": higher_candles,
         }.get(granularity, client.candles)
 
     client.get_candles = candles_by_granularity

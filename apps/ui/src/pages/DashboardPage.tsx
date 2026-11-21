@@ -782,7 +782,7 @@ export function DashboardPage() {
         const riskConfig = await getRiskConfig(pair)
         if (riskConfig.side !== 'AUTO') return null
         return getVolatilitySideAnalysis(pair, {
-          timeframePair: riskConfig.autoSideTimeframePair ?? 'M5_M15',
+          timeframePair: riskConfig.autoSideTimeframePair ?? 'M15_M30',
           lowerMinPercent: riskConfig.autoSideLowerMinPercent ?? riskConfig.autoSideShortLowPercent ?? 30,
           lowerMaxPercent: riskConfig.autoSideLowerMaxPercent ?? riskConfig.autoSideShortHighPercent ?? 80,
           higherMinPercent: riskConfig.autoSideHigherMinPercent ?? riskConfig.autoSideShortLowPercent ?? 30,

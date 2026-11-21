@@ -110,22 +110,24 @@ pair-level blockers together, and keeps the last failed-start reason visible
 in Setup until the next start attempt or a later execution error replaces it.
 The Risk page's **Auto side** policy compares the live OANDA midpoint with EMA(7)
 high/low bands formed from the latest seven completed candles on a selectable
-timeframe pair: M5/M15, M15/M30, or M30/H1. Set one minimum–maximum position
-range for the lower timeframe and one for the higher timeframe. For each
-timeframe, SHORT requires `minimum < position < maximum`; LONG requires
+timeframe pair: 15m/30m, 15m/1h, 15m/4h, 15m/8h, or 15m/12h; the selector
+defaults to 15m/30m. Set one minimum–maximum position range for the lower
+timeframe and one for the higher timeframe. For each timeframe, SHORT requires
+`minimum < position < maximum`; LONG requires
 `100 - maximum < position < 100 - minimum`. For example, a SHORT range of
 5–40% corresponds to a LONG range of 60–95%. If both directional conditions
 match, both sides are permitted for that timeframe; only a position matching
 neither side is neutral. An entry is approved when its direction is permitted
 by both timeframes, including when a timeframe permits both. Both ranges
-default to 30–80%. The live preview and chart update with the selected pair
-and ranges, including zones where neither side matches. The Calculator analyzes
-candle history without strategy signals and suggests one range per timeframe;
-its historical request is capped at 5,000 candles per timeframe instead of
-failing when the visible chart spans a larger range. Older saved policies are
-migrated using their previous SHORT range for both timeframes. Saving the
-policy applies the same paired filter to automatic entries and loss-trailing
-activation.
+default to 30–80%. The live preview updates with the selected pair and ranges;
+the chart shades only final LONG/SHORT regions approved by both timeframes.
+The Calculator analyzes candle history without strategy signals and suggests
+one range per timeframe; its historical request is capped at 5,000 candles per
+timeframe instead of failing when the visible chart spans a larger range.
+Legacy 5m/15m and 30m/1h pair settings are mapped to 15m/30m; older saved
+policies also migrate their previous SHORT range to both timeframes. Saving
+the policy applies the same paired filter to automatic entries and
+loss-trailing activation.
 Enable **Auto side rejected a signal** in Settings → Email delivery settings
 to receive an email when this policy blocks an entry.
 Automatic order sizing uses OANDA's account pricing endpoint with

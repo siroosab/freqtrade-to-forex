@@ -43,6 +43,7 @@ from freqtrade.forex.auto_execution import (
     prepare_for_market_close,
 )
 from freqtrade.forex.auto_side import (
+    LEGACY_TIMEFRAME_PAIR_ALIASES,
     analyze_volatility_side,
     position_ranges_from_config,
     validate_position_ranges,
@@ -1445,7 +1446,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "side": "BOTH",
             "autoSideDailyThresholdPercent": 0,
             "autoSideHourlyThresholdPercent": 100,
-            "autoSideTimeframePair": "M5_M15",
+            "autoSideTimeframePair": "M15_M30",
             "autoSideLowerMinPercent": 30,
             "autoSideLowerMaxPercent": 80,
             "autoSideHigherMinPercent": 30,
@@ -1463,6 +1464,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         if normalized not in RISK_CONFIG_BY_PAIR:
             RISK_CONFIG_BY_PAIR[normalized] = defaults
         saved_config = RISK_CONFIG_BY_PAIR[normalized]
+        saved_timeframe_pair = saved_config.get("autoSideTimeframePair")
+        if (
+            isinstance(saved_timeframe_pair, str)
+            and saved_timeframe_pair in LEGACY_TIMEFRAME_PAIR_ALIASES
+        ):
+            saved_config["autoSideTimeframePair"] = LEGACY_TIMEFRAME_PAIR_ALIASES[
+                saved_timeframe_pair
+            ]
         if not any(
             key in saved_config
             for key in (
@@ -3774,7 +3783,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             selected_timeframe_pair = (
                 timeframe_pair
                 if timeframe_pair is not None
-                else str(risk.get("autoSideTimeframePair", "M5_M15"))
+                else str(risk.get("autoSideTimeframePair", "M15_M30"))
             )
             lower_timeframe, higher_timeframe = validate_timeframe_pair(
                 selected_timeframe_pair
@@ -3907,6 +3916,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 detail="Risk side must be LONG, SHORT, BOTH, NONE, or AUTO",
             )
         try:
+            candidate["autoSideTimeframePair"] = LEGACY_TIMEFRAME_PAIR_ALIASES.get(
+                str(candidate["autoSideTimeframePair"]),
+                str(candidate["autoSideTimeframePair"]),
+            )
             validate_timeframe_pair(candidate["autoSideTimeframePair"])
             ranges = position_ranges_from_config(candidate)
             candidate["autoSideLowerMinPercent"] = ranges["lowerMinPercent"]
@@ -10508,7 +10521,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     "enabled": False,
                     "source": "Paired-timeframe position filter is not set to AUTO",
                 }
-            timeframe_pair = str(risk.get("autoSideTimeframePair", "M5_M15"))
+            timeframe_pair = str(risk.get("autoSideTimeframePair", "M15_M30"))
             lower_timeframe, higher_timeframe = validate_timeframe_pair(timeframe_pair)
             ranges = position_ranges_from_config(risk)
             lower_raw, higher_raw = await asyncio.gather(
