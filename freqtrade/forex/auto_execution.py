@@ -12,7 +12,7 @@ import pandas as pd
 
 from freqtrade.forex.auto_side import (
     analyze_volatility_side,
-    validate_volatility_threshold,
+    resolve_auto_side_thresholds,
 )
 from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.market_calendar import instrument_schedule
@@ -816,14 +816,7 @@ class OandaAutoStrategyExecutor:
     ) -> dict[str, object] | None:
         allowed_side = str(risk.get("side", "NONE")).upper()
         if allowed_side == "AUTO":
-            daily_threshold = validate_volatility_threshold(
-                risk.get("autoSideDailyThresholdPercent", 0),
-                "Daily threshold",
-            )
-            hourly_threshold = validate_volatility_threshold(
-                risk.get("autoSideHourlyThresholdPercent", 100),
-                "Hourly threshold",
-            )
+            thresholds = resolve_auto_side_thresholds(risk)
             daily_candles = _candle_frame(
                 await self.client.get_candles(instrument, "D", count=30)
             )
@@ -834,8 +827,12 @@ class OandaAutoStrategyExecutor:
                 daily_candles,
                 hourly_candles,
                 float(live_price),
-                daily_threshold,
-                hourly_threshold,
+                risk.get("autoSideDailyThresholdPercent", 0),
+                risk.get("autoSideHourlyThresholdPercent", 100),
+                daily_long_min=thresholds["dailyLongMinPercent"],
+                daily_short_max=thresholds["dailyShortMaxPercent"],
+                hourly_long_min=thresholds["hourlyLongMinPercent"],
+                hourly_short_max=thresholds["hourlyShortMaxPercent"],
             )
             approved_side = analysis["approvedSide"]
             if approved_side == side.upper():
@@ -843,12 +840,12 @@ class OandaAutoStrategyExecutor:
             daily_position = analysis["dailyPositionPercent"]
             hourly_position = analysis["hourlyPositionPercent"]
             daily_is_neutral = analysis["dailyIsNeutral"]
-            daily_limit = (
-                daily_threshold if side == "long" else 100 - daily_threshold
-            )
-            hourly_limit = (
-                hourly_threshold if side == "long" else 100 - hourly_threshold
-            )
+            daily_limit = thresholds[
+                "dailyLongMinPercent" if side == "long" else "dailyShortMaxPercent"
+            ]
+            hourly_limit = thresholds[
+                "hourlyLongMinPercent" if side == "long" else "hourlyShortMaxPercent"
+            ]
             comparison = ">" if side == "long" else "<"
             details = (
                 f"Daily {daily_position:.1f}% is neutral because LONG and SHORT conditions overlap"
@@ -871,8 +868,12 @@ class OandaAutoStrategyExecutor:
                 "approvedSide": approved_side,
                 "autoSideDailyPositionPercent": daily_position,
                 "autoSideHourlyPositionPercent": hourly_position,
-                "autoSideDailyThresholdPercent": daily_threshold,
-                "autoSideHourlyThresholdPercent": hourly_threshold,
+                "autoSideDailyThresholdPercent": risk.get("autoSideDailyThresholdPercent", 0),
+                "autoSideHourlyThresholdPercent": risk.get("autoSideHourlyThresholdPercent", 100),
+                "autoSideDailyLongMinPercent": thresholds["dailyLongMinPercent"],
+                "autoSideDailyShortMaxPercent": thresholds["dailyShortMaxPercent"],
+                "autoSideHourlyLongMinPercent": thresholds["hourlyLongMinPercent"],
+                "autoSideHourlyShortMaxPercent": thresholds["hourlyShortMaxPercent"],
                 "reason": (
                     f"{pair} Auto side rejected {side} entry: {details}; "
                     + (

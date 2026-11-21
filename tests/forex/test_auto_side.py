@@ -11,6 +11,7 @@ from freqtrade.forex.auto_side import (
     _calculator_trade_approved,
     analyze_volatility_side,
     optimize_auto_side_thresholds,
+    resolve_auto_side_thresholds,
     validate_volatility_threshold,
 )
 from freqtrade.forex.models import OandaPrice
@@ -53,6 +54,53 @@ def test_daily_and_hourly_low_positions_approve_short() -> None:
     assert analysis["dailyPositionPercent"] == pytest.approx(2)
     assert analysis["hourlyPositionPercent"] == pytest.approx(43)
     assert analysis["approvedSide"] == "SHORT"
+
+
+def test_independent_daily_and_hourly_cutoffs_approve_a_low_hourly_short() -> None:
+    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
+    hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
+
+    analysis = analyze_volatility_side(
+        daily,
+        hourly,
+        1.8,
+        daily_long_min=95,
+        daily_short_max=85,
+        hourly_long_min=90,
+        hourly_short_max=10,
+    )
+
+    assert analysis["dailyPositionPercent"] == pytest.approx(80)
+    assert analysis["hourlyPositionPercent"] == pytest.approx(80)
+    assert analysis["approvedSide"] is None
+
+    hourly.loc[:, "high"] = 20
+    hourly.loc[:, "low"] = 1
+    analysis = analyze_volatility_side(
+        daily,
+        hourly,
+        1.8,
+        daily_long_min=95,
+        daily_short_max=85,
+        hourly_long_min=90,
+        hourly_short_max=10,
+    )
+    assert analysis["hourlyPositionPercent"] == pytest.approx(4.2, abs=0.1)
+    assert analysis["approvedSide"] == "SHORT"
+
+
+def test_saved_legacy_cutoffs_migrate_to_complementary_independent_cutoffs() -> None:
+    thresholds = resolve_auto_side_thresholds({
+        "autoSideDailyThresholdPercent": 20,
+        "autoSideHourlyThresholdPercent": 70,
+    })
+
+    assert thresholds == {
+        "dailyLongMinPercent": 20,
+        "dailyShortMaxPercent": 80,
+        "hourlyLongMinPercent": 70,
+        "hourlyShortMaxPercent": 30,
+    }
 
 
 def test_daily_short_position_must_be_below_the_complementary_threshold() -> None:
@@ -313,6 +361,11 @@ def test_auto_side_preview_uses_saved_thresholds_and_live_quote(
             "/api/v1/account/risk/auto-side?pair=NZD%2FCHF"
             "&daily_threshold_percent=15&hourly_threshold_percent=85"
         )
+        independent_preview = client.get(
+            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF"
+            "&daily_long_min_percent=95&daily_short_max_percent=85"
+            "&hourly_long_min_percent=90&hourly_short_max_percent=10"
+        )
         invalid_preview = client.get(
             "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&daily_threshold_percent=101"
         )
@@ -331,8 +384,15 @@ def test_auto_side_preview_uses_saved_thresholds_and_live_quote(
     assert preview.status_code == 200, preview.text
     assert preview.json()["dailyThresholdPercent"] == 15
     assert preview.json()["hourlyThresholdPercent"] == 85
+    assert independent_preview.status_code == 200, independent_preview.text
+    assert independent_preview.json()["dailyLongMinPercent"] == 95
+    assert independent_preview.json()["dailyShortMaxPercent"] == 85
+    assert independent_preview.json()["hourlyLongMinPercent"] == 90
+    assert independent_preview.json()["hourlyShortMaxPercent"] == 10
     assert invalid_preview.status_code == 422
     assert candle_requests == [
+        ("NZD_CHF", "D", 30),
+        ("NZD_CHF", "H1", 500),
         ("NZD_CHF", "D", 30),
         ("NZD_CHF", "H1", 500),
         ("NZD_CHF", "D", 30),

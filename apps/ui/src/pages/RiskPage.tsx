@@ -25,7 +25,11 @@ import {
 } from '../api/mockApi'
 import { useUiStore } from '../store/useUiStore'
 import { convertTrailingStopPipsToDistance } from '../utils/trailingStopLoss'
-import { optimizeAutoSideThresholds } from '../utils/autoSideCalculator'
+import {
+  optimizeAutoSideThresholds,
+  type AutoSideThresholdKey,
+  type AutoSideThresholds,
+} from '../utils/autoSideCalculator'
 import type { ForexChartData } from '../components/ForexChart'
 
 type ProtectionMode = 'price' | 'percent' | 'pips'
@@ -38,6 +42,12 @@ const ENTRY_PRICE_SOURCES: Array<{
   { value: 'order_book', label: 'Weighted order-book depth' },
   { value: 'order_book_level', label: 'Specific order-book row' },
 ]
+const AUTO_SIDE_THRESHOLD_FIELDS: Record<AutoSideThresholdKey, keyof RiskConfig> = {
+  dailyLongMin: 'autoSideDailyLongMinPercent',
+  dailyShortMax: 'autoSideDailyShortMaxPercent',
+  hourlyLongMin: 'autoSideHourlyLongMinPercent',
+  hourlyShortMax: 'autoSideHourlyShortMaxPercent',
+}
 type ApprovedHyperopt = NonNullable<
   NonNullable<StrategyReview['approvedRevision']>['hyperopt']
 >
@@ -298,35 +308,49 @@ export function RiskPage() {
   const form = rawForm?.side === 'AUTO'
     ? {
       ...rawForm,
-      autoSideDailyThresholdPercent: Math.max(0, Math.min(100, rawForm.autoSideDailyThresholdPercent ?? 0)),
-      autoSideHourlyThresholdPercent: Math.max(0, Math.min(100, rawForm.autoSideHourlyThresholdPercent ?? 100)),
+      autoSideDailyLongMinPercent: Math.max(0, Math.min(100, rawForm.autoSideDailyLongMinPercent ?? rawForm.autoSideDailyThresholdPercent ?? 0)),
+      autoSideDailyShortMaxPercent: Math.max(0, Math.min(100, rawForm.autoSideDailyShortMaxPercent ?? 100 - (rawForm.autoSideDailyThresholdPercent ?? 0))),
+      autoSideHourlyLongMinPercent: Math.max(0, Math.min(100, rawForm.autoSideHourlyLongMinPercent ?? rawForm.autoSideHourlyThresholdPercent ?? 100)),
+      autoSideHourlyShortMaxPercent: Math.max(0, Math.min(100, rawForm.autoSideHourlyShortMaxPercent ?? 100 - (rawForm.autoSideHourlyThresholdPercent ?? 100))),
     }
     : rawForm
-  const autoSideDailyThreshold = form?.autoSideDailyThresholdPercent ?? 0
-  const autoSideHourlyThreshold = form?.autoSideHourlyThresholdPercent ?? 100
-  const [analysisThresholds, setAnalysisThresholds] = useState({
+  const autoSideThresholds = useMemo<AutoSideThresholds>(() => ({
+    dailyLongMin: form?.autoSideDailyLongMinPercent ?? 0,
+    dailyShortMax: form?.autoSideDailyShortMaxPercent ?? 100,
+    hourlyLongMin: form?.autoSideHourlyLongMinPercent ?? 100,
+    hourlyShortMax: form?.autoSideHourlyShortMaxPercent ?? 0,
+  }), [
+    form?.autoSideDailyLongMinPercent,
+    form?.autoSideDailyShortMaxPercent,
+    form?.autoSideHourlyLongMinPercent,
+    form?.autoSideHourlyShortMaxPercent,
+  ])
+  const [analysisThresholds, setAnalysisThresholds] = useState<AutoSideThresholds & {
+    pair: string
+  }>({
     pair: '',
-    daily: 0,
-    hourly: 100,
+    ...autoSideThresholds,
   })
   useEffect(() => {
     if (form?.side !== 'AUTO') return
     const timeout = window.setTimeout(() => {
       setAnalysisThresholds({
         pair: selectedPair,
-        daily: autoSideDailyThreshold,
-        hourly: autoSideHourlyThreshold,
+        ...autoSideThresholds,
       })
     }, 250)
     return () => window.clearTimeout(timeout)
-  }, [selectedPair, form?.side, autoSideDailyThreshold, autoSideHourlyThreshold])
+  }, [selectedPair, form?.side, autoSideThresholds])
   const autoSideQuery = useQuery({
-    queryKey: ['risk-auto-side', selectedPair, analysisThresholds.daily, analysisThresholds.hourly],
-    queryFn: () => getVolatilitySideAnalysis(
+    queryKey: [
+      'risk-auto-side',
       selectedPair,
-      analysisThresholds.daily,
-      analysisThresholds.hourly,
-    ),
+      analysisThresholds.dailyLongMin,
+      analysisThresholds.dailyShortMax,
+      analysisThresholds.hourlyLongMin,
+      analysisThresholds.hourlyShortMax,
+    ],
+    queryFn: () => getVolatilitySideAnalysis(selectedPair, analysisThresholds),
     enabled: form?.side === 'AUTO' && analysisThresholds.pair === selectedPair && Boolean(selectedPair),
     refetchInterval: 15000,
     staleTime: 0,
@@ -334,29 +358,55 @@ export function RiskPage() {
     retry: false,
   })
   const autoSideRequestMatchesDraft = analysisThresholds.pair === selectedPair
-    && analysisThresholds.daily === autoSideDailyThreshold
-    && analysisThresholds.hourly === autoSideHourlyThreshold
+    && analysisThresholds.dailyLongMin === autoSideThresholds.dailyLongMin
+    && analysisThresholds.dailyShortMax === autoSideThresholds.dailyShortMax
+    && analysisThresholds.hourlyLongMin === autoSideThresholds.hourlyLongMin
+    && analysisThresholds.hourlyShortMax === autoSideThresholds.hourlyShortMax
   const autoSideAnalysisMatchesDraft = autoSideRequestMatchesDraft
-    && autoSideQuery.data?.dailyThresholdPercent === autoSideDailyThreshold
-    && autoSideQuery.data?.hourlyThresholdPercent === autoSideHourlyThreshold
+    && autoSideQuery.data?.dailyLongMinPercent === autoSideThresholds.dailyLongMin
+    && autoSideQuery.data?.dailyShortMaxPercent === autoSideThresholds.dailyShortMax
+    && autoSideQuery.data?.hourlyLongMinPercent === autoSideThresholds.hourlyLongMin
+    && autoSideQuery.data?.hourlyShortMaxPercent === autoSideThresholds.hourlyShortMax
   const autoSideThresholdsUnsaved = Boolean(pairConfig && form
-    && (pairConfig.autoSideDailyThresholdPercent !== form.autoSideDailyThresholdPercent
-      || pairConfig.autoSideHourlyThresholdPercent !== form.autoSideHourlyThresholdPercent))
+    && (pairConfig.autoSideDailyLongMinPercent !== form.autoSideDailyLongMinPercent
+      || pairConfig.autoSideDailyShortMaxPercent !== form.autoSideDailyShortMaxPercent
+      || pairConfig.autoSideHourlyLongMinPercent !== form.autoSideHourlyLongMinPercent
+      || pairConfig.autoSideHourlyShortMaxPercent !== form.autoSideHourlyShortMaxPercent))
   const autoSideBalanceMinimum = Math.ceil(
-    autoSideBalance - Math.min(autoSideDailyThreshold, 100 - autoSideHourlyThreshold),
+    autoSideBalance + Math.max(
+      -autoSideThresholds.dailyShortMax,
+      autoSideThresholds.hourlyLongMin - 100,
+    ),
   )
   const autoSideBalanceMaximum = Math.floor(
-    autoSideBalance + Math.min(100 - autoSideDailyThreshold, autoSideHourlyThreshold),
+    autoSideBalance + Math.min(
+      100 - autoSideThresholds.dailyLongMin,
+      autoSideThresholds.hourlyShortMax,
+    ),
   )
   const update = <Key extends keyof RiskConfig,>(key: Key, value: RiskConfig[Key]) => setFormDrafts((current) => {
     const config = current[selectedPair] ?? form ?? configQuery.data
     return config ? { ...current, [selectedPair]: { ...config, [key]: value } } : current
   })
-  const updateAutoSideThreshold = (period: 'daily' | 'hourly', threshold: number) => {
-    update(
-      period === 'daily' ? 'autoSideDailyThresholdPercent' : 'autoSideHourlyThresholdPercent',
-      threshold,
-    )
+  const updateAutoSideThreshold = (key: AutoSideThresholdKey, threshold: number) => {
+    const value = Math.max(0, Math.min(100, threshold))
+    update(AUTO_SIDE_THRESHOLD_FIELDS[key], value)
+    setAutoSideBalanceByPair((current) => ({ ...current, [selectedPair]: 0 }))
+  }
+  const applyAutoSideThresholds = (thresholds: AutoSideThresholds) => {
+    setFormDrafts((current) => {
+      const config = current[selectedPair] ?? form ?? configQuery.data
+      return config ? {
+        ...current,
+        [selectedPair]: {
+          ...config,
+          autoSideDailyLongMinPercent: thresholds.dailyLongMin,
+          autoSideDailyShortMaxPercent: thresholds.dailyShortMax,
+          autoSideHourlyLongMinPercent: thresholds.hourlyLongMin,
+          autoSideHourlyShortMaxPercent: thresholds.hourlyShortMax,
+        },
+      } : current
+    })
     setAutoSideBalanceByPair((current) => ({ ...current, [selectedPair]: 0 }))
   }
   const updateAutoSideBalance = (nextBalance: number) => {
@@ -372,13 +422,21 @@ export function RiskPage() {
         ...current,
         [selectedPair]: {
           ...config,
-          autoSideDailyThresholdPercent: Math.max(
+          autoSideDailyLongMinPercent: Math.max(
             0,
-            Math.min(100, config.autoSideDailyThresholdPercent + adjustment),
+            Math.min(100, config.autoSideDailyLongMinPercent + adjustment),
           ),
-          autoSideHourlyThresholdPercent: Math.max(
+          autoSideDailyShortMaxPercent: Math.max(
             0,
-            Math.min(100, config.autoSideHourlyThresholdPercent - adjustment),
+            Math.min(100, config.autoSideDailyShortMaxPercent + adjustment),
+          ),
+          autoSideHourlyLongMinPercent: Math.max(
+            0,
+            Math.min(100, config.autoSideHourlyLongMinPercent - adjustment),
+          ),
+          autoSideHourlyShortMaxPercent: Math.max(
+            0,
+            Math.min(100, config.autoSideHourlyShortMaxPercent - adjustment),
           ),
         },
       }
@@ -396,7 +454,7 @@ export function RiskPage() {
       chart: ForexChartData
       pair: string
       chartTimeframe: string
-      currentThresholds: { dailyThreshold: number; hourlyThreshold: number }
+      currentThresholds: AutoSideThresholds
     }) => {
       if (!chart.candles.length) throw new Error('The selected chart has no candles to analyze.')
       const firstTime = Date.parse(chart.candles[0].time)
@@ -435,23 +493,30 @@ export function RiskPage() {
       if (form?.side !== 'AUTO' || variables.pair !== selectedPair
         || variables.chartTimeframe !== timeframe || variables.chart !== chartQuery.data
         || result.method === 'current-settings') return
-      updateAutoSideThreshold('daily', result.dailyThreshold)
-      updateAutoSideThreshold('hourly', result.hourlyThreshold)
+      applyAutoSideThresholds(result)
     },
   })
   const chartResultMatches = autoSideCalculatorMutation.variables?.pair === selectedPair
     && autoSideCalculatorMutation.variables?.chartTimeframe === timeframe
     && autoSideCalculatorMutation.variables?.chart === chartQuery.data
-  const calculatorResultThresholdsMatch = autoSideCalculatorMutation.data?.method === 'price-ranges'
-    ? autoSideCalculatorMutation.data.dailyThreshold === autoSideDailyThreshold
-      && autoSideCalculatorMutation.data.hourlyThreshold === autoSideHourlyThreshold
+  const calculatorResultThresholdsMatch = autoSideCalculatorMutation.data?.method === 'joint-next-hour'
+    ? autoSideCalculatorMutation.data.dailyLongMin === autoSideThresholds.dailyLongMin
+      && autoSideCalculatorMutation.data.dailyShortMax === autoSideThresholds.dailyShortMax
+      && autoSideCalculatorMutation.data.hourlyLongMin === autoSideThresholds.hourlyLongMin
+      && autoSideCalculatorMutation.data.hourlyShortMax === autoSideThresholds.hourlyShortMax
     : autoSideCalculatorMutation.data?.method !== 'current-settings'
-      || (autoSideCalculatorMutation.data.dailyThreshold
-        === autoSideCalculatorMutation.variables?.currentThresholds.dailyThreshold
-        && autoSideCalculatorMutation.data.hourlyThreshold
-        === autoSideCalculatorMutation.variables?.currentThresholds.hourlyThreshold
-        && autoSideCalculatorMutation.variables?.currentThresholds.dailyThreshold === autoSideDailyThreshold
-        && autoSideCalculatorMutation.variables?.currentThresholds.hourlyThreshold === autoSideHourlyThreshold)
+      || (autoSideCalculatorMutation.data.dailyLongMin
+        === autoSideCalculatorMutation.variables?.currentThresholds.dailyLongMin
+        && autoSideCalculatorMutation.data.dailyShortMax
+        === autoSideCalculatorMutation.variables?.currentThresholds.dailyShortMax
+        && autoSideCalculatorMutation.data.hourlyLongMin
+        === autoSideCalculatorMutation.variables?.currentThresholds.hourlyLongMin
+        && autoSideCalculatorMutation.data.hourlyShortMax
+        === autoSideCalculatorMutation.variables?.currentThresholds.hourlyShortMax
+        && autoSideCalculatorMutation.variables?.currentThresholds.dailyLongMin === autoSideThresholds.dailyLongMin
+        && autoSideCalculatorMutation.variables?.currentThresholds.dailyShortMax === autoSideThresholds.dailyShortMax
+        && autoSideCalculatorMutation.variables?.currentThresholds.hourlyLongMin === autoSideThresholds.hourlyLongMin
+        && autoSideCalculatorMutation.variables?.currentThresholds.hourlyShortMax === autoSideThresholds.hourlyShortMax)
   const autoSideCalculation = chartResultMatches
     && calculatorResultThresholdsMatch
     ? {
@@ -473,10 +538,7 @@ export function RiskPage() {
       chart: chartQuery.data,
       pair: selectedPair,
       chartTimeframe: timeframe,
-      currentThresholds: {
-        dailyThreshold: autoSideDailyThreshold,
-        hourlyThreshold: autoSideHourlyThreshold,
-      },
+      currentThresholds: autoSideThresholds,
     })
   }
   const trades = useMemo(
@@ -1086,7 +1148,7 @@ export function RiskPage() {
           dailyPermissionZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.dailyPermissionZones : []}
           dailyNeutralZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.dailyNeutralZones : []}
           hourlyPermissionZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.hourlyPermissionZones : []}
-          autoSideThresholds={form?.side === 'AUTO' ? { daily: autoSideDailyThreshold, hourly: autoSideHourlyThreshold } : undefined}
+          autoSideThresholds={form?.side === 'AUTO' ? autoSideThresholds : undefined}
           autoSideBalance={form?.side === 'AUTO'
             ? {
               value: autoSideBalance,
@@ -1245,7 +1307,7 @@ export function RiskPage() {
                 <div className="auto-side-settings-heading">
                   <div>
                     <strong>Daily + hourly volatility filter</strong>
-                    <small>One threshold per range drives both directions. SHORT uses the complementary level (100% − threshold).</small>
+                    <small>LONG and SHORT have independent position cutoffs. The Calculator searches their Daily/Hourly combinations together.</small>
                   </div>
                   <button
                     type="button"
@@ -1257,22 +1319,21 @@ export function RiskPage() {
                   </button>
                 </div>
                 <div className="auto-side-thresholds">
-                  <label className="field-block auto-side-range-field">
-                    <span>Daily position threshold <output>{autoSideDailyThreshold}%</output></span>
-                    <input type="range" min="0" max="100" step="1" value={autoSideDailyThreshold}
-                      aria-label="Daily volatility position threshold"
-                      aria-valuetext={`${autoSideDailyThreshold} percent`}
-                      onChange={(event) => updateAutoSideThreshold('daily', Number(event.target.value))} />
-                    <small>LONG &gt; {autoSideDailyThreshold}% · SHORT &lt; {100 - autoSideDailyThreshold}%</small>
-                  </label>
-                  <label className="field-block auto-side-range-field">
-                    <span>Hourly position threshold <output>{autoSideHourlyThreshold}%</output></span>
-                    <input type="range" min="0" max="100" step="1" value={autoSideHourlyThreshold}
-                      aria-label="Hourly volatility position threshold"
-                      aria-valuetext={`${autoSideHourlyThreshold} percent`}
-                      onChange={(event) => updateAutoSideThreshold('hourly', Number(event.target.value))} />
-                    <small>LONG &gt; {autoSideHourlyThreshold}% · SHORT &lt; {100 - autoSideHourlyThreshold}%</small>
-                  </label>
+                  {([
+                    { key: 'dailyLongMin', label: 'Daily LONG minimum', operator: '>' },
+                    { key: 'dailyShortMax', label: 'Daily SHORT maximum', operator: '<' },
+                    { key: 'hourlyLongMin', label: 'Hourly LONG minimum', operator: '>' },
+                    { key: 'hourlyShortMax', label: 'Hourly SHORT maximum', operator: '<' },
+                  ] as const).map(({ key, label, operator }) => (
+                    <label className="field-block auto-side-range-field" key={key}>
+                      <span>{label} <output>{autoSideThresholds[key]}%</output></span>
+                      <input type="range" min="0" max="100" step="1" value={autoSideThresholds[key]}
+                        aria-label={label}
+                        aria-valuetext={`${autoSideThresholds[key]} percent`}
+                        onChange={(event) => updateAutoSideThreshold(key, Number(event.target.value))} />
+                      <small>{key.startsWith('daily') ? 'Daily' : 'Hourly'} position {operator} {autoSideThresholds[key]}%</small>
+                    </label>
+                  ))}
                   <label className="field-block auto-side-range-field auto-side-balance-field">
                     <span>Volatility filter balance <output>{autoSideBalance > 0 ? '+' : ''}{autoSideBalance}%</output></span>
                     <input type="range" min={autoSideBalanceMinimum} max={autoSideBalanceMaximum} step="1"
@@ -1283,7 +1344,10 @@ export function RiskPage() {
                     <small>Each +1% raises daily and lowers hourly by 1%; moving left reverses both.</small>
                   </label>
                 </div>
-                {autoSideDailyThreshold === 0 && autoSideHourlyThreshold === 100
+                {autoSideThresholds.dailyLongMin === 0
+                  && autoSideThresholds.dailyShortMax === 100
+                  && autoSideThresholds.hourlyLongMin === 100
+                  && autoSideThresholds.hourlyShortMax === 0
                   && <p className="auto-side-status" role="note">At these default thresholds, no side can pass the hourly filter. Adjust the thresholds to allow Auto side entries.</p>}
                 {autoSideThresholdsUnsaved && <p className="auto-side-status" role="status">Previewing these thresholds; save the policy to use them for new trades.</p>}
                 {!autoSideAnalysisMatchesDraft && !autoSideQuery.isError && <p className="auto-side-status" role="status">Updating the live volatility preview…</p>}
@@ -1296,14 +1360,14 @@ export function RiskPage() {
                       ? 'Unavailable'
                       : `${autoSideQuery.data.dailyPositionPercent.toFixed(1)}% · ${autoSideQuery.data.dailyIsNeutral
                         ? 'NEUTRAL · LONG and SHORT conditions overlap'
-                        : `LONG > ${autoSideDailyThreshold}% / SHORT < ${100 - autoSideDailyThreshold}%`}`}</span>
-                    <small>Live midpoint inside the latest 7-day D1 range; overlapping LONG/SHORT conditions are neutral.</small>
+                        : `LONG > ${autoSideThresholds.dailyLongMin}% / SHORT < ${autoSideThresholds.dailyShortMax}%`}`}</span>
+                    <small>Live midpoint inside the latest 7-day D1 range.</small>
                   </div>
                   <div>
                     <strong>Hourly position</strong>
                     <span>{autoSideQuery.data.hourlyPositionPercent === null
                       ? 'Unavailable'
-                      : `${autoSideQuery.data.hourlyPositionPercent.toFixed(1)}% · LONG > ${autoSideHourlyThreshold}% / SHORT < ${100 - autoSideHourlyThreshold}%`}</span>
+                      : `${autoSideQuery.data.hourlyPositionPercent.toFixed(1)}% · LONG > ${autoSideThresholds.hourlyLongMin}% / SHORT < ${autoSideThresholds.hourlyShortMax}%`}</span>
                     <small>Live midpoint inside the H1 EMA(4) high-low band.</small>
                   </div>
                   <p className={`auto-side-consensus${autoSideQuery.data.dailyIsNeutral

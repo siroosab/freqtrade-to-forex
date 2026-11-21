@@ -2,6 +2,8 @@ import { useId, useMemo, useRef, useState } from 'react'
 import type {
   AutoSideOptimizationProgress,
   AutoSideOptimizationResult,
+  AutoSideThresholdKey,
+  AutoSideThresholds,
 } from '../utils/autoSideCalculator'
 
 const MAX_ZOOM_LEVEL = 9
@@ -111,7 +113,7 @@ export function ForexChart({
   dailyPermissionZones?: ChartApprovalZone[]
   dailyNeutralZones?: ChartNeutralZone[]
   hourlyPermissionZones?: ChartApprovalZone[]
-  autoSideThresholds?: { daily: number; hourly: number }
+  autoSideThresholds?: AutoSideThresholds
   autoSideBalance?: { value: number; min: number; max: number }
   autoSidePositions?: {
     daily: number | null
@@ -120,7 +122,7 @@ export function ForexChart({
     dailyNeutral?: boolean
   }
   volatilityPositionHistory?: VolatilityPosition[]
-  onAutoSideThresholdChange?: (period: 'daily' | 'hourly', threshold: number) => void
+  onAutoSideThresholdChange?: (key: AutoSideThresholdKey, threshold: number) => void
   onAutoSideBalanceChange?: (balance: number) => void
   onAutoSideCalculate?: () => void
   autoSideCalculation?: {
@@ -683,23 +685,24 @@ export function ForexChart({
         <button type="button" aria-pressed={visible.exitShort} className={`legend-toggle${visible.exitShort ? ' active' : ''}`} onClick={() => toggle('exitShort')}><i className="legend-exit-short" />Exit short</button>
         {autoSideThresholds && onAutoSideThresholdChange && <div className="auto-side-chart-controls" aria-label="Live Auto side volatility thresholds">
           <span className="auto-side-chart-title">Volatility filter</span>
-          {(['daily', 'hourly'] as const).map((period) => {
-            const label = period === 'daily' ? 'Daily' : 'Hourly'
-            const position = autoSidePositions?.[period] ?? null
-            const inputId = `${autoSideControlId}-${period}-threshold`
-            const value = autoSideThresholds[period]
-            return <div key={period} className="auto-side-chart-slider">
+          {([
+            { key: 'dailyLongMin', label: 'Daily LONG minimum', operator: '>' },
+            { key: 'dailyShortMax', label: 'Daily SHORT maximum', operator: '<' },
+            { key: 'hourlyLongMin', label: 'Hourly LONG minimum', operator: '>' },
+            { key: 'hourlyShortMax', label: 'Hourly SHORT maximum', operator: '<' },
+          ] as const).map(({ key, label, operator }) => {
+            const inputId = `${autoSideControlId}-${key}`
+            const value = autoSideThresholds[key]
+            return <div key={key} className="auto-side-chart-slider">
               <label htmlFor={inputId}>
-                <span>{label} <output>{period === 'daily'
-                ? `L > ${autoSideThresholds.daily}% · S < ${100 - autoSideThresholds.daily}%`
-                : `L > ${autoSideThresholds.hourly}% · S < ${100 - autoSideThresholds.hourly}%`}</output></span>
+                <span>{label} <output>{operator} {value}%</output></span>
               </label>
               <div className="auto-side-chart-stepper">
                 <button
                   type="button"
-                  aria-label={`Decrease ${label} threshold`}
+                  aria-label={`Decrease ${label}`}
                   disabled={value <= 0}
-                  onClick={() => onAutoSideThresholdChange(period, value - 1)}
+                  onClick={() => onAutoSideThresholdChange(key, value - 1)}
                 >−</button>
                 <input
                   id={inputId}
@@ -710,16 +713,15 @@ export function ForexChart({
                   value={value}
                   aria-label={`${label} volatility position threshold`}
                   aria-valuetext={`${value} percent`}
-                  onChange={(event) => onAutoSideThresholdChange(period, Number(event.target.value))}
+                  onChange={(event) => onAutoSideThresholdChange(key, Number(event.target.value))}
                 />
                 <button
                   type="button"
-                  aria-label={`Increase ${label} threshold`}
+                  aria-label={`Increase ${label}`}
                   disabled={value >= 100}
-                  onClick={() => onAutoSideThresholdChange(period, value + 1)}
+                  onClick={() => onAutoSideThresholdChange(key, value + 1)}
                 >+</button>
               </div>
-              <small>{position === null ? '—' : `${position.toFixed(1)}%`}</small>
             </div>
           })}
           {autoSideBalance && onAutoSideBalanceChange && <div className="auto-side-chart-slider auto-side-chart-balance">
@@ -751,7 +753,10 @@ export function ForexChart({
                 onClick={() => onAutoSideBalanceChange(autoSideBalance.value + 1)}
               >+</button>
             </div>
-            <small>Daily {autoSideThresholds.daily}% · Hourly {autoSideThresholds.hourly}%</small>
+            <small>
+              D1 L &gt; {autoSideThresholds.dailyLongMin}% / S &lt; {autoSideThresholds.dailyShortMax}%
+              {' · '}H1 L &gt; {autoSideThresholds.hourlyLongMin}% / S &lt; {autoSideThresholds.hourlyShortMax}%
+            </small>
           </div>}
           <strong className={`auto-side-chart-decision${autoSidePositions?.dailyNeutral ? ' neutral' : autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
             {autoSidePositions?.dailyNeutral ? 'NEUTRAL · Daily overlap' : autoSidePositions?.approvedSide ?? 'No side'}
@@ -766,18 +771,19 @@ export function ForexChart({
             {autoSideCalculation?.isPending ? 'Calculating…' : 'Calculator'}
           </button>}
           {autoSideCalculation?.result && <small className="auto-side-calculator-feedback" role="status" aria-live="polite">
-            {autoSideCalculation.result.method === 'price-ranges'
-              ? <>Candle-based suggestion (no strategy signals): Daily {autoSideCalculation.result.dailyThreshold}% · Hourly {autoSideCalculation.result.hourlyThreshold}%.</>
-              : <>Current settings kept. {autoSideCalculation.result.reason}</>}
-            {autoSideCalculation.result.method === 'price-ranges'
-              ? <>
-                {' '}Daily neutral overlap: {autoSideCalculation.result.dailyOverlapSamples}/{autoSideCalculation.result.dailySamples} samples;
-                {' '}directional alignment {autoSideCalculation.result.dailyDirectionalAccuracyPercent.toFixed(1)}%.
-                {' '}Largest uninterrupted Hourly range: LONG {autoSideCalculation.result.longCapturedRangePercent.toFixed(2)}%
-                {' '}· SHORT {autoSideCalculation.result.shortCapturedRangePercent.toFixed(2)}%,
-                {' '}from {autoSideCalculation.result.evaluatedHourlyMoves} directional candle moves.
-              </>
-              : null}
+          {autoSideCalculation.result.method === 'joint-next-hour'
+            ? <>
+              Joint next-H1 suggestion: D1 LONG &gt; {autoSideCalculation.result.dailyLongMin}% / SHORT &lt; {autoSideCalculation.result.dailyShortMax}%;
+              {' '}H1 LONG &gt; {autoSideCalculation.result.hourlyLongMin}% / SHORT &lt; {autoSideCalculation.result.hourlyShortMax}%.
+              {' '}Training balanced F1 {autoSideCalculation.result.training.balancedF1Percent.toFixed(1)}%;
+              {' '}held-out balanced F1 {autoSideCalculation.result.validation.balancedF1Percent.toFixed(1)}%
+              {' '}({autoSideCalculation.result.validation.samples} H1 observations, {autoSideCalculation.result.validation.longSignals} LONG / {autoSideCalculation.result.validation.shortSignals} SHORT signals).
+              {' '}Held-out false-signal rate {autoSideCalculation.result.validation.falseSignalPercent === null
+                ? 'unavailable'
+                : `${autoSideCalculation.result.validation.falseSignalPercent.toFixed(1)}%`}.
+              {' '}This candle-direction estimate excludes strategy signals and trading costs; it is not a profitability estimate.
+            </>
+            : <>Current settings kept. {autoSideCalculation.result.reason}</>}
           </small>}
           {autoSideCalculation?.progress && <div className="auto-side-calculator-progress" role="status" aria-live="polite">
             <span>{autoSideCalculation.progress.stage}</span>

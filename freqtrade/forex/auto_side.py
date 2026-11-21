@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import TypedDict
 
@@ -29,6 +30,13 @@ class HistoricalPermissionZones(TypedDict):
     positionHistory: list[VolatilityPosition]
 
 
+class AutoSideThresholds(TypedDict):
+    dailyLongMinPercent: float
+    dailyShortMaxPercent: float
+    hourlyLongMinPercent: float
+    hourlyShortMaxPercent: float
+
+
 class VolatilitySideAnalysis(TypedDict):
     approvedSide: str | None
     dailyPositionPercent: float | None
@@ -36,6 +44,10 @@ class VolatilitySideAnalysis(TypedDict):
     hourlyPositionPercent: float | None
     dailyThresholdPercent: float
     hourlyThresholdPercent: float
+    dailyLongMinPercent: float
+    dailyShortMaxPercent: float
+    hourlyLongMinPercent: float
+    hourlyShortMaxPercent: float
     dailyPermissionZones: list[PermissionZone]
     dailyNeutralZones: list[PermissionZone]
     hourlyPermissionZones: list[PermissionZone]
@@ -53,6 +65,35 @@ def validate_volatility_threshold(value: object, name: str) -> float:
     if not math.isfinite(threshold) or not 0 <= threshold <= 100:
         raise ValueError(f"{name} must be a number from 0 to 100")
     return threshold
+
+
+def resolve_auto_side_thresholds(config: Mapping[str, object]) -> AutoSideThresholds:
+    daily_legacy = validate_volatility_threshold(
+        config.get("autoSideDailyThresholdPercent", 0),
+        "Daily threshold",
+    )
+    hourly_legacy = validate_volatility_threshold(
+        config.get("autoSideHourlyThresholdPercent", 100),
+        "Hourly threshold",
+    )
+    return {
+        "dailyLongMinPercent": validate_volatility_threshold(
+            config.get("autoSideDailyLongMinPercent", daily_legacy),
+            "Daily LONG minimum",
+        ),
+        "dailyShortMaxPercent": validate_volatility_threshold(
+            config.get("autoSideDailyShortMaxPercent", 100 - daily_legacy),
+            "Daily SHORT maximum",
+        ),
+        "hourlyLongMinPercent": validate_volatility_threshold(
+            config.get("autoSideHourlyLongMinPercent", hourly_legacy),
+            "Hourly LONG minimum",
+        ),
+        "hourlyShortMaxPercent": validate_volatility_threshold(
+            config.get("autoSideHourlyShortMaxPercent", 100 - hourly_legacy),
+            "Hourly SHORT maximum",
+        ),
+    }
 
 
 def _ema_last(values: list[float], period: int) -> float | None:
@@ -74,20 +115,17 @@ def _position_percent(price: float, low: float, high: float) -> float | None:
 def _approved_side(
     daily_position: float | None,
     hourly_position: float | None,
-    daily_threshold: float,
-    hourly_threshold: float,
+    daily_long_min: float,
+    daily_short_max: float,
+    hourly_long_min: float,
+    hourly_short_max: float,
 ) -> str | None:
     if daily_position is None or hourly_position is None:
         return None
-    if _daily_is_neutral(daily_position, daily_threshold):
+    if _daily_is_neutral(daily_position, daily_long_min, daily_short_max):
         return None
-    long_approved = (
-        daily_position > daily_threshold and hourly_position > hourly_threshold
-    )
-    short_approved = (
-        daily_position < 100 - daily_threshold
-        and hourly_position < 100 - hourly_threshold
-    )
+    long_approved = daily_position > daily_long_min and hourly_position > hourly_long_min
+    short_approved = daily_position < daily_short_max and hourly_position < hourly_short_max
     if long_approved == short_approved:
         return None
     if long_approved:
@@ -97,29 +135,37 @@ def _approved_side(
     return None
 
 
-def _condition_sides(position: float | None, threshold: float) -> tuple[str, ...]:
+def _condition_sides(
+    position: float | None,
+    long_min: float,
+    short_max: float,
+) -> tuple[str, ...]:
     if position is None:
         return ()
     sides = []
-    if position > threshold:
+    if position > long_min:
         sides.append("LONG")
-    if position < 100 - threshold:
+    if position < short_max:
         sides.append("SHORT")
     return tuple(sides)
 
 
-def _daily_is_neutral(position: float | None, threshold: float) -> bool:
-    return (
-        position is not None
-        and position > threshold
-        and position < 100 - threshold
-    )
+def _daily_is_neutral(
+    position: float | None,
+    long_min: float,
+    short_max: float,
+) -> bool:
+    return position is not None and position > long_min and position < short_max
 
 
-def _daily_condition_sides(position: float | None, threshold: float) -> tuple[str, ...]:
-    if _daily_is_neutral(position, threshold):
+def _daily_condition_sides(
+    position: float | None,
+    long_min: float,
+    short_max: float,
+) -> tuple[str, ...]:
+    if _daily_is_neutral(position, long_min, short_max):
         return ()
-    return _condition_sides(position, threshold)
+    return _condition_sides(position, long_min, short_max)
 
 
 def _calculator_trade_approved(
@@ -129,17 +175,14 @@ def _calculator_trade_approved(
     daily_threshold: int,
     hourly_threshold: int,
 ) -> bool:
-    if _daily_is_neutral(daily_position, daily_threshold):
-        return False
-    long_approved = daily_position > daily_threshold and hourly_position > hourly_threshold
-    short_approved = (
-        daily_position < 100 - daily_threshold
-        and hourly_position < 100 - hourly_threshold
-    )
-    return long_approved != short_approved and (
-        (side == "LONG" and long_approved)
-        or (side == "SHORT" and short_approved)
-    )
+    return _approved_side(
+        daily_position,
+        hourly_position,
+        daily_threshold,
+        100 - daily_threshold,
+        hourly_threshold,
+        100 - hourly_threshold,
+    ) == side
 
 
 def _zones_for_sides(
@@ -199,8 +242,10 @@ def _hourly_position(candles: pd.DataFrame, price: float) -> float | None:
 def _historical_permission_zones(
     daily_candles: pd.DataFrame,
     hourly_candles: pd.DataFrame,
-    daily_threshold: float,
-    hourly_threshold: float,
+    daily_long_min: float,
+    daily_short_max: float,
+    hourly_long_min: float,
+    hourly_short_max: float,
 ) -> HistoricalPermissionZones:
     if daily_candles.empty or hourly_candles.empty:
         return {
@@ -255,14 +300,16 @@ def _historical_permission_zones(
         )
         positions.append((
             timestamp + pd.Timedelta(hours=1),
-            _daily_condition_sides(daily_position, daily_threshold),
-            _daily_is_neutral(daily_position, daily_threshold),
-            _condition_sides(hourly_position, hourly_threshold),
+            _daily_condition_sides(daily_position, daily_long_min, daily_short_max),
+            _daily_is_neutral(daily_position, daily_long_min, daily_short_max),
+            _condition_sides(hourly_position, hourly_long_min, hourly_short_max),
             _approved_side(
                 daily_position,
                 hourly_position,
-                daily_threshold,
-                hourly_threshold,
+                daily_long_min,
+                daily_short_max,
+                hourly_long_min,
+                hourly_short_max,
             ),
         ))
         position_history.append({
@@ -330,26 +377,55 @@ def analyze_volatility_side(
     latest_price: float,
     daily_threshold: object = 0,
     hourly_threshold: object = 100,
+    *,
+    daily_long_min: object | None = None,
+    daily_short_max: object | None = None,
+    hourly_long_min: object | None = None,
+    hourly_short_max: object | None = None,
 ) -> VolatilitySideAnalysis:
     daily_limit = validate_volatility_threshold(daily_threshold, "Daily threshold")
     hourly_limit = validate_volatility_threshold(hourly_threshold, "Hourly threshold")
+    thresholds = resolve_auto_side_thresholds({
+        "autoSideDailyThresholdPercent": daily_limit,
+        "autoSideHourlyThresholdPercent": hourly_limit,
+        "autoSideDailyLongMinPercent": daily_long_min
+        if daily_long_min is not None
+        else daily_limit,
+        "autoSideDailyShortMaxPercent": daily_short_max
+        if daily_short_max is not None
+        else 100 - daily_limit,
+        "autoSideHourlyLongMinPercent": hourly_long_min
+        if hourly_long_min is not None
+        else hourly_limit,
+        "autoSideHourlyShortMaxPercent": hourly_short_max
+        if hourly_short_max is not None
+        else 100 - hourly_limit,
+    })
     if not math.isfinite(latest_price) or latest_price <= 0:
         raise ValueError("Live market price must be a positive finite number")
 
     daily_position = _daily_position(daily_candles, latest_price)
     hourly_position = _hourly_position(hourly_candles, latest_price)
-    daily_is_neutral = _daily_is_neutral(daily_position, daily_limit)
+    daily_is_neutral = _daily_is_neutral(
+        daily_position,
+        thresholds["dailyLongMinPercent"],
+        thresholds["dailyShortMaxPercent"],
+    )
     approved_side = _approved_side(
         daily_position,
         hourly_position,
-        daily_limit,
-        hourly_limit,
+        thresholds["dailyLongMinPercent"],
+        thresholds["dailyShortMaxPercent"],
+        thresholds["hourlyLongMinPercent"],
+        thresholds["hourlyShortMaxPercent"],
     )
     historical_zones = _historical_permission_zones(
         daily_candles,
         hourly_candles,
-        daily_limit,
-        hourly_limit,
+        thresholds["dailyLongMinPercent"],
+        thresholds["dailyShortMaxPercent"],
+        thresholds["hourlyLongMinPercent"],
+        thresholds["hourlyShortMaxPercent"],
     )
     if not hourly_candles.empty:
         latest_hour = pd.to_datetime(
@@ -373,19 +449,27 @@ def analyze_volatility_side(
             position_history.append(live_position)
         _extend_live_zones(
             historical_zones["daily"],
-            _daily_condition_sides(daily_position, daily_limit),
+            _daily_condition_sides(
+                daily_position,
+                thresholds["dailyLongMinPercent"],
+                thresholds["dailyShortMaxPercent"],
+            ),
             live_start,
             live_end,
         )
         _extend_live_zones(
             historical_zones["dailyNeutral"],
-            ("NEUTRAL",) if _daily_is_neutral(daily_position, daily_limit) else (),
+            ("NEUTRAL",) if daily_is_neutral else (),
             live_start,
             live_end,
         )
         _extend_live_zones(
             historical_zones["hourly"],
-            _condition_sides(hourly_position, hourly_limit),
+            _condition_sides(
+                hourly_position,
+                thresholds["hourlyLongMinPercent"],
+                thresholds["hourlyShortMaxPercent"],
+            ),
             live_start,
             live_end,
         )
@@ -402,6 +486,10 @@ def analyze_volatility_side(
         "hourlyPositionPercent": hourly_position,
         "dailyThresholdPercent": daily_limit,
         "hourlyThresholdPercent": hourly_limit,
+        "dailyLongMinPercent": thresholds["dailyLongMinPercent"],
+        "dailyShortMaxPercent": thresholds["dailyShortMaxPercent"],
+        "hourlyLongMinPercent": thresholds["hourlyLongMinPercent"],
+        "hourlyShortMaxPercent": thresholds["hourlyShortMaxPercent"],
         "dailyPermissionZones": historical_zones["daily"],
         "dailyNeutralZones": historical_zones["dailyNeutral"],
         "hourlyPermissionZones": historical_zones["hourly"],

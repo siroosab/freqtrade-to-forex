@@ -783,8 +783,12 @@ export function DashboardPage() {
         if (riskConfig.side !== 'AUTO') return null
         return getVolatilitySideAnalysis(
           pair,
-          riskConfig.autoSideDailyThresholdPercent,
-          riskConfig.autoSideHourlyThresholdPercent,
+          {
+            dailyLongMin: riskConfig.autoSideDailyLongMinPercent,
+            dailyShortMax: riskConfig.autoSideDailyShortMaxPercent,
+            hourlyLongMin: riskConfig.autoSideHourlyLongMinPercent,
+            hourlyShortMax: riskConfig.autoSideHourlyShortMaxPercent,
+          },
         )
       },
       refetchInterval: 15000,

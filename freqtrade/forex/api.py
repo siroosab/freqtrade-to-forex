@@ -44,6 +44,7 @@ from freqtrade.forex.auto_execution import (
 )
 from freqtrade.forex.auto_side import (
     analyze_volatility_side,
+    resolve_auto_side_thresholds,
     validate_volatility_threshold,
 )
 from freqtrade.forex.backtest import ForexBacktester
@@ -1427,6 +1428,24 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     if saved_config.get("source") == "default-policy":
                         saved_config["autoSideDailyThresholdPercent"] = 0
                         saved_config["autoSideHourlyThresholdPercent"] = 100
+                        saved_config["autoSideDailyLongMinPercent"] = 0
+                        saved_config["autoSideDailyShortMaxPercent"] = 100
+                        saved_config["autoSideHourlyLongMinPercent"] = 100
+                        saved_config["autoSideHourlyShortMaxPercent"] = 0
+                    else:
+                        migrated_thresholds = resolve_auto_side_thresholds(saved_config)
+                        saved_config["autoSideDailyLongMinPercent"] = (
+                            migrated_thresholds["dailyLongMinPercent"]
+                        )
+                        saved_config["autoSideDailyShortMaxPercent"] = (
+                            migrated_thresholds["dailyShortMaxPercent"]
+                        )
+                        saved_config["autoSideHourlyLongMinPercent"] = (
+                            migrated_thresholds["hourlyLongMinPercent"]
+                        )
+                        saved_config["autoSideHourlyShortMaxPercent"] = (
+                            migrated_thresholds["hourlyShortMaxPercent"]
+                        )
                     if (
                         saved_config.get("source") == "default-policy"
                         and str(saved_config.get("side", "")).upper() == "NONE"
@@ -1443,6 +1462,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "side": "BOTH",
             "autoSideDailyThresholdPercent": 0,
             "autoSideHourlyThresholdPercent": 100,
+            "autoSideDailyLongMinPercent": 0,
+            "autoSideDailyShortMaxPercent": 100,
+            "autoSideHourlyLongMinPercent": 100,
+            "autoSideHourlyShortMaxPercent": 0,
             "stopLoss": None,
             "stopLossMode": "price",
             "trailingProfitBufferPips": "3",
@@ -1808,17 +1831,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     f"Configure an allowed entry side for {pair} in Risk controls"
                 )
             elif str(risk.get("side", "")).upper() == "AUTO":
-                for key in (
-                    "autoSideDailyThresholdPercent",
-                    "autoSideHourlyThresholdPercent",
-                ):
-                    try:
-                        validate_volatility_threshold(risk.get(key), key)
-                    except ValueError:
-                        issues.append(
-                            f"Configure valid 0–100% Auto side thresholds for {pair}"
-                        )
-                        break
+                try:
+                    resolve_auto_side_thresholds(risk)
+                except ValueError:
+                    issues.append(
+                        f"Configure valid 0–100% Auto side thresholds for {pair}"
+                    )
             if not risk.get("maxExposure"):
                 issues.append(f"Configure maximum exposure for {pair}")
             pair_issues[pair] = issues
@@ -3737,11 +3755,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         pair: str = "EUR/USD",
         daily_threshold_percent: float | None = None,
         hourly_threshold_percent: float | None = None,
+        daily_long_min_percent: float | None = None,
+        daily_short_max_percent: float | None = None,
+        hourly_long_min_percent: float | None = None,
+        hourly_short_max_percent: float | None = None,
     ) -> dict:
         normalized_pair = normalize_pair(pair)
         instrument = normalized_pair.replace("/", "_")
         risk = risk_config_for_pair(normalized_pair)
         try:
+            configured_thresholds = resolve_auto_side_thresholds(risk)
             daily_threshold = validate_volatility_threshold(
                 daily_threshold_percent
                 if daily_threshold_percent is not None
@@ -3753,6 +3776,46 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 if hourly_threshold_percent is not None
                 else risk.get("autoSideHourlyThresholdPercent", 100),
                 "Hourly threshold",
+            )
+            daily_long_min = (
+                validate_volatility_threshold(
+                    daily_long_min_percent,
+                    "Daily LONG minimum",
+                )
+                if daily_long_min_percent is not None
+                else daily_threshold
+                if daily_threshold_percent is not None
+                else configured_thresholds["dailyLongMinPercent"]
+            )
+            daily_short_max = (
+                validate_volatility_threshold(
+                    daily_short_max_percent,
+                    "Daily SHORT maximum",
+                )
+                if daily_short_max_percent is not None
+                else 100 - daily_threshold
+                if daily_threshold_percent is not None
+                else configured_thresholds["dailyShortMaxPercent"]
+            )
+            hourly_long_min = (
+                validate_volatility_threshold(
+                    hourly_long_min_percent,
+                    "Hourly LONG minimum",
+                )
+                if hourly_long_min_percent is not None
+                else hourly_threshold
+                if hourly_threshold_percent is not None
+                else configured_thresholds["hourlyLongMinPercent"]
+            )
+            hourly_short_max = (
+                validate_volatility_threshold(
+                    hourly_short_max_percent,
+                    "Hourly SHORT maximum",
+                )
+                if hourly_short_max_percent is not None
+                else 100 - hourly_threshold
+                if hourly_threshold_percent is not None
+                else configured_thresholds["hourlyShortMaxPercent"]
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -3786,6 +3849,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     float(prices[0].midpoint),
                     daily_threshold,
                     hourly_threshold,
+                    daily_long_min=daily_long_min,
+                    daily_short_max=daily_short_max,
+                    hourly_long_min=hourly_long_min,
+                    hourly_short_max=hourly_short_max,
                 )
         except (OandaAPIError, OSError, ValueError) as exc:
             raise HTTPException(
@@ -3833,6 +3900,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "side",
             "autoSideDailyThresholdPercent",
             "autoSideHourlyThresholdPercent",
+            "autoSideDailyLongMinPercent",
+            "autoSideDailyShortMaxPercent",
+            "autoSideHourlyLongMinPercent",
+            "autoSideHourlyShortMaxPercent",
             "stopLoss",
             "stopLossMode",
             "takeProfit",
@@ -3868,6 +3939,51 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 candidate[key] = validate_volatility_threshold(candidate[key], key)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+        threshold_range_keys = (
+            "autoSideDailyLongMinPercent",
+            "autoSideDailyShortMaxPercent",
+            "autoSideHourlyLongMinPercent",
+            "autoSideHourlyShortMaxPercent",
+        )
+        if not any(key in payload for key in threshold_range_keys):
+            candidate["autoSideDailyLongMinPercent"] = candidate[
+                "autoSideDailyThresholdPercent"
+            ]
+            candidate["autoSideDailyShortMaxPercent"] = (
+                100 - candidate["autoSideDailyThresholdPercent"]
+            )
+            candidate["autoSideHourlyLongMinPercent"] = candidate[
+                "autoSideHourlyThresholdPercent"
+            ]
+            candidate["autoSideHourlyShortMaxPercent"] = (
+                100 - candidate["autoSideHourlyThresholdPercent"]
+            )
+        try:
+            resolved_thresholds = resolve_auto_side_thresholds(candidate)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        candidate["autoSideDailyLongMinPercent"] = (
+            resolved_thresholds["dailyLongMinPercent"]
+        )
+        candidate["autoSideDailyShortMaxPercent"] = (
+            resolved_thresholds["dailyShortMaxPercent"]
+        )
+        candidate["autoSideHourlyLongMinPercent"] = (
+            resolved_thresholds["hourlyLongMinPercent"]
+        )
+        candidate["autoSideHourlyShortMaxPercent"] = (
+            resolved_thresholds["hourlyShortMaxPercent"]
+        )
+        candidate["autoSideDailyThresholdPercent"] = (
+            candidate["autoSideDailyLongMinPercent"]
+            + 100
+            - candidate["autoSideDailyShortMaxPercent"]
+        ) / 2
+        candidate["autoSideHourlyThresholdPercent"] = (
+            candidate["autoSideHourlyLongMinPercent"]
+            + 100
+            - candidate["autoSideHourlyShortMaxPercent"]
+        ) / 2
         if candidate["maxExposureMode"] not in {
             "margin_gbp",
             "margin_percent",
@@ -10467,6 +10583,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 float(quote.midpoint),
                 risk.get("autoSideDailyThresholdPercent", 0),
                 risk.get("autoSideHourlyThresholdPercent", 100),
+                daily_long_min=risk.get("autoSideDailyLongMinPercent"),
+                daily_short_max=risk.get("autoSideDailyShortMaxPercent"),
+                hourly_long_min=risk.get("autoSideHourlyLongMinPercent"),
+                hourly_short_max=risk.get("autoSideHourlyShortMaxPercent"),
             )
             app.state.trailing_direction_retry_after.pop(instrument_name, None)
             return {
@@ -10477,6 +10597,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "hourlyPositionPercent": analysis["hourlyPositionPercent"],
                 "dailyThresholdPercent": analysis["dailyThresholdPercent"],
                 "hourlyThresholdPercent": analysis["hourlyThresholdPercent"],
+                "dailyLongMinPercent": analysis["dailyLongMinPercent"],
+                "dailyShortMaxPercent": analysis["dailyShortMaxPercent"],
+                "hourlyLongMinPercent": analysis["hourlyLongMinPercent"],
+                "hourlyShortMaxPercent": analysis["hourlyShortMaxPercent"],
                 "source": "Pair Daily + hourly filter",
             }
 
