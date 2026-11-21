@@ -92,6 +92,8 @@ export function ForexChart({
   onAutoSideBalanceChange,
   onAutoSideCalculate,
   autoSideCalculation,
+  dailyVolatilityPercent,
+  hourlyVolatilityPercent,
   activePriceGuide,
   onPriceGuideChange,
   height: chartHeight,
@@ -122,6 +124,8 @@ export function ForexChart({
     error?: string
     progress?: AutoSideOptimizationProgress
   }
+  dailyVolatilityPercent?: number
+  hourlyVolatilityPercent?: number
   activePriceGuide?: string
   onPriceGuideChange?: (id: string, price: number) => void
   height?: number
@@ -274,6 +278,9 @@ export function ForexChart({
     value === null || value === undefined || !Number.isFinite(value)
       ? '—'
       : new Intl.NumberFormat(undefined, { maximumSignificantDigits: 7 }).format(value)
+  )
+  const formatPercent = (value: number, digits: number) => (
+    Number.isFinite(value) ? `${value.toFixed(digits)}%` : '—'
   )
   const toggle = (key: keyof typeof visible) => setVisible((current) => ({ ...current, [key]: !current[key] }))
   const zoom = (direction: -1 | 1) => {
@@ -551,6 +558,8 @@ export function ForexChart({
             <strong>{new Date(hoveredCandle.time).toLocaleString()}</strong>
             <span>O {formatValue(hoveredCandle.open)} · H {formatValue(hoveredCandle.high)}</span>
             <span>L {formatValue(hoveredCandle.low)} · C {formatValue(hoveredCandle.close)}</span>
+            {dailyVolatilityPercent !== undefined && <span>Daily volatility estimate · {formatPercent(dailyVolatilityPercent, 2)}</span>}
+            {hourlyVolatilityPercent !== undefined && <span>Hourly volatility estimate · {formatPercent(hourlyVolatilityPercent, 3)}</span>}
             {visible.ema20 && <span><i className="tooltip-color" style={{ background: '#fbbf24' }} />EMA 20 {formatValue(chart.ema20[hoveredIndex])}</span>}
             {visible.ema50 && <span><i className="tooltip-color" style={{ background: '#c084fc' }} />EMA 50 {formatValue(chart.ema50[hoveredIndex])}</span>}
             {visible.ema100 && <span><i className="tooltip-color" style={{ background: '#f97316' }} />EMA 100 {formatValue(chart.ema100[hoveredIndex])}</span>}
