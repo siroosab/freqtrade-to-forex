@@ -1,116 +1,102 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {
-  classifyDailyVolatilityPosition,
-  isVolatilityTradeApproved,
-  optimizeAutoSideThresholds,
-} from './autoSideCalculator.ts'
+import { optimizeAutoSideThresholds } from './autoSideCalculator.ts'
 
-const DAY_MS = 24 * 60 * 60 * 1000
-const HOUR_MS = 60 * 60 * 1000
-const start = Date.parse('2025-01-01T00:00:00Z')
+const chart = {
+  pair: 'EUR/USD',
+  timeframe: 'M15',
+  approvedTimeframe: 'M15',
+  approvedStrategy: 'TestStrategy',
+  candles: [],
+  signals: [],
+  trades: [],
+  indicators: { ema: [] },
+}
 
-function candle(time, close, range) {
+function settings(timeframePair) {
   return {
-    time: new Date(time).toISOString(),
-    open: close,
-    high: close + range,
-    low: close - range,
-    close,
-    complete: true,
+    timeframePair,
+    lowerMinPercent: 30,
+    lowerMaxPercent: 80,
+    higherMinPercent: 30,
+    higherMaxPercent: 80,
   }
 }
 
-function dailyPrice(index) {
-  const phase = index % 20
-  return 1.1 + (phase <= 10 ? phase : 20 - phase) * 0.001
+function history(timeframe, count) {
+  const durationMs = {
+    M15: 15 * 60 * 1000,
+    H12: 12 * 60 * 60 * 1000,
+  }[timeframe]
+  const candles = Array.from({ length: count }, (_, index) => {
+    const close = 1.1 + Math.sin(index / 8) * 0.001
+    return {
+      time: new Date(Date.parse('2025-01-01T00:00:00Z') + index * durationMs).toISOString(),
+      open: close,
+      high: close + 0.001,
+      low: close - 0.001,
+      close,
+      complete: true,
+    }
+  })
+  return { ...chart, timeframe, candles }
 }
 
-const dailyCandles = Array.from({ length: 100 }, (_, index) => (
-  candle(start + index * DAY_MS, dailyPrice(index), 0.0005)
-))
-const hourlyCandles = Array.from({ length: 100 * 24 }, (_, index) => {
-  const day = Math.floor(index / 24)
-  const intraday = Math.sin(index / 5) * 0.00025
-  return candle(
-    start + index * HOUR_MS,
-    dailyPrice(day) + intraday,
-    0.0001,
-  )
-})
-
-function history(candles, signals = []) {
-  return {
-    pair: 'EUR/USD',
-    timeframe: 'H1',
-    approvedTimeframe: '1h',
-    approvedStrategy: 'TestStrategy',
-    candles,
-    signals,
-    trades: [],
-    indicators: { ema: [] },
-  }
-}
-
-test('classifies a Daily LONG/SHORT overlap as neutral, without changing side boundaries', () => {
-  assert.equal(classifyDailyVolatilityPosition(50, 30), 'NEUTRAL')
-  assert.equal(classifyDailyVolatilityPosition(20, 30), 'SHORT')
-  assert.equal(classifyDailyVolatilityPosition(80, 30), 'LONG')
-  assert.equal(classifyDailyVolatilityPosition(50, 50), null)
-  assert.equal(classifyDailyVolatilityPosition(20, 70), 'SHORT')
-})
-
-test('rejects a LONG trade when Daily conditions overlap, even if Hourly is directional', () => {
-  assert.equal(isVolatilityTradeApproved('LONG', 50, 90, 30, 70), false)
-  assert.equal(isVolatilityTradeApproved('LONG', 80, 90, 30, 70), true)
-  assert.equal(isVolatilityTradeApproved('SHORT', 20, 10, 30, 70), true)
-})
-
-test('optimizes Daily overlap and Hourly directional ranges using candles, not signals', async () => {
-  const progress = []
-  const dailyChart = history(dailyCandles, [
-    { signalType: 'entry_long', time: '2025-01-01T00:00:00Z', price: 999 },
-  ])
-  const hourlyChart = history(hourlyCandles, [
-    { signalType: 'entry_short', time: '2025-01-01T00:00:00Z', price: 0.001 },
-  ])
+test('accepts timeframe-pair settings without treating the pair key as a range', async () => {
+  const currentSettings = settings('M15_H4')
   const result = await optimizeAutoSideThresholds(
-    dailyChart,
-    hourlyChart,
-    { dailyThreshold: 10, hourlyThreshold: 90 },
-    (update) => progress.push(update),
+    chart,
+    chart,
+    currentSettings,
+    'M15',
+    'H4',
+  )
+
+  assert.equal(result.method, 'current-settings')
+  assert.equal(result.settings, currentSettings)
+  assert.match(result.reason, /M15\/H4/)
+})
+
+test('supports every configured higher timeframe in Calculator history', async () => {
+  for (const higherTimeframe of ['M30', 'H1', 'H4', 'H8', 'H12']) {
+    const result = await optimizeAutoSideThresholds(
+      chart,
+      chart,
+      settings(`M15_${higherTimeframe}`),
+      'M15',
+      higherTimeframe,
+    )
+
+    assert.equal(result.method, 'current-settings')
+    assert.equal(result.settings.timeframePair, `M15_${higherTimeframe}`)
+  }
+})
+
+test('calculates ranges with 15m and 12h histories', async () => {
+  const result = await optimizeAutoSideThresholds(
+    history('M15', 600),
+    history('H12', 14),
+    settings('M15_H12'),
+    'M15',
+    'H12',
   )
 
   assert.equal(result.method, 'price-ranges')
-  assert.ok(result.dailyThreshold >= 0 && result.dailyThreshold <= 50)
-  assert.ok(result.hourlyThreshold >= 0 && result.hourlyThreshold <= 100)
-  assert.ok(result.dailyOverlapSamples >= 0)
-  assert.ok(result.dailySamples > 0)
-  assert.ok(result.evaluatedHourlyMoves > 0)
-  assert.ok(Number.isFinite(result.longCapturedRangePercent))
-  assert.ok(Number.isFinite(result.shortCapturedRangePercent))
-  assert.ok(progress.some(({ stage }) => stage.includes('Phase 1/2')))
-  assert.ok(progress.some(({ stage }) => stage.includes('Phase 2/2')))
-  assert.equal(progress.at(-1).percent, 100)
-
-  const withoutSignals = await optimizeAutoSideThresholds(
-    history(dailyCandles),
-    history(hourlyCandles),
-    { dailyThreshold: 10, hourlyThreshold: 90 },
-  )
-  assert.deepEqual(result, withoutSignals)
+  assert.equal(result.settings.timeframePair, 'M15_H12')
+  assert.ok(result.sampleCount > 0)
+  assert.ok(result.lowerMinPercent < result.lowerMaxPercent)
+  assert.ok(result.higherMinPercent < result.higherMaxPercent)
 })
 
-test('keeps current thresholds when candles do not contain both directions', async () => {
-  const result = await optimizeAutoSideThresholds(
-    history([]),
-    history([]),
-    { dailyThreshold: 37, hourlyThreshold: 61 },
+test('rejects invalid numeric ranges explicitly', async () => {
+  await assert.rejects(
+    optimizeAutoSideThresholds(
+      chart,
+      chart,
+      { ...settings('M15_H12'), higherMinPercent: 90, higherMaxPercent: 80 },
+      'M15',
+      'H12',
+    ),
+    { message: 'Auto side position ranges are invalid.' },
   )
-  assert.deepEqual(result, {
-    dailyThreshold: 37,
-    hourlyThreshold: 61,
-    method: 'current-settings',
-    reason: 'More complete Daily and Hourly candles with both upward and downward moves are required.',
-  })
 })

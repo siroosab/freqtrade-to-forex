@@ -63,9 +63,15 @@ const VALID_RANGE_KEYS = [
 ] as const
 
 function timeframeDurationMs(timeframe: string): number {
-  const match = /^M(5|15|30)$/.exec(timeframe)
-  if (match) return Number(match[1]) * 60 * 1000
-  if (timeframe === 'H1') return 60 * 60 * 1000
+  const durations: Record<string, number> = {
+    M15: 15 * 60 * 1000,
+    M30: 30 * 60 * 1000,
+    H1: 60 * 60 * 1000,
+    H4: 4 * 60 * 60 * 1000,
+    H8: 8 * 60 * 60 * 1000,
+    H12: 12 * 60 * 60 * 1000,
+  }
+  if (Object.prototype.hasOwnProperty.call(durations, timeframe)) return durations[timeframe]
   throw new Error(`Unsupported Auto side timeframe: ${timeframe}`)
 }
 
@@ -175,7 +181,7 @@ export function classifyAutoSidePosition(
 }
 
 function validRanges(ranges: AutoSidePositionRanges): boolean {
-  const values = Object.values(ranges)
+  const values = VALID_RANGE_KEYS.map((key) => ranges[key])
   return values.every((value) => Number.isFinite(value) && value >= 0 && value <= 100)
     && ranges.lowerMinPercent < ranges.lowerMaxPercent
     && ranges.higherMinPercent < ranges.higherMaxPercent
