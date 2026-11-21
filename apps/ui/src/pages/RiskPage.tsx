@@ -1165,6 +1165,86 @@ export function RiskPage() {
         </>}
       </section>
 
+      {form?.side === 'AUTO' && <section className="auto-side-settings" aria-label="Auto side confirmation settings">
+        <div className="auto-side-settings-heading">
+          <div>
+            <strong>Paired-timeframe EMA(7) position filter</strong>
+            <small>Set one minimum–maximum range per timeframe. Overlapping LONG/SHORT rules are ambiguous and block both sides; if neither matches, that timeframe is neutral. EMA(7) uses 7 completed candles.</small>
+          </div>
+          <button
+            type="button"
+            className="auto-side-refresh"
+            onClick={() => autoSideQuery.refetch()}
+            disabled={autoSideQuery.isFetching || !autoSideRequestMatchesDraft}
+          >
+            {autoSideQuery.isFetching ? 'Checking…' : 'Refresh'}
+          </button>
+        </div>
+        <label className="field-block auto-side-range-field">
+          <span>Timeframe pair</span>
+          <select
+            value={autoSideSettings.timeframePair}
+            onChange={(event) => update('autoSideTimeframePair', event.target.value as AutoSideTimeframePair)}
+          >
+            {AUTO_SIDE_TIMEFRAME_PAIRS.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+        </label>
+        <div className="auto-side-thresholds">
+          <AutoSidePositionRangeControl
+            timeframe={autoSideTimeframes.lower}
+            minimum={autoSideSettings.lowerMinPercent}
+            maximum={autoSideSettings.lowerMaxPercent}
+            onMinimumChange={(value) => updateAutoSideRange('autoSideLowerMinPercent', value)}
+            onMaximumChange={(value) => updateAutoSideRange('autoSideLowerMaxPercent', value)}
+          />
+          <AutoSidePositionRangeControl
+            timeframe={autoSideTimeframes.higher}
+            minimum={autoSideSettings.higherMinPercent}
+            maximum={autoSideSettings.higherMaxPercent}
+            onMinimumChange={(value) => updateAutoSideRange('autoSideHigherMinPercent', value)}
+            onMaximumChange={(value) => updateAutoSideRange('autoSideHigherMaxPercent', value)}
+          />
+        </div>
+        <p className="auto-side-status" role="note">
+          Current ranges: {autoSideTimeframes.lower} {autoSideSettings.lowerMinPercent}–{autoSideSettings.lowerMaxPercent}% · {autoSideTimeframes.higher} {autoSideSettings.higherMinPercent}–{autoSideSettings.higherMaxPercent}%. See each slider for exact LONG/SHORT rules; ambiguous, neutral, or disagreeing filters block entry.
+        </p>
+        {autoSideThresholdsUnsaved && <p className="auto-side-status" role="status">Previewing these settings; save the policy to use them for new trades.</p>}
+        {!autoSideAnalysisMatchesDraft && !autoSideQuery.isError && <p className="auto-side-status" role="status">Updating the live volatility preview…</p>}
+        {autoSideQuery.isLoading && <p className="auto-side-status" role="status">Reading completed {autoSideTimeframes.lower}/{autoSideTimeframes.higher} candles and the current OANDA quote…</p>}
+        {autoSideQuery.isError && autoSideRequestMatchesDraft && <p className="auto-side-status error" role="alert">{autoSideQuery.error instanceof Error ? autoSideQuery.error.message : 'Auto side analysis is unavailable.'}</p>}
+        {autoSideQuery.data && autoSideAnalysisMatchesDraft && <div className="auto-side-metrics" aria-live="polite">
+          <div>
+            <strong>{autoSideQuery.data.lowerTimeframe} position</strong>
+            <span>{autoSideQuery.data.lowerPositionPercent === null
+              ? 'Unavailable'
+              : `${autoSideQuery.data.lowerPositionPercent.toFixed(1)}% · ${autoSideQuery.data.lowerIsAmbiguous ? 'AMBIGUOUS' : autoSideQuery.data.lowerIsNeutral ? 'NEUTRAL' : 'Directional condition'}`}</span>
+            <small>Live midpoint relative to EMA(7) highs/lows from the latest 7 completed {autoSideQuery.data.lowerTimeframe} candles.</small>
+          </div>
+          <div>
+            <strong>{autoSideQuery.data.higherTimeframe} position</strong>
+            <span>{autoSideQuery.data.higherPositionPercent === null
+              ? 'Unavailable'
+              : `${autoSideQuery.data.higherPositionPercent.toFixed(1)}% · ${autoSideQuery.data.higherIsAmbiguous ? 'AMBIGUOUS' : autoSideQuery.data.higherIsNeutral ? 'NEUTRAL' : 'Directional condition'}`}</span>
+            <small>Live midpoint relative to EMA(7) highs/lows from the latest 7 completed {autoSideQuery.data.higherTimeframe} candles.</small>
+          </div>
+          <p className={`auto-side-consensus${autoSideQuery.data.lowerIsAmbiguous || autoSideQuery.data.higherIsAmbiguous
+            ? ' neutral'
+            : autoSideQuery.data.lowerIsNeutral || autoSideQuery.data.higherIsNeutral
+              ? ' neutral'
+              : autoSideQuery.data.approvedSide ? ` ${autoSideQuery.data.approvedSide.toLowerCase()}` : ''}`}>
+            {autoSideQuery.data.lowerIsAmbiguous || autoSideQuery.data.higherIsAmbiguous
+              ? `AMBIGUOUS · ${autoSideQuery.data.lowerIsAmbiguous ? autoSideQuery.data.lowerTimeframe : autoSideQuery.data.higherTimeframe} ranges overlap; entries are blocked`
+              : autoSideQuery.data.lowerIsNeutral || autoSideQuery.data.higherIsNeutral
+                ? `NEUTRAL · ${autoSideQuery.data.lowerIsNeutral ? autoSideQuery.data.lowerTimeframe : autoSideQuery.data.higherTimeframe} position does not identify one eligible direction`
+                : autoSideQuery.data.approvedSides.length
+                  ? `${autoSideQuery.data.approvedSides.join(' + ')} entries approved`
+                  : 'The two timeframe filters do not currently agree'}
+          </p>
+        </div>}
+      </section>}
+
       <section className="content-grid risk-parent-grid">
         <div className="panel risk-parent-panel risk-parent-panel--policy">
           <div className="panel-header compact"><div><p className="eyebrow">🧭 TRADE WORKFLOW</p><h3>Position &amp; policy</h3></div></div>
@@ -1291,85 +1371,6 @@ export function RiskPage() {
                   ))}
                 </div>
               </fieldset>
-              {form.side === 'AUTO' && <section className="auto-side-settings" aria-label="Auto side confirmation settings">
-                <div className="auto-side-settings-heading">
-                  <div>
-                    <strong>Paired-timeframe EMA(7) position filter</strong>
-                    <small>Set one minimum–maximum range per timeframe. Overlapping LONG/SHORT rules are ambiguous and block both sides; if neither matches, that timeframe is neutral. EMA(7) uses 7 completed candles.</small>
-                  </div>
-                  <button
-                    type="button"
-                    className="auto-side-refresh"
-                    onClick={() => autoSideQuery.refetch()}
-                    disabled={autoSideQuery.isFetching || !autoSideRequestMatchesDraft}
-                  >
-                    {autoSideQuery.isFetching ? 'Checking…' : 'Refresh'}
-                  </button>
-                </div>
-                <label className="field-block auto-side-range-field">
-                  <span>Timeframe pair</span>
-                  <select
-                    value={autoSideSettings.timeframePair}
-                    onChange={(event) => update('autoSideTimeframePair', event.target.value as AutoSideTimeframePair)}
-                  >
-                    {AUTO_SIDE_TIMEFRAME_PAIRS.map((option) => (
-                      <option key={option.value} value={option.value}>{option.label}</option>
-                    ))}
-                  </select>
-                </label>
-                <div className="auto-side-thresholds">
-                  <AutoSidePositionRangeControl
-                    timeframe={autoSideTimeframes.lower}
-                    minimum={autoSideSettings.lowerMinPercent}
-                    maximum={autoSideSettings.lowerMaxPercent}
-                    onMinimumChange={(value) => updateAutoSideRange('autoSideLowerMinPercent', value)}
-                    onMaximumChange={(value) => updateAutoSideRange('autoSideLowerMaxPercent', value)}
-                  />
-                  <AutoSidePositionRangeControl
-                    timeframe={autoSideTimeframes.higher}
-                    minimum={autoSideSettings.higherMinPercent}
-                    maximum={autoSideSettings.higherMaxPercent}
-                    onMinimumChange={(value) => updateAutoSideRange('autoSideHigherMinPercent', value)}
-                    onMaximumChange={(value) => updateAutoSideRange('autoSideHigherMaxPercent', value)}
-                  />
-                </div>
-                <p className="auto-side-status" role="note">
-                  Current ranges: {autoSideTimeframes.lower} {autoSideSettings.lowerMinPercent}–{autoSideSettings.lowerMaxPercent}% · {autoSideTimeframes.higher} {autoSideSettings.higherMinPercent}–{autoSideSettings.higherMaxPercent}%. See each slider for exact LONG/SHORT rules; ambiguous, neutral, or disagreeing filters block entry.
-                </p>
-                {autoSideThresholdsUnsaved && <p className="auto-side-status" role="status">Previewing these settings; save the policy to use them for new trades.</p>}
-                {!autoSideAnalysisMatchesDraft && !autoSideQuery.isError && <p className="auto-side-status" role="status">Updating the live volatility preview…</p>}
-                {autoSideQuery.isLoading && <p className="auto-side-status" role="status">Reading completed {autoSideTimeframes.lower}/{autoSideTimeframes.higher} candles and the current OANDA quote…</p>}
-                {autoSideQuery.isError && autoSideRequestMatchesDraft && <p className="auto-side-status error" role="alert">{autoSideQuery.error instanceof Error ? autoSideQuery.error.message : 'Auto side analysis is unavailable.'}</p>}
-                {autoSideQuery.data && autoSideAnalysisMatchesDraft && <div className="auto-side-metrics" aria-live="polite">
-                  <div>
-                    <strong>{autoSideQuery.data.lowerTimeframe} position</strong>
-                    <span>{autoSideQuery.data.lowerPositionPercent === null
-                      ? 'Unavailable'
-                      : `${autoSideQuery.data.lowerPositionPercent.toFixed(1)}% · ${autoSideQuery.data.lowerIsAmbiguous ? 'AMBIGUOUS' : autoSideQuery.data.lowerIsNeutral ? 'NEUTRAL' : 'Directional condition'}`}</span>
-                    <small>Live midpoint relative to EMA(7) highs/lows from the latest 7 completed {autoSideQuery.data.lowerTimeframe} candles.</small>
-                  </div>
-                  <div>
-                    <strong>{autoSideQuery.data.higherTimeframe} position</strong>
-                    <span>{autoSideQuery.data.higherPositionPercent === null
-                      ? 'Unavailable'
-                      : `${autoSideQuery.data.higherPositionPercent.toFixed(1)}% · ${autoSideQuery.data.higherIsAmbiguous ? 'AMBIGUOUS' : autoSideQuery.data.higherIsNeutral ? 'NEUTRAL' : 'Directional condition'}`}</span>
-                    <small>Live midpoint relative to EMA(7) highs/lows from the latest 7 completed {autoSideQuery.data.higherTimeframe} candles.</small>
-                  </div>
-                  <p className={`auto-side-consensus${autoSideQuery.data.lowerIsAmbiguous || autoSideQuery.data.higherIsAmbiguous
-                    ? ' neutral'
-                    : autoSideQuery.data.lowerIsNeutral || autoSideQuery.data.higherIsNeutral
-                      ? ' neutral'
-                      : autoSideQuery.data.approvedSide ? ` ${autoSideQuery.data.approvedSide.toLowerCase()}` : ''}`}>
-                    {autoSideQuery.data.lowerIsAmbiguous || autoSideQuery.data.higherIsAmbiguous
-                      ? `AMBIGUOUS · ${autoSideQuery.data.lowerIsAmbiguous ? autoSideQuery.data.lowerTimeframe : autoSideQuery.data.higherTimeframe} ranges overlap; entries are blocked`
-                      : autoSideQuery.data.lowerIsNeutral || autoSideQuery.data.higherIsNeutral
-                      ? `NEUTRAL · ${autoSideQuery.data.lowerIsNeutral ? autoSideQuery.data.lowerTimeframe : autoSideQuery.data.higherTimeframe} position does not identify one eligible direction`
-                      : autoSideQuery.data.approvedSides.length
-                        ? `${autoSideQuery.data.approvedSides.join(' + ')} entries approved`
-                        : 'The two timeframe filters do not currently agree'}
-                  </p>
-                </div>}
-              </section>}
             </div>
             <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. Exposure and direction limits apply before an automatic order; account-wide trailing applies only to open automated trades when approved Hyperopt has trailing enabled.</p>
             <section className="risk-margin-panel" aria-label="OANDA margin usage">
