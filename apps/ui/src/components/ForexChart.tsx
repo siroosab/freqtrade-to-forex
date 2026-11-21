@@ -106,6 +106,8 @@ export function ForexChart({
     approvedSides: Array<'LONG' | 'SHORT'>
     lowerNeutral: boolean
     higherNeutral: boolean
+    lowerAmbiguous: boolean
+    higherAmbiguous: boolean
   }
   onAutoSideCalculate?: () => void
   autoSideCalculation?: {
@@ -649,8 +651,10 @@ export function ForexChart({
           <span className="auto-side-chart-title">
             EMA(7) position · {autoSidePositions?.lowerTimeframe ?? 'Lower'}/{autoSidePositions?.higherTimeframe ?? 'Higher'}
           </span>
-          <strong className={`auto-side-chart-decision${autoSidePositions?.lowerNeutral || autoSidePositions?.higherNeutral ? ' neutral' : approvedSides.length > 1 ? ' both' : autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
-            {autoSidePositions?.lowerNeutral || autoSidePositions?.higherNeutral
+          <strong className={`auto-side-chart-decision${autoSidePositions?.lowerAmbiguous || autoSidePositions?.higherAmbiguous ? ' neutral' : autoSidePositions?.lowerNeutral || autoSidePositions?.higherNeutral ? ' neutral' : autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
+            {autoSidePositions?.lowerAmbiguous || autoSidePositions?.higherAmbiguous
+              ? `AMBIGUOUS · ${autoSidePositions.lowerAmbiguous ? autoSidePositions.lowerTimeframe : autoSidePositions.higherTimeframe} overlap`
+              : autoSidePositions?.lowerNeutral || autoSidePositions?.higherNeutral
               ? `NEUTRAL · ${autoSidePositions.lowerNeutral ? autoSidePositions.lowerTimeframe : autoSidePositions.higherTimeframe} filter`
               : approvedSides.length
                 ? approvedSides.join(' + ')
@@ -677,11 +681,14 @@ export function ForexChart({
               : <>Current settings kept. {autoSideCalculation.result.reason}</>}
             {autoSideCalculation.result.method === 'price-ranges'
               ? <>
-                {' '}Neutral samples: {autoSideCalculation.result.neutralSamples}/{autoSideCalculation.result.sampleCount};
-                {' '}directional alignment {autoSideCalculation.result.directionalAlignmentPercent.toFixed(1)}%.
+                {' '}Next {autoSidePositions?.lowerTimeframe ?? 'lower'} close validation: {autoSideCalculation.result.validationSampleCount}/{autoSideCalculation.result.sampleCount} moves;
+                {' '}LONG/SHORT F1 {autoSideCalculation.result.f1ScorePercent.toFixed(1)}%;
+                {' '}approval coverage {autoSideCalculation.result.approvalCoveragePercent.toFixed(1)}%;
+                {' '}alignment when approved {autoSideCalculation.result.directionalAlignmentPercent.toFixed(1)}%.
+                {' '}Ambiguous {autoSideCalculation.result.ambiguousSamples}, neutral {autoSideCalculation.result.neutralSamples}, conflicting {autoSideCalculation.result.disagreeingSamples}.
                 {' '}Largest uninterrupted {autoSidePositions?.lowerTimeframe ?? 'lower'} range: LONG {autoSideCalculation.result.longCapturedRangePercent.toFixed(2)}%
                 {' '}· SHORT {autoSideCalculation.result.shortCapturedRangePercent.toFixed(2)}%,
-                {' '}from {autoSideCalculation.result.evaluatedMoves} directional candle moves.
+                {' '}from {autoSideCalculation.result.evaluatedMoves} validation moves.
               </>
               : null}
           </small>}

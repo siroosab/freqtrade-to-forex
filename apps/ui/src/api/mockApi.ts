@@ -74,6 +74,8 @@ export type VolatilitySideAnalysis = {
   higherPositionPercent: number | null
   lowerIsNeutral: boolean
   higherIsNeutral: boolean
+  lowerIsAmbiguous: boolean
+  higherIsAmbiguous: boolean
   lowerMinPercent: number
   lowerMaxPercent: number
   higherMinPercent: number

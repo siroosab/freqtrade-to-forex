@@ -2069,7 +2069,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 ),
                                 "Reason": result.get(
                                     "reason",
-                                    "The daily and 5-minute volatility thresholds did not approve the signal.",
+                                    "The paired-timeframe volatility filters did not approve the signal.",
                                 ),
                                 "Time": state["lastCycleAt"],
                             },
@@ -10543,11 +10543,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "approvedSide": analysis["approvedSide"],
                 "approvedSides": analysis["approvedSides"],
                 "isNeutral": analysis["lowerIsNeutral"] or analysis["higherIsNeutral"],
+                "isAmbiguous": analysis["lowerIsAmbiguous"] or analysis["higherIsAmbiguous"],
                 "enabled": True,
                 "lowerTimeframe": analysis["lowerTimeframe"],
                 "higherTimeframe": analysis["higherTimeframe"],
                 "lowerPositionPercent": analysis["lowerPositionPercent"],
                 "higherPositionPercent": analysis["higherPositionPercent"],
+                "lowerIsAmbiguous": analysis["lowerIsAmbiguous"],
+                "higherIsAmbiguous": analysis["higherIsAmbiguous"],
                 "source": f"{lower_timeframe}/{higher_timeframe} position filter",
             }
 

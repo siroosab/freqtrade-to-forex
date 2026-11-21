@@ -1707,7 +1707,7 @@ async def test_auto_side_submits_entry_when_paired_positions_approve_signal(
 
 
 @pytest.mark.asyncio
-async def test_auto_side_allows_entry_when_higher_filter_ranges_overlap(
+async def test_auto_side_blocks_entry_when_higher_filter_ranges_overlap(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1719,8 +1719,8 @@ async def test_auto_side_allows_entry_when_higher_filter_ranges_overlap(
         {
             "side": "AUTO",
             "autoSideTimeframePair": "M15_M30",
-            "autoSideLowerMinPercent": 5,
-            "autoSideLowerMaxPercent": 40,
+            "autoSideLowerMinPercent": 10,
+            "autoSideLowerMaxPercent": 50,
             "autoSideHigherMinPercent": 5,
             "autoSideHigherMaxPercent": 95,
         }
@@ -1770,7 +1770,11 @@ async def test_auto_side_allows_entry_when_higher_filter_ranges_overlap(
         Decimal("1.01"),
     )
 
-    assert result is None
+    assert result is not None
+    assert result["status"] == "blocked"
+    assert result["autoSideRejected"] is True
+    assert result["autoSideHigherAmbiguous"] is True
+    assert "M30 LONG/SHORT ranges overlap and are ambiguous" in result["reason"]
 
 
 @pytest.mark.asyncio

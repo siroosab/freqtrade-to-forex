@@ -25,6 +25,8 @@ class VolatilitySideAnalysis(TypedDict):
     higherPositionPercent: float | None
     lowerIsNeutral: bool
     higherIsNeutral: bool
+    lowerIsAmbiguous: bool
+    higherIsAmbiguous: bool
     lowerMinPercent: float
     lowerMaxPercent: float
     higherMinPercent: float
@@ -138,7 +140,7 @@ def _position_percent(price: float, low: float, high: float) -> float | None:
     return min(100.0, max(0.0, (price - low) / (high - low) * 100))
 
 
-def _condition_sides(
+def _matching_sides(
     position: float | None,
     minimum: float,
     maximum: float,
@@ -150,8 +152,21 @@ def _condition_sides(
     return tuple(side for side, matches in (("LONG", long), ("SHORT", short)) if matches)
 
 
+def _condition_sides(
+    position: float | None,
+    minimum: float,
+    maximum: float,
+) -> tuple[str, ...]:
+    matches = _matching_sides(position, minimum, maximum)
+    return matches if len(matches) == 1 else ()
+
+
 def _is_neutral(position: float | None, minimum: float, maximum: float) -> bool:
-    return not _condition_sides(position, minimum, maximum)
+    return not _matching_sides(position, minimum, maximum)
+
+
+def _is_ambiguous(position: float | None, minimum: float, maximum: float) -> bool:
+    return len(_matching_sides(position, minimum, maximum)) > 1
 
 
 def _approved_sides(
@@ -402,6 +417,16 @@ def analyze_volatility_side(
         ranges["higherMinPercent"],
         ranges["higherMaxPercent"],
     )
+    lower_ambiguous = _is_ambiguous(
+        lower_position,
+        ranges["lowerMinPercent"],
+        ranges["lowerMaxPercent"],
+    )
+    higher_ambiguous = _is_ambiguous(
+        higher_position,
+        ranges["higherMinPercent"],
+        ranges["higherMaxPercent"],
+    )
     approved_sides = _approved_sides(lower_position, higher_position, ranges)
     approved_side = approved_sides[0] if len(approved_sides) == 1 else None
     historical_zones = _historical_permission_zones(
@@ -471,6 +496,8 @@ def analyze_volatility_side(
         "higherPositionPercent": higher_position,
         "lowerIsNeutral": lower_neutral,
         "higherIsNeutral": higher_neutral,
+        "lowerIsAmbiguous": lower_ambiguous,
+        "higherIsAmbiguous": higher_ambiguous,
         **ranges,
         "lowerPermissionZones": historical_zones["lower"],
         "higherPermissionZones": historical_zones["higher"],

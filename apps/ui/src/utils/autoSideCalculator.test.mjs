@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { optimizeAutoSideThresholds } from './autoSideCalculator.ts'
+import {
+  classifyAutoSidePosition,
+  optimizeAutoSideThresholds,
+} from './autoSideCalculator.ts'
 
 const chart = {
   pair: 'EUR/USD',
@@ -84,8 +87,19 @@ test('calculates ranges with 15m and 12h histories', async () => {
   assert.equal(result.method, 'price-ranges')
   assert.equal(result.settings.timeframePair, 'M15_H12')
   assert.ok(result.sampleCount > 0)
+  assert.ok(result.validationSampleCount > 0)
   assert.ok(result.lowerMinPercent < result.lowerMaxPercent)
   assert.ok(result.higherMinPercent < result.higherMaxPercent)
+  assert.ok(result.lowerMaxPercent <= 50 || result.lowerMinPercent >= 50)
+  assert.ok(result.higherMaxPercent <= 50 || result.higherMinPercent >= 50)
+  assert.ok(result.f1ScorePercent >= 0 && result.f1ScorePercent <= 100)
+  assert.ok(result.approvalCoveragePercent >= 0 && result.approvalCoveragePercent <= 100)
+})
+
+test('blocks positions that match both LONG and SHORT conditions', () => {
+  assert.deepEqual(classifyAutoSidePosition(50, 30, 80), [])
+  assert.deepEqual(classifyAutoSidePosition(30, 10, 40), ['SHORT'])
+  assert.deepEqual(classifyAutoSidePosition(70, 10, 40), ['LONG'])
 })
 
 test('rejects invalid numeric ranges explicitly', async () => {

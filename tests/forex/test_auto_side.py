@@ -112,7 +112,7 @@ def test_both_filters_mark_non_matching_positions_neutral() -> None:
     assert analysis["approvedSide"] is None
 
 
-def test_long_short_overlap_is_directional_for_both_sides() -> None:
+def test_long_short_overlap_is_ambiguous_and_blocks_both_sides() -> None:
     lower = _candles("2026-01-01", "15min", 10, high=2, low=1, close=1.5)
     higher = _candles("2026-01-01", "30min", 10, high=2, low=1, close=1.5)
 
@@ -130,10 +130,13 @@ def test_long_short_overlap_is_directional_for_both_sides() -> None:
     assert analysis["lowerPositionPercent"] == pytest.approx(50)
     assert analysis["lowerIsNeutral"] is False
     assert analysis["higherIsNeutral"] is False
+    assert analysis["lowerIsAmbiguous"] is True
+    assert analysis["higherIsAmbiguous"] is True
     assert analysis["approvedSide"] is None
-    assert analysis["approvedSides"] == ["LONG", "SHORT"]
-    assert {zone["side"] for zone in analysis["lowerPermissionZones"]} == {"LONG", "SHORT"}
-    assert {zone["side"] for zone in analysis["higherPermissionZones"]} == {"LONG", "SHORT"}
+    assert analysis["approvedSides"] == []
+    assert analysis["lowerPermissionZones"] == []
+    assert analysis["higherPermissionZones"] == []
+    assert analysis["permissionZones"] == []
     assert analysis["lowerNeutralZones"] == []
     assert analysis["higherNeutralZones"] == []
 
@@ -202,7 +205,7 @@ def test_chart_zones_include_generic_filter_and_neutral_regions() -> None:
     assert analysis["permissionZones"] == []
 
 
-def test_higher_timeframe_overlap_is_permission_not_neutral_zone() -> None:
+def test_higher_timeframe_overlap_is_ambiguous_not_neutral_or_permission() -> None:
     lower = _candles("2026-01-01", "15min", 16, high=2, low=1, close=1.25)
     higher = _candles("2025-12-31 22:00", "1h", 10, high=1.5, low=1, close=1.25)
 
@@ -219,10 +222,11 @@ def test_higher_timeframe_overlap_is_permission_not_neutral_zone() -> None:
 
     assert analysis["lowerIsNeutral"] is False
     assert analysis["higherIsNeutral"] is False
-    assert {zone["side"] for zone in analysis["higherPermissionZones"]} == {"LONG", "SHORT"}
+    assert analysis["higherIsAmbiguous"] is True
+    assert analysis["higherPermissionZones"] == []
     assert analysis["higherNeutralZones"] == []
-    assert analysis["approvedSides"] == ["SHORT"]
-    assert {zone["side"] for zone in analysis["permissionZones"]} == {"SHORT"}
+    assert analysis["approvedSides"] == []
+    assert analysis["permissionZones"] == []
 
 
 @pytest.mark.parametrize("value", [-0.1, 100.1, float("nan"), "invalid", True])
@@ -309,6 +313,7 @@ def test_auto_side_preview_uses_saved_generic_settings_and_live_quote(
     assert result["higherMaxPercent"] == 54
     assert result["approvedSide"] is None
     assert result["approvedSides"] == []
+    assert result["lowerIsAmbiguous"] is False
     assert isinstance(result["lowerPermissionZones"], list)
     assert isinstance(result["higherNeutralZones"], list)
     risk_config = client.get("/api/v1/account/risk/config?pair=NZD%2FCHF")

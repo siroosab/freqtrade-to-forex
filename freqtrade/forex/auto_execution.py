@@ -841,13 +841,26 @@ class OandaAutoStrategyExecutor:
             approved_side = analysis["approvedSide"]
             lower_position = analysis["lowerPositionPercent"]
             higher_position = analysis["higherPositionPercent"]
-            details = (
-                f"{lower_timeframe} position {lower_position:.1f}% and "
-                f"{higher_timeframe} position {higher_position:.1f}% must both permit "
-                f"the requested {side.upper()} direction"
-                if lower_position is not None and higher_position is not None
-                else f"{lower_timeframe} or {higher_timeframe} position is unavailable"
-            )
+            ambiguous_timeframes = [
+                timeframe
+                for timeframe, is_ambiguous in (
+                    (lower_timeframe, analysis["lowerIsAmbiguous"]),
+                    (higher_timeframe, analysis["higherIsAmbiguous"]),
+                )
+                if is_ambiguous
+            ]
+            if lower_position is None or higher_position is None:
+                details = f"{lower_timeframe} or {higher_timeframe} position is unavailable"
+            elif ambiguous_timeframes:
+                details = (
+                    f"{'/'.join(ambiguous_timeframes)} LONG/SHORT ranges overlap and are ambiguous"
+                )
+            else:
+                details = (
+                    f"{lower_timeframe} position {lower_position:.1f}% and "
+                    f"{higher_timeframe} position {higher_position:.1f}% must both permit "
+                    f"the requested {side.upper()} direction"
+                )
             return {
                 "pair": pair,
                 "timeframe": timeframe,
@@ -862,6 +875,8 @@ class OandaAutoStrategyExecutor:
                 "autoSideHigherTimeframe": higher_timeframe,
                 "autoSideLowerPositionPercent": lower_position,
                 "autoSideHigherPositionPercent": higher_position,
+                "autoSideLowerAmbiguous": analysis["lowerIsAmbiguous"],
+                "autoSideHigherAmbiguous": analysis["higherIsAmbiguous"],
                 "autoSideTimeframePair": timeframe_pair,
                 "autoSideLowerMinPercent": ranges["lowerMinPercent"],
                 "autoSideLowerMaxPercent": ranges["lowerMaxPercent"],
@@ -870,7 +885,7 @@ class OandaAutoStrategyExecutor:
                 "reason": (
                     f"{pair} Auto side rejected {side} entry: {details}; "
                     + (
-                        "A filter is neutral or the timeframes disagree."
+                        "A filter is neutral, ambiguous, or the timeframes disagree."
                         if approved_side is None
                         else f"{approved_side} is approved."
                     )

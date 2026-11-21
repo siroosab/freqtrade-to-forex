@@ -116,14 +116,22 @@ timeframe and one for the higher timeframe. For each timeframe, SHORT requires
 `minimum < position < maximum`; LONG requires
 `100 - maximum < position < 100 - minimum`. For example, a SHORT range of
 5–40% corresponds to a LONG range of 60–95%. If both directional conditions
-match, both sides are permitted for that timeframe; only a position matching
-neither side is neutral. An entry is approved when its direction is permitted
-by both timeframes, including when a timeframe permits both. Both ranges
-default to 30–80%. The live preview updates with the selected pair and ranges;
-the chart shades only final LONG/SHORT regions approved by both timeframes.
-The Calculator analyzes candle history without strategy signals and suggests
-one range per timeframe; its historical request is capped at 5,000 candles per
-timeframe instead of failing when the visible chart spans a larger range.
+match, that timeframe is **ambiguous** and neither side is permitted. An entry
+is approved only when both timeframes permit the same single direction;
+neutral, ambiguous, or disagreeing filters block entry. Keep each configured
+range entirely below or above 50% to avoid overlap. Existing overlapping
+settings remain valid but block entries until corrected. Both ranges default
+to 30–80%. The live preview identifies ambiguous ranges, and the chart shades
+only final LONG/SHORT regions approved by both timeframes.
+
+The Calculator analyzes candle history without strategy signals. It uses each
+M15 close's EMA(7) position to predict the direction of the **next** M15 close,
+optimizes on an earlier training segment, and reports performance on a later
+holdout segment. Candidate ranges do not cross 50%; its feedback reports
+LONG/SHORT F1, approval coverage, alignment among approved moves, ambiguous,
+neutral, and conflicting samples. Its historical request is capped at 5,000
+candles per timeframe instead of failing when the visible chart spans a larger
+range.
 Legacy 5m/15m and 30m/1h pair settings are mapped to 15m/30m; older saved
 policies also migrate their previous SHORT range to both timeframes. Saving
 the policy applies the same paired filter to automatic entries and

@@ -126,7 +126,9 @@ function AutoSidePositionRangeControl({
       </div>
       <small><strong>SHORT:</strong> {minimum}% &lt; {timeframe} position &lt; {maximum}%</small>
       <small><strong>LONG:</strong> {100 - maximum}% &lt; {timeframe} position &lt; {100 - minimum}%</small>
-      <small>If both rules match, both sides are allowed; if neither matches, this timeframe is neutral.</small>
+      <small>{minimum < 50 && maximum > 50
+        ? 'AMBIGUOUS: these ranges overlap, so neither LONG nor SHORT is allowed.'
+        : 'If neither rule matches, this timeframe is neutral.'} Keep the range entirely below or above 50% to prevent overlap.</small>
     </fieldset>
   )
 }
@@ -1151,6 +1153,8 @@ export function RiskPage() {
               approvedSides: autoSideQuery.data.approvedSides,
               lowerNeutral: autoSideQuery.data.lowerIsNeutral,
               higherNeutral: autoSideQuery.data.higherIsNeutral,
+              lowerAmbiguous: autoSideQuery.data.lowerIsAmbiguous,
+              higherAmbiguous: autoSideQuery.data.higherIsAmbiguous,
             }
             : undefined}
           onAutoSideCalculate={form?.side === 'AUTO' ? calculateAutoSideSettings : undefined}
@@ -1291,7 +1295,7 @@ export function RiskPage() {
                 <div className="auto-side-settings-heading">
                   <div>
                     <strong>Paired-timeframe EMA(7) position filter</strong>
-                    <small>Set one minimum–maximum range per timeframe. Both matching rules allow both sides; only neither matching is neutral. EMA(7) uses 7 completed candles.</small>
+                    <small>Set one minimum–maximum range per timeframe. Overlapping LONG/SHORT rules are ambiguous and block both sides; if neither matches, that timeframe is neutral. EMA(7) uses 7 completed candles.</small>
                   </div>
                   <button
                     type="button"
@@ -1330,7 +1334,7 @@ export function RiskPage() {
                   />
                 </div>
                 <p className="auto-side-status" role="note">
-                  Current ranges: {autoSideTimeframes.lower} {autoSideSettings.lowerMinPercent}–{autoSideSettings.lowerMaxPercent}% · {autoSideTimeframes.higher} {autoSideSettings.higherMinPercent}–{autoSideSettings.higherMaxPercent}%. See each slider for exact LONG/SHORT rules; neutral or disagreeing filters block entry.
+                  Current ranges: {autoSideTimeframes.lower} {autoSideSettings.lowerMinPercent}–{autoSideSettings.lowerMaxPercent}% · {autoSideTimeframes.higher} {autoSideSettings.higherMinPercent}–{autoSideSettings.higherMaxPercent}%. See each slider for exact LONG/SHORT rules; ambiguous, neutral, or disagreeing filters block entry.
                 </p>
                 {autoSideThresholdsUnsaved && <p className="auto-side-status" role="status">Previewing these settings; save the policy to use them for new trades.</p>}
                 {!autoSideAnalysisMatchesDraft && !autoSideQuery.isError && <p className="auto-side-status" role="status">Updating the live volatility preview…</p>}
@@ -1341,22 +1345,24 @@ export function RiskPage() {
                     <strong>{autoSideQuery.data.lowerTimeframe} position</strong>
                     <span>{autoSideQuery.data.lowerPositionPercent === null
                       ? 'Unavailable'
-                      : `${autoSideQuery.data.lowerPositionPercent.toFixed(1)}% · ${autoSideQuery.data.lowerIsNeutral ? 'NEUTRAL' : 'Directional condition'}`}</span>
+                      : `${autoSideQuery.data.lowerPositionPercent.toFixed(1)}% · ${autoSideQuery.data.lowerIsAmbiguous ? 'AMBIGUOUS' : autoSideQuery.data.lowerIsNeutral ? 'NEUTRAL' : 'Directional condition'}`}</span>
                     <small>Live midpoint relative to EMA(7) highs/lows from the latest 7 completed {autoSideQuery.data.lowerTimeframe} candles.</small>
                   </div>
                   <div>
                     <strong>{autoSideQuery.data.higherTimeframe} position</strong>
                     <span>{autoSideQuery.data.higherPositionPercent === null
                       ? 'Unavailable'
-                      : `${autoSideQuery.data.higherPositionPercent.toFixed(1)}% · ${autoSideQuery.data.higherIsNeutral ? 'NEUTRAL' : 'Directional condition'}`}</span>
+                      : `${autoSideQuery.data.higherPositionPercent.toFixed(1)}% · ${autoSideQuery.data.higherIsAmbiguous ? 'AMBIGUOUS' : autoSideQuery.data.higherIsNeutral ? 'NEUTRAL' : 'Directional condition'}`}</span>
                     <small>Live midpoint relative to EMA(7) highs/lows from the latest 7 completed {autoSideQuery.data.higherTimeframe} candles.</small>
                   </div>
-                  <p className={`auto-side-consensus${autoSideQuery.data.lowerIsNeutral || autoSideQuery.data.higherIsNeutral
+                  <p className={`auto-side-consensus${autoSideQuery.data.lowerIsAmbiguous || autoSideQuery.data.higherIsAmbiguous
                     ? ' neutral'
-                    : autoSideQuery.data.approvedSides.length > 1
-                      ? ' both'
+                    : autoSideQuery.data.lowerIsNeutral || autoSideQuery.data.higherIsNeutral
+                      ? ' neutral'
                       : autoSideQuery.data.approvedSide ? ` ${autoSideQuery.data.approvedSide.toLowerCase()}` : ''}`}>
-                    {autoSideQuery.data.lowerIsNeutral || autoSideQuery.data.higherIsNeutral
+                    {autoSideQuery.data.lowerIsAmbiguous || autoSideQuery.data.higherIsAmbiguous
+                      ? `AMBIGUOUS · ${autoSideQuery.data.lowerIsAmbiguous ? autoSideQuery.data.lowerTimeframe : autoSideQuery.data.higherTimeframe} ranges overlap; entries are blocked`
+                      : autoSideQuery.data.lowerIsNeutral || autoSideQuery.data.higherIsNeutral
                       ? `NEUTRAL · ${autoSideQuery.data.lowerIsNeutral ? autoSideQuery.data.lowerTimeframe : autoSideQuery.data.higherTimeframe} position does not identify one eligible direction`
                       : autoSideQuery.data.approvedSides.length
                         ? `${autoSideQuery.data.approvedSides.join(' + ')} entries approved`

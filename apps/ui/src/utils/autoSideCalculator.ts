@@ -12,8 +12,13 @@ export type AutoSideOptimizationResult = AutoSidePositionRanges & {
   | {
     method: 'price-ranges'
     neutralSamples: number
+    ambiguousSamples: number
+    disagreeingSamples: number
     sampleCount: number
+    validationSampleCount: number
     directionalAlignmentPercent: number
+    approvalCoveragePercent: number
+    f1ScorePercent: number
     evaluatedMoves: number
     longCapturedRangePercent: number
     shortCapturedRangePercent: number
@@ -49,6 +54,10 @@ type DirectionalObservation = {
 type EvaluatedSettings = {
   settings: AutoSideFilterSettings
   neutralSamples: number
+  ambiguousSamples: number
+  disagreeingSamples: number
+  f1Score: number
+  approvalCoveragePercent: number
   directionalAlignmentPercent: number
   longCapturedRangePercent: number
   shortCapturedRangePercent: number
@@ -141,10 +150,10 @@ function directionalObservations(
   higherBands: PositionBand[],
 ): DirectionalObservation[] {
   const observations: DirectionalObservation[] = []
-  for (let index = 1; index < lowerCandles.length; index += 1) {
+  for (let index = 0; index < lowerCandles.length - 1; index += 1) {
     const candle = lowerCandles[index]
-    const previousClose = lowerCandles[index - 1].close
-    if (candle.close === previousClose) continue
+    const nextCandle = lowerCandles[index + 1]
+    if (nextCandle.close === candle.close) continue
     const lowerBand = bandAt(lowerBands, candle.closeTime)
     const higherBand = bandAt(higherBands, candle.closeTime)
     const lowerPosition = lowerBand
@@ -156,17 +165,32 @@ function directionalObservations(
     if (lowerPosition === null || higherPosition === null) continue
     observations.push({
       closeTime: candle.closeTime,
-      startPrice: previousClose,
-      endPrice: candle.close,
+      startPrice: candle.close,
+      endPrice: nextCandle.close,
       lowerPosition,
       higherPosition,
-      direction: candle.close > previousClose ? 'LONG' : 'SHORT',
+      direction: nextCandle.close > candle.close ? 'LONG' : 'SHORT',
     })
   }
   return observations
 }
 
 export function classifyAutoSidePosition(
+  position: number,
+  minimum: number,
+  maximum: number,
+): Array<'LONG' | 'SHORT'> {
+  if (!Number.isFinite(position)) return []
+  const long = 100 - maximum < position && position < 100 - minimum
+  const short = minimum < position && position < maximum
+  if (long && short) return []
+  return [
+    ...(long ? ['LONG' as const] : []),
+    ...(short ? ['SHORT' as const] : []),
+  ]
+}
+
+function matchesForPosition(
   position: number,
   minimum: number,
   maximum: number,
@@ -187,13 +211,66 @@ function validRanges(ranges: AutoSidePositionRanges): boolean {
     && ranges.higherMinPercent < ranges.higherMaxPercent
 }
 
+function isNonOverlappingRange(minimum: number, maximum: number): boolean {
+  return maximum <= 50 || minimum >= 50
+}
+
+function isSearchableSettings(settings: AutoSideFilterSettings): boolean {
+  return validRanges(settings)
+    && isNonOverlappingRange(settings.lowerMinPercent, settings.lowerMaxPercent)
+    && isNonOverlappingRange(settings.higherMinPercent, settings.higherMaxPercent)
+}
+
+function searchableRangeSeeds(
+  minimum: number,
+  maximum: number,
+): Array<[number, number]> {
+  if (minimum < 50 && maximum > 50) return [[minimum, 50], [50, maximum]]
+  const mirrored: [number, number] = [100 - maximum, 100 - minimum]
+  return [
+    [minimum, maximum],
+    ...(mirrored[0] === minimum && mirrored[1] === maximum ? [] : [mirrored]),
+  ]
+}
+
+function separateOverlappingSettings(
+  settings: AutoSideFilterSettings,
+): AutoSideFilterSettings[] {
+  const lowerRanges = searchableRangeSeeds(
+    settings.lowerMinPercent,
+    settings.lowerMaxPercent,
+  )
+  const higherRanges = searchableRangeSeeds(
+    settings.higherMinPercent,
+    settings.higherMaxPercent,
+  )
+  return lowerRanges.flatMap(([lowerMinPercent, lowerMaxPercent]) =>
+    higherRanges.map(([higherMinPercent, higherMaxPercent]) => ({
+      ...settings,
+      lowerMinPercent,
+      lowerMaxPercent,
+      higherMinPercent,
+      higherMaxPercent,
+    })),
+  )
+}
+
 function evaluateSettings(
   observations: DirectionalObservation[],
   settings: AutoSideFilterSettings,
   lowerDuration: number,
 ): EvaluatedSettings {
   let neutralSamples = 0
+  let ambiguousSamples = 0
+  let disagreeingSamples = 0
+  let approvedSamples = 0
   let alignedSamples = 0
+  let longTruePositives = 0
+  let longFalsePositives = 0
+  let longFalseNegatives = 0
+  let shortTruePositives = 0
+  let shortFalsePositives = 0
+  let shortFalseNegatives = 0
   let longCapturedRangePercent = 0
   let shortCapturedRangePercent = 0
   let activeRun: {
@@ -204,6 +281,16 @@ function evaluateSettings(
   } | null = null
 
   for (const observation of observations) {
+    const lowerMatches = matchesForPosition(
+      observation.lowerPosition,
+      settings.lowerMinPercent,
+      settings.lowerMaxPercent,
+    )
+    const higherMatches = matchesForPosition(
+      observation.higherPosition,
+      settings.higherMinPercent,
+      settings.higherMaxPercent,
+    )
     const lowerSide = classifyAutoSidePosition(
       observation.lowerPosition,
       settings.lowerMinPercent,
@@ -215,9 +302,22 @@ function evaluateSettings(
       settings.higherMaxPercent,
     )
     const approvedSides = lowerSide.filter((side) => higherSide.includes(side))
-    if (!approvedSides.length) neutralSamples += 1
-    const isAligned = approvedSides.includes(observation.direction)
+    const approvedSide = approvedSides.length === 1 ? approvedSides[0] : null
+    if (lowerMatches.length > 1 || higherMatches.length > 1) ambiguousSamples += 1
+    else if (!lowerMatches.length || !higherMatches.length) neutralSamples += 1
+    else if (!approvedSide) disagreeingSamples += 1
+    if (approvedSide) approvedSamples += 1
+    const isAligned = approvedSide === observation.direction
     if (isAligned) alignedSamples += 1
+    if (observation.direction === 'LONG') {
+      if (approvedSide === 'LONG') longTruePositives += 1
+      else longFalseNegatives += 1
+      if (approvedSide === 'SHORT') shortFalsePositives += 1
+    } else {
+      if (approvedSide === 'SHORT') shortTruePositives += 1
+      else shortFalseNegatives += 1
+      if (approvedSide === 'LONG') longFalsePositives += 1
+    }
     if (!isAligned) {
       activeRun = null
       continue
@@ -244,11 +344,21 @@ function evaluateSettings(
       shortCapturedRangePercent = Math.max(shortCapturedRangePercent, runRangePercent)
     }
   }
+  const longF1 = 2 * longTruePositives
+    / Math.max(2 * longTruePositives + longFalsePositives + longFalseNegatives, 1)
+  const shortF1 = 2 * shortTruePositives
+    / Math.max(2 * shortTruePositives + shortFalsePositives + shortFalseNegatives, 1)
   return {
     settings,
     neutralSamples,
+    ambiguousSamples,
+    disagreeingSamples,
+    f1Score: (longF1 + shortF1) / 2,
+    approvalCoveragePercent: observations.length
+      ? approvedSamples / observations.length * 100
+      : 0,
     directionalAlignmentPercent: observations.length
-      ? alignedSamples / observations.length * 100
+      ? approvedSamples ? alignedSamples / approvedSamples * 100 : 0
       : 0,
     longCapturedRangePercent,
     shortCapturedRangePercent,
@@ -256,6 +366,9 @@ function evaluateSettings(
 }
 
 function compareEvaluations(left: EvaluatedSettings, right: EvaluatedSettings): number {
+  if (Math.abs(right.f1Score - left.f1Score) > 1e-12) {
+    return right.f1Score - left.f1Score
+  }
   const leftBalanced = Math.min(left.longCapturedRangePercent, left.shortCapturedRangePercent)
   const rightBalanced = Math.min(right.longCapturedRangePercent, right.shortCapturedRangePercent)
   if (Math.abs(rightBalanced - leftBalanced) > 1e-12) return rightBalanced - leftBalanced
@@ -264,6 +377,9 @@ function compareEvaluations(left: EvaluatedSettings, right: EvaluatedSettings): 
   if (Math.abs(rightTotal - leftTotal) > 1e-12) return rightTotal - leftTotal
   if (right.directionalAlignmentPercent !== left.directionalAlignmentPercent) {
     return right.directionalAlignmentPercent - left.directionalAlignmentPercent
+  }
+  if (right.approvalCoveragePercent !== left.approvalCoveragePercent) {
+    return right.approvalCoveragePercent - left.approvalCoveragePercent
   }
   return left.neutralSamples - right.neutralSamples
 }
@@ -289,51 +405,69 @@ export async function optimizeAutoSideThresholds(
     historicalBands(lowerCandles),
     historicalBands(higherCandles),
   )
-  const hasBothDirections = observations.some(({ direction }) => direction === 'LONG')
-    && observations.some(({ direction }) => direction === 'SHORT')
-  if (!hasBothDirections) {
-    onProgress({ stage: 'Insufficient complete candles in both directions', percent: 100 })
+  const splitIndex = Math.floor(observations.length * 0.7)
+  const trainingObservations = observations.slice(0, splitIndex)
+  const validationObservations = observations.slice(splitIndex)
+  const trainingHasBothDirections = trainingObservations.some(({ direction }) => direction === 'LONG')
+    && trainingObservations.some(({ direction }) => direction === 'SHORT')
+  if (trainingObservations.length < 30 || validationObservations.length < 10 || !trainingHasBothDirections) {
+    onProgress({ stage: 'Insufficient forward-move history for validation', percent: 100 })
     return {
       ...currentSettings,
       settings: currentSettings,
       method: 'current-settings',
-      reason: `More complete ${lowerTimeframe}/${higherTimeframe} candles with both upward and downward moves are required.`,
+      reason: `More ${lowerTimeframe}/${higherTimeframe} forward candles with upward and downward moves are required for out-of-sample validation.`,
     }
   }
 
   onProgress({ stage: 'Evaluating position-range settings', percent: 10 })
   const lowerDuration = timeframeDurationMs(lowerTimeframe)
-  let best = evaluateSettings(observations, currentSettings, lowerDuration)
+  let candidates = separateOverlappingSettings(currentSettings)
+    .map((settings) => evaluateSettings(trainingObservations, settings, lowerDuration))
   let evaluations = 0
+  const totalCandidateEvaluations = 2 * VALID_RANGE_KEYS.length * 21 * candidates.length
   for (let pass = 0; pass < 2; pass += 1) {
     for (const key of VALID_RANGE_KEYS) {
-      for (let value = 0; value <= 100; value += 5) {
-        const candidateSettings = {
-          ...best.settings,
-          [key]: value,
+      candidates = candidates.map((best) => {
+        let currentBest = best
+        for (let value = 0; value <= 100; value += 5) {
+          const candidateSettings = {
+            ...currentBest.settings,
+            [key]: value,
+          }
+          evaluations += 1
+          if (!isSearchableSettings(candidateSettings)) continue
+          const candidate = evaluateSettings(trainingObservations, candidateSettings, lowerDuration)
+          if (compareEvaluations(candidate, currentBest) < 0) currentBest = candidate
         }
-        if (!validRanges(candidateSettings)) continue
-        const candidate = evaluateSettings(observations, candidateSettings, lowerDuration)
-        if (compareEvaluations(candidate, best) < 0) best = candidate
-        evaluations += 1
-      }
+        return currentBest
+      })
       onProgress({
         stage: `Evaluating ${key} candidates (${pass + 1}/2)`,
-        percent: Math.min(95, 10 + evaluations / (2 * VALID_RANGE_KEYS.length * 21) * 80),
+        percent: Math.min(95, 10 + evaluations / totalCandidateEvaluations * 80),
       })
       await yieldToBrowser()
     }
   }
+  const best = candidates.reduce((best, candidate) =>
+    compareEvaluations(candidate, best) < 0 ? candidate : best,
+  )
   onProgress({ stage: 'EMA(7) range calculation complete', percent: 100 })
+  const validation = evaluateSettings(validationObservations, best.settings, lowerDuration)
   return {
     ...best.settings,
     settings: best.settings,
     method: 'price-ranges',
-    neutralSamples: best.neutralSamples,
+    neutralSamples: validation.neutralSamples,
+    ambiguousSamples: validation.ambiguousSamples,
+    disagreeingSamples: validation.disagreeingSamples,
     sampleCount: observations.length,
-    directionalAlignmentPercent: best.directionalAlignmentPercent,
-    evaluatedMoves: observations.length,
-    longCapturedRangePercent: best.longCapturedRangePercent,
-    shortCapturedRangePercent: best.shortCapturedRangePercent,
+    validationSampleCount: validationObservations.length,
+    directionalAlignmentPercent: validation.directionalAlignmentPercent,
+    approvalCoveragePercent: validation.approvalCoveragePercent,
+    f1ScorePercent: validation.f1Score * 100,
+    evaluatedMoves: validationObservations.length,
+    longCapturedRangePercent: validation.longCapturedRangePercent,
+    shortCapturedRangePercent: validation.shortCapturedRangePercent,
   }
 }
