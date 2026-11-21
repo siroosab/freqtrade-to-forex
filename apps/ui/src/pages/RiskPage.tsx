@@ -1126,21 +1126,14 @@ export function RiskPage() {
         {chartQuery.isLoading && <p>Loading OANDA chart…</p>}
         {chartQuery.isError && <p role="alert">{chartQuery.error instanceof Error ? chartQuery.error.message : 'Risk chart data unavailable from OANDA.'}</p>}
         {form?.side === 'AUTO' && autoSideAnalysisMatchesDraft && autoSideQuery.data && <div className="auto-side-chart-legend" aria-label="Auto side chart legend">
-          <span><i className="auto-side-chart-swatch hourly" aria-hidden="true" /> {autoSideTimeframes.lower} filter</span>
-          <span><i className="auto-side-chart-swatch daily" aria-hidden="true" /> {autoSideTimeframes.higher} filter</span>
-          <span><i className="auto-side-chart-swatch daily-neutral" aria-hidden="true" /> Neutral zones</span>
-          <span><i className="auto-side-chart-swatch approved" aria-hidden="true" /> Both conditions met</span>
-          <small>Both timeframes use EMA(7) bands from 7 completed candles; amber marks positions where neither side matches.</small>
+          <span><i className="auto-side-chart-swatch long-approved" aria-hidden="true" /> LONG permitted</span>
+          <span><i className="auto-side-chart-swatch short-approved" aria-hidden="true" /> SHORT permitted</span>
         </div>}
         {chartQuery.data && <ForexChart
           data={chartQuery.data}
           activePriceGuide={selection ?? undefined}
           priceGuides={priceGuides}
           approvalZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.permissionZones : []}
-          lowerPermissionZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.lowerPermissionZones : []}
-          higherPermissionZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.higherPermissionZones : []}
-          lowerNeutralZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.lowerNeutralZones : []}
-          higherNeutralZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.higherNeutralZones : []}
           autoSideSettings={form?.side === 'AUTO' ? autoSideSettings : undefined}
           autoSidePositions={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft && autoSideQuery.data
             ? {
