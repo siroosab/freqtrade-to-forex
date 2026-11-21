@@ -3594,10 +3594,10 @@ def test_account_trailing_monitor_responds_to_volatility_direction_reversals(
             price="M",
         ):
             assert instrument == "EUR_USD"
-            if granularity in {"D", "M5"}:
+            if granularity in {"D", "H1"}:
                 candle_count = 30 if granularity == "D" else 500
                 candle_step = (
-                    timedelta(days=1) if granularity == "D" else timedelta(minutes=5)
+                    timedelta(days=1) if granularity == "D" else timedelta(hours=1)
                 )
                 start = datetime.now(UTC) - candle_step * candle_count
                 return [
@@ -3775,7 +3775,7 @@ def test_global_stop_loss_extends_once_when_daily_filter_is_neutral(
             price="M",
         ):
             step = timedelta(days=1) if granularity == "D" else timedelta(hours=1)
-            if granularity in {"D", "M5"}:
+            if granularity in {"D", "H1"}:
                 start = datetime.now(UTC) - step * count
                 return [
                     SimpleNamespace(
@@ -3930,11 +3930,11 @@ def test_non_auto_trailing_calculates_thresholds_once_without_changing_allowed_s
             price="M",
         ):
             candle_requests.append((granularity, count))
-            if granularity in {"M15", "D", "M5"}:
+            if granularity in {"M15", "D", "H1"}:
                 step = {
                     "M15": timedelta(minutes=15),
                     "D": timedelta(days=1),
-                    "M5": timedelta(minutes=5),
+                    "H1": timedelta(hours=1),
                 }[granularity]
                 start = datetime.now(UTC) - step * count
                 return [

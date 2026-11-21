@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, ROUND_UP, Decimal, InvalidOperation
@@ -13,8 +12,7 @@ import pandas as pd
 
 from freqtrade.forex.auto_side import (
     analyze_volatility_side,
-    position_ranges_from_config,
-    validate_timeframe_pair,
+    validate_volatility_threshold,
 )
 from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.market_calendar import instrument_schedule
@@ -818,49 +816,50 @@ class OandaAutoStrategyExecutor:
     ) -> dict[str, object] | None:
         allowed_side = str(risk.get("side", "NONE")).upper()
         if allowed_side == "AUTO":
-            timeframe_pair = str(risk.get("autoSideTimeframePair", "M15_H1"))
-            lower_timeframe, higher_timeframe = validate_timeframe_pair(timeframe_pair)
-            ranges = position_ranges_from_config(risk)
-            lower_raw, higher_raw = await asyncio.gather(
-                self.client.get_candles(instrument, lower_timeframe, count=500),
-                self.client.get_candles(instrument, higher_timeframe, count=500),
+            daily_threshold = validate_volatility_threshold(
+                risk.get("autoSideDailyThresholdPercent", 0),
+                "Daily threshold",
+            )
+            hourly_threshold = validate_volatility_threshold(
+                risk.get("autoSideHourlyThresholdPercent", 100),
+                "Hourly threshold",
+            )
+            daily_candles = _candle_frame(
+                await self.client.get_candles(instrument, "D", count=30)
+            )
+            hourly_candles = _candle_frame(
+                await self.client.get_candles(instrument, "H1", count=500)
             )
             analysis = analyze_volatility_side(
-                _candle_frame(lower_raw),
-                _candle_frame(higher_raw),
+                daily_candles,
+                hourly_candles,
                 float(live_price),
-                timeframe_pair,
-                lower_min_percent=ranges["lowerMinPercent"],
-                lower_max_percent=ranges["lowerMaxPercent"],
-                higher_min_percent=ranges["higherMinPercent"],
-                higher_max_percent=ranges["higherMaxPercent"],
+                daily_threshold,
+                hourly_threshold,
             )
-            approved_sides = analysis["approvedSides"]
-            if side.upper() in approved_sides:
-                return None
             approved_side = analysis["approvedSide"]
-            lower_position = analysis["lowerPositionPercent"]
-            higher_position = analysis["higherPositionPercent"]
-            ambiguous_timeframes = [
-                timeframe
-                for timeframe, is_ambiguous in (
-                    (lower_timeframe, analysis["lowerIsAmbiguous"]),
-                    (higher_timeframe, analysis["higherIsAmbiguous"]),
+            if approved_side == side.upper():
+                return None
+            daily_position = analysis["dailyPositionPercent"]
+            hourly_position = analysis["hourlyPositionPercent"]
+            daily_is_neutral = analysis["dailyIsNeutral"]
+            daily_limit = (
+                daily_threshold if side == "long" else 100 - daily_threshold
+            )
+            hourly_limit = (
+                hourly_threshold if side == "long" else 100 - hourly_threshold
+            )
+            comparison = ">" if side == "long" else "<"
+            details = (
+                f"Daily {daily_position:.1f}% is neutral because LONG and SHORT conditions overlap"
+                if daily_is_neutral and daily_position is not None
+                else (
+                    f"Daily {daily_position:.1f}% must be {comparison} {daily_limit:.1f}% "
+                    f"and hourly {hourly_position:.1f}% must be {comparison} {hourly_limit:.1f}%"
+                    if daily_position is not None and hourly_position is not None
+                    else "Daily or hourly price position is unavailable"
                 )
-                if is_ambiguous
-            ]
-            if lower_position is None or higher_position is None:
-                details = f"{lower_timeframe} or {higher_timeframe} position is unavailable"
-            elif ambiguous_timeframes:
-                details = (
-                    f"{'/'.join(ambiguous_timeframes)} LONG/SHORT ranges overlap and are ambiguous"
-                )
-            else:
-                details = (
-                    f"{lower_timeframe} position {lower_position:.1f}% and "
-                    f"{higher_timeframe} position {higher_position:.1f}% must both permit "
-                    f"the requested {side.upper()} direction"
-                )
+            )
             return {
                 "pair": pair,
                 "timeframe": timeframe,
@@ -870,24 +869,16 @@ class OandaAutoStrategyExecutor:
                 "status": "blocked",
                 "autoSideRejected": True,
                 "approvedSide": approved_side,
-                "approvedSides": approved_sides,
-                "autoSideLowerTimeframe": lower_timeframe,
-                "autoSideHigherTimeframe": higher_timeframe,
-                "autoSideLowerPositionPercent": lower_position,
-                "autoSideHigherPositionPercent": higher_position,
-                "autoSideLowerAmbiguous": analysis["lowerIsAmbiguous"],
-                "autoSideHigherAmbiguous": analysis["higherIsAmbiguous"],
-                "autoSideTimeframePair": timeframe_pair,
-                "autoSideLowerMinPercent": ranges["lowerMinPercent"],
-                "autoSideLowerMaxPercent": ranges["lowerMaxPercent"],
-                "autoSideHigherMinPercent": ranges["higherMinPercent"],
-                "autoSideHigherMaxPercent": ranges["higherMaxPercent"],
+                "autoSideDailyPositionPercent": daily_position,
+                "autoSideHourlyPositionPercent": hourly_position,
+                "autoSideDailyThresholdPercent": daily_threshold,
+                "autoSideHourlyThresholdPercent": hourly_threshold,
                 "reason": (
                     f"{pair} Auto side rejected {side} entry: {details}; "
                     + (
-                        "A filter is neutral, ambiguous, or the timeframes disagree."
-                        if approved_side is None
-                        else f"{approved_side} is approved."
+                        "Daily overlap is neutral, so no direction is approved."
+                        if daily_is_neutral
+                        else f"{approved_side or 'no unique direction'} is approved."
                     )
                 ),
             }

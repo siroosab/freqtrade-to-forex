@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import TypedDict
 
@@ -18,58 +17,15 @@ class PermissionZone(TypedDict):
 
 class VolatilitySideAnalysis(TypedDict):
     approvedSide: str | None
-    approvedSides: list[str]
-    lowerTimeframe: str
-    higherTimeframe: str
-    lowerPositionPercent: float | None
-    higherPositionPercent: float | None
-    lowerIsNeutral: bool
-    higherIsNeutral: bool
-    lowerIsAmbiguous: bool
-    higherIsAmbiguous: bool
-    lowerMinPercent: float
-    lowerMaxPercent: float
-    higherMinPercent: float
-    higherMaxPercent: float
-    lowerPermissionZones: list[PermissionZone]
-    higherPermissionZones: list[PermissionZone]
-    lowerNeutralZones: list[PermissionZone]
-    higherNeutralZones: list[PermissionZone]
-    neutralZones: list[PermissionZone]
-    # Compatibility aliases for clients that have not yet moved to generic names.
     dailyPositionPercent: float | None
     dailyIsNeutral: bool
     hourlyPositionPercent: float | None
+    dailyThresholdPercent: float
+    hourlyThresholdPercent: float
     dailyPermissionZones: list[PermissionZone]
     dailyNeutralZones: list[PermissionZone]
     hourlyPermissionZones: list[PermissionZone]
     permissionZones: list[PermissionZone]
-
-
-TIMEFRAME_PAIRS: dict[str, tuple[str, str]] = {
-    "M15_H1": ("M15", "H1"),
-    "M30_H4": ("M30", "H4"),
-    "H1_H8": ("H1", "H8"),
-    "H4_H12": ("H4", "H12"),
-}
-LEGACY_TIMEFRAME_PAIR_ALIASES = {
-    "M5_M15": "M15_H1",
-    "M15_M30": "M15_H1",
-    "M30_H1": "M15_H1",
-    "M15_H4": "M30_H4",
-    "M15_H8": "H1_H8",
-    "M15_H12": "H4_H12",
-}
-TIMEFRAME_MINUTES = {
-    "M15": 15,
-    "M30": 30,
-    "H1": 60,
-    "H4": 240,
-    "H8": 480,
-    "H12": 720,
-}
-EMA_PERIOD = 7
-POSITION_LOOKBACK = 7
 
 
 def validate_volatility_threshold(value: object, name: str) -> float:
@@ -82,49 +38,6 @@ def validate_volatility_threshold(value: object, name: str) -> float:
     if not math.isfinite(threshold) or not 0 <= threshold <= 100:
         raise ValueError(f"{name} must be a number from 0 to 100")
     return threshold
-
-
-def validate_timeframe_pair(value: object) -> tuple[str, str]:
-    if not isinstance(value, str):
-        raise ValueError(
-            "Auto side timeframe pair must be M15_H1, M30_H4, H1_H8, or H4_H12"
-        )
-    canonical_pair = LEGACY_TIMEFRAME_PAIR_ALIASES.get(value, value)
-    if canonical_pair not in TIMEFRAME_PAIRS:
-        raise ValueError(
-            "Auto side timeframe pair must be M15_H1, M30_H4, H1_H8, or H4_H12"
-        )
-    return TIMEFRAME_PAIRS[canonical_pair]
-
-
-def validate_position_ranges(
-    lower_min: object,
-    lower_max: object,
-    higher_min: object,
-    higher_max: object,
-) -> dict[str, float]:
-    ranges = {
-        "lowerMinPercent": validate_volatility_threshold(lower_min, "Lower timeframe minimum"),
-        "lowerMaxPercent": validate_volatility_threshold(lower_max, "Lower timeframe maximum"),
-        "higherMinPercent": validate_volatility_threshold(higher_min, "Higher timeframe minimum"),
-        "higherMaxPercent": validate_volatility_threshold(higher_max, "Higher timeframe maximum"),
-    }
-    if ranges["lowerMinPercent"] >= ranges["lowerMaxPercent"]:
-        raise ValueError("Lower timeframe minimum must be below its maximum")
-    if ranges["higherMinPercent"] >= ranges["higherMaxPercent"]:
-        raise ValueError("Higher timeframe minimum must be below its maximum")
-    return ranges
-
-
-def position_ranges_from_config(config: Mapping[str, object]) -> dict[str, float]:
-    legacy_minimum = config.get("autoSideShortLowPercent", 30)
-    legacy_maximum = config.get("autoSideShortHighPercent", 80)
-    return validate_position_ranges(
-        config.get("autoSideLowerMinPercent", legacy_minimum),
-        config.get("autoSideLowerMaxPercent", legacy_maximum),
-        config.get("autoSideHigherMinPercent", legacy_minimum),
-        config.get("autoSideHigherMaxPercent", legacy_maximum),
-    )
 
 
 def _ema_last(values: list[float], period: int) -> float | None:
@@ -143,51 +56,75 @@ def _position_percent(price: float, low: float, high: float) -> float | None:
     return min(100.0, max(0.0, (price - low) / (high - low) * 100))
 
 
-def _matching_sides(
-    position: float | None,
-    minimum: float,
-    maximum: float,
-) -> tuple[str, ...]:
+def _approved_side(
+    daily_position: float | None,
+    hourly_position: float | None,
+    daily_threshold: float,
+    hourly_threshold: float,
+) -> str | None:
+    if daily_position is None or hourly_position is None:
+        return None
+    if _daily_is_neutral(daily_position, daily_threshold):
+        return None
+    long_approved = (
+        daily_position > daily_threshold and hourly_position > hourly_threshold
+    )
+    short_approved = (
+        daily_position < 100 - daily_threshold
+        and hourly_position < 100 - hourly_threshold
+    )
+    if long_approved == short_approved:
+        return None
+    if long_approved:
+        return "LONG"
+    if short_approved:
+        return "SHORT"
+    return None
+
+
+def _condition_sides(position: float | None, threshold: float) -> tuple[str, ...]:
     if position is None:
         return ()
-    long = 100 - maximum < position < 100 - minimum
-    short = minimum < position < maximum
-    return tuple(side for side, matches in (("LONG", long), ("SHORT", short)) if matches)
+    sides = []
+    if position > threshold:
+        sides.append("LONG")
+    if position < 100 - threshold:
+        sides.append("SHORT")
+    return tuple(sides)
 
 
-def _condition_sides(
-    position: float | None,
-    minimum: float,
-    maximum: float,
-) -> tuple[str, ...]:
-    matches = _matching_sides(position, minimum, maximum)
-    return matches if len(matches) == 1 else ()
-
-
-def _is_neutral(position: float | None, minimum: float, maximum: float) -> bool:
-    return not _matching_sides(position, minimum, maximum)
-
-
-def _is_ambiguous(position: float | None, minimum: float, maximum: float) -> bool:
-    return len(_matching_sides(position, minimum, maximum)) > 1
-
-
-def _approved_sides(
-    lower_position: float | None,
-    higher_position: float | None,
-    ranges: dict[str, float],
-) -> list[str]:
-    lower_sides = _condition_sides(
-        lower_position,
-        ranges["lowerMinPercent"],
-        ranges["lowerMaxPercent"],
+def _daily_is_neutral(position: float | None, threshold: float) -> bool:
+    return (
+        position is not None
+        and position > threshold
+        and position < 100 - threshold
     )
-    higher_sides = _condition_sides(
-        higher_position,
-        ranges["higherMinPercent"],
-        ranges["higherMaxPercent"],
+
+
+def _daily_condition_sides(position: float | None, threshold: float) -> tuple[str, ...]:
+    if _daily_is_neutral(position, threshold):
+        return ()
+    return _condition_sides(position, threshold)
+
+
+def _calculator_trade_approved(
+    side: str,
+    daily_position: float,
+    hourly_position: float,
+    daily_threshold: int,
+    hourly_threshold: int,
+) -> bool:
+    if _daily_is_neutral(daily_position, daily_threshold):
+        return False
+    long_approved = daily_position > daily_threshold and hourly_position > hourly_threshold
+    short_approved = (
+        daily_position < 100 - daily_threshold
+        and hourly_position < 100 - hourly_threshold
     )
-    return [side for side in ("LONG", "SHORT") if side in lower_sides and side in higher_sides]
+    return long_approved != short_approved and (
+        (side == "LONG" and long_approved)
+        or (side == "SHORT" and short_approved)
+    )
 
 
 def _zones_for_sides(
@@ -198,166 +135,146 @@ def _zones_for_sides(
     zones: list[PermissionZone] = []
     for side in sides:
         active_start: pd.Timestamp | None = None
-        for timestamp, active_sides in condition_positions:
-            if side in active_sides:
+        for timestamp, sides in condition_positions:
+            if side in sides:
                 if active_start is None:
                     active_start = timestamp
             elif active_start is not None:
-                zones.append(
-                    {
-                        "side": side,
-                        "startTime": active_start.isoformat(),
-                        "endTime": timestamp.isoformat(),
-                    }
-                )
-                active_start = None
-        if active_start is not None:
-            zones.append(
-                {
+                zones.append({
                     "side": side,
                     "startTime": active_start.isoformat(),
-                    "endTime": end_time.isoformat(),
-                }
-            )
+                    "endTime": timestamp.isoformat(),
+                })
+                active_start = None
+        if active_start is not None:
+            zones.append({
+                "side": side,
+                "startTime": active_start.isoformat(),
+                "endTime": end_time.isoformat(),
+            })
     return sorted(zones, key=lambda zone: (zone["startTime"], zone["side"]))
 
 
-def _ema_position(
-    price: float,
-    highs: list[float],
-    lows: list[float],
-) -> float | None:
-    if len(highs) < POSITION_LOOKBACK or len(lows) < POSITION_LOOKBACK:
+def _daily_position(candles: pd.DataFrame, price: float) -> float | None:
+    if candles.empty:
         return None
-    ema_high = _ema_last(highs[-POSITION_LOOKBACK:], EMA_PERIOD)
-    ema_low = _ema_last(lows[-POSITION_LOOKBACK:], EMA_PERIOD)
+    recent = candles.sort_values("date").tail(7)
+    highs = pd.to_numeric(recent["high"], errors="coerce")
+    lows = pd.to_numeric(recent["low"], errors="coerce")
+    if highs.isna().any() or lows.isna().any():
+        raise ValueError("Daily candles contain invalid high or low prices")
+    return _position_percent(price, float(lows.min()), float(highs.max()))
+
+
+def _hourly_position(candles: pd.DataFrame, price: float) -> float | None:
+    if candles.empty:
+        return None
+    recent = candles.sort_values("date").tail(30)
+    highs = pd.to_numeric(recent["high"], errors="coerce").tolist()
+    lows = pd.to_numeric(recent["low"], errors="coerce").tolist()
+    if any(pd.isna(value) for value in (*highs, *lows)):
+        raise ValueError("Hourly candles contain invalid high or low prices")
+    ema_high = _ema_last([float(value) for value in highs], 4)
+    ema_low = _ema_last([float(value) for value in lows], 4)
     if ema_high is None or ema_low is None:
         return None
     return _position_percent(price, ema_low, ema_high)
 
 
-def _position_from_candles(candles: pd.DataFrame, price: float) -> float | None:
-    if candles.empty:
-        return None
-    recent = candles.sort_values("date").tail(POSITION_LOOKBACK)
-    highs = pd.to_numeric(recent["high"], errors="coerce").tolist()
-    lows = pd.to_numeric(recent["low"], errors="coerce").tolist()
-    if any(pd.isna(value) for value in (*highs, *lows)):
-        raise ValueError("Position candles contain invalid high or low prices")
-    return _ema_position(
-        price,
-        [float(value) for value in highs],
-        [float(value) for value in lows],
-    )
-
-
 def _historical_permission_zones(
-    lower_candles: pd.DataFrame,
-    higher_candles: pd.DataFrame,
-    lower_timeframe: str,
-    higher_timeframe: str,
-    ranges: dict[str, float],
+    daily_candles: pd.DataFrame,
+    hourly_candles: pd.DataFrame,
+    daily_threshold: float,
+    hourly_threshold: float,
 ) -> dict[str, list[PermissionZone]]:
-    empty = {
-        "lower": [],
-        "higher": [],
-        "lowerNeutral": [],
-        "higherNeutral": [],
-        "approved": [],
-    }
-    if lower_candles.empty or higher_candles.empty:
-        return empty
+    if daily_candles.empty or hourly_candles.empty:
+        return {
+            "daily": [],
+            "dailyNeutral": [],
+            "hourly": [],
+            "approved": [],
+        }
 
-    lower = lower_candles.sort_values("date").reset_index(drop=True)
-    higher = higher_candles.sort_values("date").reset_index(drop=True)
-    lower_dates = pd.to_datetime(lower["date"], utc=True)
-    higher_dates = pd.to_datetime(higher["date"], utc=True)
-    lower_highs = pd.to_numeric(lower["high"], errors="coerce")
-    lower_lows = pd.to_numeric(lower["low"], errors="coerce")
-    lower_closes = pd.to_numeric(lower["close"], errors="coerce")
-    higher_highs = pd.to_numeric(higher["high"], errors="coerce")
-    higher_lows = pd.to_numeric(higher["low"], errors="coerce")
-    if any(
-        series.isna().any()
-        for series in (lower_highs, lower_lows, lower_closes, higher_highs, higher_lows)
-    ):
-        raise ValueError("Position candles contain invalid prices")
+    daily = daily_candles.sort_values("date").reset_index(drop=True)
+    hourly = hourly_candles.sort_values("date").reset_index(drop=True)
+    daily_dates = pd.to_datetime(daily["date"], utc=True)
+    hourly_dates = pd.to_datetime(hourly["date"], utc=True)
+    daily_highs = pd.to_numeric(daily["high"], errors="coerce")
+    daily_lows = pd.to_numeric(daily["low"], errors="coerce")
+    hourly_highs = pd.to_numeric(hourly["high"], errors="coerce")
+    hourly_lows = pd.to_numeric(hourly["low"], errors="coerce")
+    hourly_closes = pd.to_numeric(hourly["close"], errors="coerce")
+    if daily_highs.isna().any() or daily_lows.isna().any():
+        raise ValueError("Daily candles contain invalid high or low prices")
+    if hourly_highs.isna().any() or hourly_lows.isna().any() or hourly_closes.isna().any():
+        raise ValueError("Hourly candles contain invalid prices")
 
-    lower_duration = pd.Timedelta(minutes=TIMEFRAME_MINUTES[lower_timeframe])
-    higher_duration = pd.Timedelta(minutes=TIMEFRAME_MINUTES[higher_timeframe])
-    lower_close_times = lower_dates + lower_duration
-    higher_close_times = higher_dates + higher_duration
-    lower_positions: list[tuple[pd.Timestamp, tuple[str, ...]]] = []
-    higher_positions: list[tuple[pd.Timestamp, tuple[str, ...]]] = []
-    lower_neutral: list[tuple[pd.Timestamp, tuple[str, ...]]] = []
-    higher_neutral: list[tuple[pd.Timestamp, tuple[str, ...]]] = []
-    approvals: list[tuple[pd.Timestamp, tuple[str, ...]]] = []
-
-    for index, close_time in enumerate(lower_close_times):
-        lower_start = index + 1 - POSITION_LOOKBACK
-        higher_end = int((higher_close_times <= close_time).sum())
-        higher_start = higher_end - POSITION_LOOKBACK
-        if lower_start < 0 or higher_start < 0:
+    positions: list[
+        tuple[pd.Timestamp, tuple[str, ...], bool, tuple[str, ...], str | None]
+    ] = []
+    for index, timestamp in enumerate(hourly_dates):
+        completed_daily = daily_dates + pd.Timedelta(days=1) <= timestamp
+        daily_indices = daily.index[completed_daily][-7:]
+        if not len(daily_indices):
             continue
-        price = float(lower_closes.iloc[index])
-        lower_position = _ema_position(
-            price,
-            [float(value) for value in lower_highs.iloc[lower_start : index + 1]],
-            [float(value) for value in lower_lows.iloc[lower_start : index + 1]],
+        daily_position = _position_percent(
+            float(hourly_closes.iloc[index]),
+            float(daily_lows.iloc[daily_indices].min()),
+            float(daily_highs.iloc[daily_indices].max()),
         )
-        higher_position = _ema_position(
-            price,
-            [float(value) for value in higher_highs.iloc[higher_start:higher_end]],
-            [float(value) for value in higher_lows.iloc[higher_start:higher_end]],
+        start = max(0, index - 29)
+        ema_high = _ema_last(
+            [float(value) for value in hourly_highs.iloc[start:index + 1]],
+            4,
         )
-        if lower_position is None or higher_position is None:
-            continue
-        lower_sides = _condition_sides(
-            lower_position,
-            ranges["lowerMinPercent"],
-            ranges["lowerMaxPercent"],
+        ema_low = _ema_last(
+            [float(value) for value in hourly_lows.iloc[start:index + 1]],
+            4,
         )
-        higher_sides = _condition_sides(
-            higher_position,
-            ranges["higherMinPercent"],
-            ranges["higherMaxPercent"],
+        hourly_position = (
+            _position_percent(float(hourly_closes.iloc[index]), ema_low, ema_high)
+            if ema_high is not None and ema_low is not None
+            else None
         )
-        lower_positions.append((close_time, lower_sides))
-        higher_positions.append((close_time, higher_sides))
-        lower_neutral.append(
-            (
-                close_time,
-                ("NEUTRAL",)
-                if _is_neutral(
-                    lower_position,
-                    ranges["lowerMinPercent"],
-                    ranges["lowerMaxPercent"],
-                )
-                else (),
-            )
-        )
-        higher_neutral.append(
-            (
-                close_time,
-                ("NEUTRAL",)
-                if _is_neutral(
-                    higher_position,
-                    ranges["higherMinPercent"],
-                    ranges["higherMaxPercent"],
-                )
-                else (),
-            )
-        )
-        approved_sides = tuple(side for side in lower_sides if side in higher_sides)
-        approvals.append((close_time, approved_sides))
+        positions.append((
+            timestamp + pd.Timedelta(hours=1),
+            _daily_condition_sides(daily_position, daily_threshold),
+            _daily_is_neutral(daily_position, daily_threshold),
+            _condition_sides(hourly_position, hourly_threshold),
+            _approved_side(
+                daily_position,
+                hourly_position,
+                daily_threshold,
+                hourly_threshold,
+            ),
+        ))
 
-    end_time = lower_close_times.iloc[-1]
+    end_time = hourly_dates.iloc[-1] + pd.Timedelta(hours=1)
+
     return {
-        "lower": _zones_for_sides(lower_positions, end_time),
-        "higher": _zones_for_sides(higher_positions, end_time),
-        "lowerNeutral": _zones_for_sides(lower_neutral, end_time, ("NEUTRAL",)),
-        "higherNeutral": _zones_for_sides(higher_neutral, end_time, ("NEUTRAL",)),
-        "approved": _zones_for_sides(approvals, end_time),
+        "daily": _zones_for_sides(
+            [(timestamp, sides) for timestamp, sides, _, _, _ in positions],
+            end_time,
+        ),
+        "dailyNeutral": _zones_for_sides(
+            [
+                (timestamp, ("NEUTRAL",) if is_neutral else ())
+                for timestamp, _, is_neutral, _, _ in positions
+            ],
+            end_time,
+            ("NEUTRAL",),
+        ),
+        "hourly": _zones_for_sides(
+            [(timestamp, sides) for timestamp, _, _, sides, _ in positions],
+            end_time,
+        ),
+        "approved": _zones_for_sides(
+            [
+                (timestamp, (side,) if side is not None else ())
+                for timestamp, _, _, _, side in positions
+            ],
+            end_time,
+        ),
     }
 
 
@@ -377,141 +294,274 @@ def _extend_live_zones(
         if last_zone is not None and last_zone["endTime"] == start_iso:
             last_zone["endTime"] = end_iso
         else:
-            zones.append(
-                {
-                    "side": side,
-                    "startTime": start_iso,
-                    "endTime": end_iso,
-                }
-            )
+            zones.append({
+                "side": side,
+                "startTime": start_iso,
+                "endTime": end_iso,
+            })
 
 
 def analyze_volatility_side(
-    lower_candles: pd.DataFrame,
-    higher_candles: pd.DataFrame,
+    daily_candles: pd.DataFrame,
+    hourly_candles: pd.DataFrame,
     latest_price: float,
-    timeframe_pair: object = "M15_H1",
-    lower_min_percent: object = 30,
-    lower_max_percent: object = 80,
-    higher_min_percent: object = 30,
-    higher_max_percent: object = 80,
+    daily_threshold: object = 0,
+    hourly_threshold: object = 100,
 ) -> VolatilitySideAnalysis:
-    if not isinstance(timeframe_pair, str):
-        raise ValueError("Auto side timeframe pair must be a supported string")
-    lower_timeframe, higher_timeframe = validate_timeframe_pair(timeframe_pair)
-    ranges = validate_position_ranges(
-        lower_min_percent,
-        lower_max_percent,
-        higher_min_percent,
-        higher_max_percent,
-    )
+    daily_limit = validate_volatility_threshold(daily_threshold, "Daily threshold")
+    hourly_limit = validate_volatility_threshold(hourly_threshold, "Hourly threshold")
     if not math.isfinite(latest_price) or latest_price <= 0:
         raise ValueError("Live market price must be a positive finite number")
 
-    lower_position = _position_from_candles(lower_candles, latest_price)
-    higher_position = _position_from_candles(higher_candles, latest_price)
-    lower_neutral = _is_neutral(
-        lower_position,
-        ranges["lowerMinPercent"],
-        ranges["lowerMaxPercent"],
+    daily_position = _daily_position(daily_candles, latest_price)
+    hourly_position = _hourly_position(hourly_candles, latest_price)
+    daily_is_neutral = _daily_is_neutral(daily_position, daily_limit)
+    approved_side = _approved_side(
+        daily_position,
+        hourly_position,
+        daily_limit,
+        hourly_limit,
     )
-    higher_neutral = _is_neutral(
-        higher_position,
-        ranges["higherMinPercent"],
-        ranges["higherMaxPercent"],
-    )
-    lower_ambiguous = _is_ambiguous(
-        lower_position,
-        ranges["lowerMinPercent"],
-        ranges["lowerMaxPercent"],
-    )
-    higher_ambiguous = _is_ambiguous(
-        higher_position,
-        ranges["higherMinPercent"],
-        ranges["higherMaxPercent"],
-    )
-    approved_sides = _approved_sides(lower_position, higher_position, ranges)
-    approved_side = approved_sides[0] if len(approved_sides) == 1 else None
     historical_zones = _historical_permission_zones(
-        lower_candles,
-        higher_candles,
-        lower_timeframe,
-        higher_timeframe,
-        ranges,
+        daily_candles,
+        hourly_candles,
+        daily_limit,
+        hourly_limit,
     )
-    if not lower_candles.empty:
-        latest_lower = pd.to_datetime(
-            lower_candles.sort_values("date")["date"].iloc[-1],
+    if not hourly_candles.empty:
+        latest_hour = pd.to_datetime(
+            hourly_candles.sort_values("date")["date"].iloc[-1],
             utc=True,
         )
-        lower_duration = pd.Timedelta(minutes=TIMEFRAME_MINUTES[lower_timeframe])
-        live_start = latest_lower + lower_duration
+        live_start = latest_hour + pd.Timedelta(hours=1)
         live_end = max(
             live_start,
-            pd.Timestamp(datetime.now(UTC) + timedelta(minutes=TIMEFRAME_MINUTES[lower_timeframe])),
-        )
-        lower_sides = _condition_sides(
-            lower_position,
-            ranges["lowerMinPercent"],
-            ranges["lowerMaxPercent"],
+            pd.Timestamp(datetime.now(UTC) + timedelta(hours=1)),
         )
         _extend_live_zones(
-            historical_zones["lower"],
-            lower_sides,
-            live_start,
-            live_end,
-        )
-        higher_sides = _condition_sides(
-            higher_position,
-            ranges["higherMinPercent"],
-            ranges["higherMaxPercent"],
-        )
-        _extend_live_zones(
-            historical_zones["higher"],
-            higher_sides,
+            historical_zones["daily"],
+            _daily_condition_sides(daily_position, daily_limit),
             live_start,
             live_end,
         )
         _extend_live_zones(
-            historical_zones["lowerNeutral"],
-            ("NEUTRAL",) if lower_neutral else (),
+            historical_zones["dailyNeutral"],
+            ("NEUTRAL",) if _daily_is_neutral(daily_position, daily_limit) else (),
             live_start,
             live_end,
         )
         _extend_live_zones(
-            historical_zones["higherNeutral"],
-            ("NEUTRAL",) if higher_neutral else (),
+            historical_zones["hourly"],
+            _condition_sides(hourly_position, hourly_limit),
             live_start,
             live_end,
         )
         _extend_live_zones(
             historical_zones["approved"],
-            tuple(approved_sides),
+            (approved_side,) if approved_side is not None else (),
             live_start,
             live_end,
         )
     return {
         "approvedSide": approved_side,
-        "approvedSides": approved_sides,
-        "lowerTimeframe": lower_timeframe,
-        "higherTimeframe": higher_timeframe,
-        "lowerPositionPercent": lower_position,
-        "higherPositionPercent": higher_position,
-        "lowerIsNeutral": lower_neutral,
-        "higherIsNeutral": higher_neutral,
-        "lowerIsAmbiguous": lower_ambiguous,
-        "higherIsAmbiguous": higher_ambiguous,
-        **ranges,
-        "lowerPermissionZones": historical_zones["lower"],
-        "higherPermissionZones": historical_zones["higher"],
-        "lowerNeutralZones": historical_zones["lowerNeutral"],
-        "higherNeutralZones": historical_zones["higherNeutral"],
-        "neutralZones": historical_zones["higherNeutral"],
-        "dailyPositionPercent": higher_position,
-        "dailyIsNeutral": higher_neutral,
-        "hourlyPositionPercent": lower_position,
-        "dailyPermissionZones": historical_zones["higher"],
-        "dailyNeutralZones": historical_zones["higherNeutral"],
-        "hourlyPermissionZones": historical_zones["lower"],
+        "dailyPositionPercent": daily_position,
+        "dailyIsNeutral": daily_is_neutral,
+        "hourlyPositionPercent": hourly_position,
+        "dailyThresholdPercent": daily_limit,
+        "hourlyThresholdPercent": hourly_limit,
+        "dailyPermissionZones": historical_zones["daily"],
+        "dailyNeutralZones": historical_zones["dailyNeutral"],
+        "hourlyPermissionZones": historical_zones["hourly"],
         "permissionZones": historical_zones["approved"],
     }
+
+
+def optimize_auto_side_thresholds(
+    signals: list[dict[str, object]],
+    daily_candles: pd.DataFrame,
+    hourly_candles: pd.DataFrame,
+) -> tuple[int, int]:
+    """Choose daily/hourly thresholds using the same split and score as the Risk calculator."""
+    daily = daily_candles.sort_values("date").reset_index(drop=True)
+    hourly = hourly_candles.sort_values("date").reset_index(drop=True)
+    if daily.empty or hourly.empty:
+        raise ValueError("Calculator needs daily and hourly candles")
+
+    daily_times = pd.to_datetime(daily["date"], utc=True) + pd.Timedelta(days=1)
+    hourly_times = pd.to_datetime(hourly["date"], utc=True) + pd.Timedelta(hours=1)
+    daily_high = pd.to_numeric(daily["high"], errors="coerce")
+    daily_low = pd.to_numeric(daily["low"], errors="coerce")
+    hourly_high = pd.to_numeric(hourly["high"], errors="coerce")
+    hourly_low = pd.to_numeric(hourly["low"], errors="coerce")
+    hourly_close = pd.to_numeric(hourly["close"], errors="coerce")
+    if any(
+        series.isna().any()
+        for series in (daily_high, daily_low, hourly_high, hourly_low, hourly_close)
+    ):
+        raise ValueError("Calculator candle history contains invalid prices")
+
+    ordered_signals = []
+    for index, signal in enumerate(signals):
+        if signal.get("signalType") not in {
+            "entry_long",
+            "entry_short",
+            "exit_long",
+            "exit_short",
+        }:
+            continue
+        try:
+            timestamp = pd.to_datetime(
+                signal.get("signalTime", signal.get("time")),
+                utc=True,
+            )
+        except (OverflowError, TypeError, ValueError):
+            continue
+        if pd.isna(timestamp):
+            continue
+        ordered_signals.append((signal, timestamp, index))
+    ordered_signals.sort(key=lambda item: (item[1], item[2]))
+    trades: list[dict[str, float | str]] = []
+    open_trade: dict[str, float | str] | None = None
+
+    def historical_position(
+        price: float,
+        timestamp: pd.Timestamp,
+        period: str,
+    ) -> float | None:
+        dates = daily_times if period == "daily" else hourly_times
+        end = int((dates <= timestamp).sum())
+        lookback = 7 if period == "daily" else 30
+        if end < lookback:
+            return None
+        start = end - lookback
+        if period == "daily":
+            return _position_percent(
+                price,
+                float(daily_low.iloc[start:end].min()),
+                float(daily_high.iloc[start:end].max()),
+            )
+        ema_high = _ema_last([float(value) for value in hourly_high.iloc[start:end]], 4)
+        ema_low = _ema_last([float(value) for value in hourly_low.iloc[start:end]], 4)
+        return (
+            _position_percent(price, ema_low, ema_high)
+            if ema_high is not None and ema_low is not None
+            else None
+        )
+
+    def close_trade(price: float) -> None:
+        nonlocal open_trade
+        if open_trade is not None and math.isfinite(price) and price > 0:
+            entry_price = float(open_trade["entryPrice"])
+            result = (
+                (price / entry_price - 1) * 100
+                if open_trade["side"] == "LONG"
+                else (entry_price - price) / entry_price * 100
+            )
+            if math.isfinite(result) and result != 0:
+                trades.append({**open_trade, "returnPercent": result})
+        open_trade = None
+
+    for signal, timestamp, _ in ordered_signals:
+        signal_type = signal["signalType"]
+        try:
+            price = float(signal.get("price", float("nan")))
+        except (TypeError, ValueError):
+            continue
+        if signal_type in {"entry_long", "entry_short"}:
+            if signal.get("repeat") is True or not math.isfinite(price) or price <= 0:
+                continue
+            close_trade(price)
+            daily_position = historical_position(price, timestamp, "daily")
+            hourly_position = historical_position(price, timestamp, "hourly")
+            if daily_position is None or hourly_position is None:
+                continue
+            open_trade = {
+                "side": "LONG" if signal_type == "entry_long" else "SHORT",
+                "entryPrice": price,
+                "entryTime": timestamp.isoformat(),
+                "dailyPosition": daily_position,
+                "hourlyPosition": hourly_position,
+            }
+            continue
+        exit_side = "LONG" if signal_type == "exit_long" else "SHORT"
+        if (
+            open_trade is not None
+            and open_trade["side"] == exit_side
+            and timestamp > pd.Timestamp(str(open_trade["entryTime"]))
+        ):
+            close_trade(price)
+
+    split_index = int(len(trades) * 0.75)
+    training = trades[:split_index]
+    validation = trades[split_index:]
+
+    def validate_split(split: list[dict[str, float | str]]) -> None:
+        if not any(float(trade["returnPercent"]) > 0 for trade in split) or not any(
+            float(trade["returnPercent"]) < 0 for trade in split
+        ):
+            raise ValueError(
+                "Calculator needs winning and losing completed signals in both "
+                "the training and validation periods"
+            )
+
+    validate_split(training)
+    validate_split(validation)
+
+    def score(
+        split: list[dict[str, float | str]],
+        daily_threshold: int,
+        hourly_threshold: int,
+    ) -> tuple[float, int, int, int]:
+        losing = winning = filtered_losing = retained_winning = correct = 0
+        for trade in split:
+            daily_position = float(trade["dailyPosition"])
+            hourly_position = float(trade["hourlyPosition"])
+            approved = _calculator_trade_approved(
+                str(trade["side"]),
+                daily_position,
+                hourly_position,
+                daily_threshold,
+                hourly_threshold,
+            )
+            is_winner = float(trade["returnPercent"]) > 0
+            if is_winner:
+                winning += 1
+                retained_winning += int(approved)
+                correct += int(approved)
+            else:
+                losing += 1
+                filtered_losing += int(not approved)
+                correct += int(not approved)
+        balanced_accuracy = (filtered_losing / losing + retained_winning / winning) / 2 * 100
+        return balanced_accuracy, correct, daily_threshold + hourly_threshold, daily_threshold
+
+    candidates = {
+        (daily_threshold, hourly_threshold)
+        for daily_threshold in range(0, 101, 5)
+        for hourly_threshold in range(0, 101, 5)
+    }
+
+    def candidate_key(candidate: tuple[int, int]) -> tuple[float, int, int, int, int]:
+        balanced_accuracy, correct, threshold_sum, daily_threshold = score(training, *candidate)
+        return (
+            -balanced_accuracy,
+            -correct,
+            threshold_sum,
+            daily_threshold,
+            candidate[1],
+        )
+
+    def best_candidate(values: set[tuple[int, int]]) -> tuple[int, int]:
+        return min(
+            values,
+            key=candidate_key,
+        )
+
+    coarse_best = sorted(candidates, key=candidate_key)[:5]
+    for daily_threshold, hourly_threshold in coarse_best:
+        for daily_candidate in range(max(0, daily_threshold - 5), min(100, daily_threshold + 5) + 1):
+            for hourly_candidate in range(max(0, hourly_threshold - 5), min(100, hourly_threshold + 5) + 1):
+                candidates.add((daily_candidate, hourly_candidate))
+    best = best_candidate(candidates)
+    score(validation, *best)
+    return best

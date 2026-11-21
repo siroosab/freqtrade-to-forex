@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ForexChart } from '../components/ForexChart'
 import { ChartDataControls } from '../components/ChartDataControls'
 import { chartCandleCount, chartTimeframeFromStrategy } from '../components/chartOptions'
@@ -16,9 +16,6 @@ import {
   getPortfolioRiskSummary,
   savePortfolioRiskConfig,
   getSetupStatus,
-  type AutoSideFilterSettings,
-  type AutoSidePositionRanges,
-  type AutoSideTimeframePair,
   type PortfolioRiskConfig,
   saveRiskConfig,
   getStrategyReview,
@@ -33,23 +30,6 @@ import type { ForexChartData } from '../components/ForexChart'
 
 type ProtectionMode = 'price' | 'percent' | 'pips'
 type ProtectedValue = 'stopLoss' | 'takeProfit' | 'averageEntry'
-const AUTO_SIDE_TIMEFRAME_PAIRS: Array<{
-  value: AutoSideTimeframePair
-  lower: string
-  higher: string
-  label: string
-}> = [
-  { value: 'M15_H1', lower: 'M15', higher: 'H1', label: '15m + 1h' },
-  { value: 'M30_H4', lower: 'M30', higher: 'H4', label: '30m + 4h' },
-  { value: 'H1_H8', lower: 'H1', higher: 'H8', label: '1h + 8h' },
-  { value: 'H4_H12', lower: 'H4', higher: 'H12', label: '4h + 12h' },
-]
-const AUTO_SIDE_DEFAULT_RANGES: AutoSidePositionRanges = {
-  lowerMinPercent: 30,
-  lowerMaxPercent: 80,
-  higherMinPercent: 30,
-  higherMaxPercent: 80,
-}
 const ENTRY_PRICE_SOURCES: Array<{
   value: PortfolioRiskConfig['entryPriceSource']
   label: string
@@ -61,76 +41,6 @@ const ENTRY_PRICE_SOURCES: Array<{
 type ApprovedHyperopt = NonNullable<
   NonNullable<StrategyReview['approvedRevision']>['hyperopt']
 >
-
-function autoSideSettingsFromConfig(form?: RiskConfig): AutoSideFilterSettings {
-  const legacyMinimum = form?.autoSideShortLowPercent
-  const legacyMaximum = form?.autoSideShortHighPercent
-  return {
-    timeframePair: form?.autoSideTimeframePair ?? 'M15_H1',
-    lowerMinPercent: form?.autoSideLowerMinPercent ?? legacyMinimum ?? AUTO_SIDE_DEFAULT_RANGES.lowerMinPercent,
-    lowerMaxPercent: form?.autoSideLowerMaxPercent ?? legacyMaximum ?? AUTO_SIDE_DEFAULT_RANGES.lowerMaxPercent,
-    higherMinPercent: form?.autoSideHigherMinPercent ?? legacyMinimum ?? AUTO_SIDE_DEFAULT_RANGES.higherMinPercent,
-    higherMaxPercent: form?.autoSideHigherMaxPercent ?? legacyMaximum ?? AUTO_SIDE_DEFAULT_RANGES.higherMaxPercent,
-  }
-}
-
-function AutoSidePositionRangeControl({
-  timeframe,
-  minimum,
-  maximum,
-  onMinimumChange,
-  onMaximumChange,
-}: {
-  timeframe: string
-  minimum: number
-  maximum: number
-  onMinimumChange: (value: number) => void
-  onMaximumChange: (value: number) => void
-}) {
-  const rangeStyle = {
-    '--range-start': `${minimum}%`,
-    '--range-end': `${maximum}%`,
-  } as CSSProperties
-  return (
-    <fieldset className="auto-side-range-control">
-      <legend>{timeframe} position range</legend>
-      <div className="auto-side-range-values">
-        <span>0%</span>
-        <output>{minimum}% – {maximum}%</output>
-        <span>100%</span>
-      </div>
-      <div className="auto-side-dual-range" style={rangeStyle}>
-        <span className="auto-side-range-track" aria-hidden="true" />
-        <span className="auto-side-range-selection" aria-hidden="true" />
-        <input
-          type="range"
-          min="0"
-          max={maximum - 1}
-          step="1"
-          value={minimum}
-          aria-label={`${timeframe} position range minimum`}
-          aria-valuetext={`Minimum ${minimum} percent`}
-          onChange={(event) => onMinimumChange(Number(event.target.value))}
-        />
-        <input
-          type="range"
-          min={minimum + 1}
-          max="100"
-          step="1"
-          value={maximum}
-          aria-label={`${timeframe} position range maximum`}
-          aria-valuetext={`Maximum ${maximum} percent`}
-          onChange={(event) => onMaximumChange(Number(event.target.value))}
-        />
-      </div>
-      <small><strong>SHORT:</strong> {minimum}% &lt; {timeframe} position &lt; {maximum}%</small>
-      <small><strong>LONG:</strong> {100 - maximum}% &lt; {timeframe} position &lt; {100 - minimum}%</small>
-      <small>{minimum < 50 && maximum > 50
-        ? 'AMBIGUOUS: these ranges overlap, so neither LONG nor SHORT is allowed.'
-        : 'If neither rule matches, this timeframe is neutral.'} Keep the range entirely below or above 50% to prevent overlap.</small>
-    </fieldset>
-  )
-}
 
 function resolvePrice(
   value: string | null,
@@ -292,6 +202,18 @@ export function RiskPage() {
     refetchInterval: 30000,
     enabled: !setupQuery.isLoading && Boolean(selectedPair),
   })
+  const volatilityQuery = useQuery({
+    queryKey: ['risk-volatility', selectedPair],
+    queryFn: () => getOrdersChart(selectedPair, 'D', 30),
+    refetchInterval: 300000,
+    enabled: Boolean(selectedPair),
+  })
+  const hourlyVolatilityQuery = useQuery({
+    queryKey: ['risk-hourly-volatility', selectedPair],
+    queryFn: () => getOrdersChart(selectedPair, 'H1', 30),
+    refetchInterval: 60000,
+    enabled: Boolean(selectedPair),
+  })
   const quoteQuery = useQuery({
     queryKey: ['risk-live-quote', selectedPair],
     queryFn: () => getMarketQuote(selectedPair),
@@ -306,17 +228,20 @@ export function RiskPage() {
     retry: false,
   })
   const [formDrafts, setFormDrafts] = useState<Record<string, RiskConfig>>({})
+  const [autoSideBalanceByPair, setAutoSideBalanceByPair] = useState<Record<string, number>>({})
+  const autoSideBalance = autoSideBalanceByPair[selectedPair] ?? 0
   const [portfolioControlsExpanded, setPortfolioControlsExpanded] = useState(false)
   const saveMutation = useMutation({
     mutationFn: saveRiskConfig,
     onSuccess: async (savedConfig) => {
       setFormDrafts((current) => ({ ...current, [savedConfig.pair]: savedConfig }))
+      setAutoSideBalanceByPair((current) => ({ ...current, [savedConfig.pair]: 0 }))
       queryClient.setQueryData(['risk-config', savedConfig.pair], savedConfig)
       await queryClient.invalidateQueries({
         queryKey: ['risk-config', savedConfig.pair],
       })
       await queryClient.invalidateQueries({
-        queryKey: ['risk-auto-side-m5', savedConfig.pair],
+        queryKey: ['risk-auto-side', savedConfig.pair],
       })
     },
   })
@@ -370,81 +295,76 @@ export function RiskPage() {
     ? configQuery.data
     : null
   const rawForm = formDrafts[selectedPair] ?? pairConfig
-  const form = rawForm
-  const autoSideSettings = useMemo(
-    () => autoSideSettingsFromConfig(form),
-    [form],
-  )
-  const autoSideTimeframes = AUTO_SIDE_TIMEFRAME_PAIRS.find(
-    (option) => option.value === autoSideSettings.timeframePair,
-  ) ?? AUTO_SIDE_TIMEFRAME_PAIRS[0]
-  const autoSideSettingsMatch = (left: AutoSideFilterSettings | undefined, right: AutoSideFilterSettings) =>
-    Boolean(left
-      && left.timeframePair === right.timeframePair
-      && left.lowerMinPercent === right.lowerMinPercent
-      && left.lowerMaxPercent === right.lowerMaxPercent
-      && left.higherMinPercent === right.higherMinPercent
-      && left.higherMaxPercent === right.higherMaxPercent)
-  const [analysisRequest, setAnalysisRequest] = useState({
+  const form = rawForm?.side === 'AUTO'
+    ? {
+      ...rawForm,
+      autoSideDailyThresholdPercent: Math.max(0, Math.min(100, rawForm.autoSideDailyThresholdPercent ?? 0)),
+      autoSideHourlyThresholdPercent: Math.max(0, Math.min(100, rawForm.autoSideHourlyThresholdPercent ?? 100)),
+    }
+    : rawForm
+  const autoSideDailyThreshold = form?.autoSideDailyThresholdPercent ?? 0
+  const autoSideHourlyThreshold = form?.autoSideHourlyThresholdPercent ?? 100
+  const [analysisThresholds, setAnalysisThresholds] = useState({
     pair: '',
-    settings: {
-      timeframePair: 'M15_H1',
-      ...AUTO_SIDE_DEFAULT_RANGES,
-    } as AutoSideFilterSettings,
+    daily: 0,
+    hourly: 100,
   })
   useEffect(() => {
     if (form?.side !== 'AUTO') return
     const timeout = window.setTimeout(() => {
-      setAnalysisRequest({
+      setAnalysisThresholds({
         pair: selectedPair,
-        settings: autoSideSettings,
+        daily: autoSideDailyThreshold,
+        hourly: autoSideHourlyThreshold,
       })
     }, 250)
     return () => window.clearTimeout(timeout)
-  }, [selectedPair, form?.side, autoSideSettings])
-  const lowerVolatilityQuery = useQuery({
-    queryKey: ['risk-volatility', selectedPair, autoSideTimeframes.lower],
-    queryFn: () => getOrdersChart(selectedPair, autoSideTimeframes.lower, 30),
-    refetchInterval: autoSideTimeframes.lower === 'M5' ? 60000 : 180000,
-    enabled: Boolean(selectedPair),
-  })
-  const higherVolatilityQuery = useQuery({
-    queryKey: ['risk-volatility', selectedPair, autoSideTimeframes.higher],
-    queryFn: () => getOrdersChart(selectedPair, autoSideTimeframes.higher, 30),
-    refetchInterval: 300000,
-    enabled: Boolean(selectedPair),
-  })
+  }, [selectedPair, form?.side, autoSideDailyThreshold, autoSideHourlyThreshold])
   const autoSideQuery = useQuery({
-    queryKey: ['risk-auto-side', selectedPair, analysisRequest.settings],
-    queryFn: () => getVolatilitySideAnalysis(selectedPair, analysisRequest.settings),
-    enabled: form?.side === 'AUTO' && analysisRequest.pair === selectedPair && Boolean(selectedPair),
+    queryKey: ['risk-auto-side', selectedPair, analysisThresholds.daily, analysisThresholds.hourly],
+    queryFn: () => getVolatilitySideAnalysis(
+      selectedPair,
+      analysisThresholds.daily,
+      analysisThresholds.hourly,
+    ),
+    enabled: form?.side === 'AUTO' && analysisThresholds.pair === selectedPair && Boolean(selectedPair),
     refetchInterval: 15000,
     staleTime: 0,
     refetchOnWindowFocus: false,
     retry: false,
   })
-  const autoSideRequestMatchesDraft = analysisRequest.pair === selectedPair
-    && autoSideSettingsMatch(analysisRequest.settings, autoSideSettings)
+  const autoSideRequestMatchesDraft = analysisThresholds.pair === selectedPair
+    && analysisThresholds.daily === autoSideDailyThreshold
+    && analysisThresholds.hourly === autoSideHourlyThreshold
   const autoSideAnalysisMatchesDraft = autoSideRequestMatchesDraft
-    && autoSideQuery.data?.lowerTimeframe === autoSideTimeframes.lower
-    && autoSideQuery.data?.higherTimeframe === autoSideTimeframes.higher
-    && autoSideQuery.data?.lowerMinPercent === autoSideSettings.lowerMinPercent
-    && autoSideQuery.data?.lowerMaxPercent === autoSideSettings.lowerMaxPercent
-    && autoSideQuery.data?.higherMinPercent === autoSideSettings.higherMinPercent
-    && autoSideQuery.data?.higherMaxPercent === autoSideSettings.higherMaxPercent
+    && autoSideQuery.data?.dailyThresholdPercent === autoSideDailyThreshold
+    && autoSideQuery.data?.hourlyThresholdPercent === autoSideHourlyThreshold
   const autoSideThresholdsUnsaved = Boolean(pairConfig && form
-    && !autoSideSettingsMatch({
-      ...autoSideSettingsFromConfig(pairConfig),
-    }, autoSideSettings))
+    && (pairConfig.autoSideDailyThresholdPercent !== form.autoSideDailyThresholdPercent
+      || pairConfig.autoSideHourlyThresholdPercent !== form.autoSideHourlyThresholdPercent))
+  const autoSideBalanceMinimum = Math.ceil(
+    autoSideBalance - Math.min(autoSideDailyThreshold, 100 - autoSideHourlyThreshold),
+  )
+  const autoSideBalanceMaximum = Math.floor(
+    autoSideBalance + Math.min(100 - autoSideDailyThreshold, autoSideHourlyThreshold),
+  )
   const update = <Key extends keyof RiskConfig,>(key: Key, value: RiskConfig[Key]) => setFormDrafts((current) => {
     const config = current[selectedPair] ?? form ?? configQuery.data
     return config ? { ...current, [selectedPair]: { ...config, [key]: value } } : current
   })
-  const updateAutoSideRange = (
-    key: 'autoSideLowerMinPercent' | 'autoSideLowerMaxPercent' | 'autoSideHigherMinPercent' | 'autoSideHigherMaxPercent',
-    value: number,
-  ) => update(key, value)
-  const applyCalculatedAutoSideSettings = (settings: AutoSideFilterSettings) => {
+  const updateAutoSideThreshold = (period: 'daily' | 'hourly', threshold: number) => {
+    update(
+      period === 'daily' ? 'autoSideDailyThresholdPercent' : 'autoSideHourlyThresholdPercent',
+      threshold,
+    )
+    setAutoSideBalanceByPair((current) => ({ ...current, [selectedPair]: 0 }))
+  }
+  const updateAutoSideBalance = (nextBalance: number) => {
+    const boundedBalance = Math.max(
+      autoSideBalanceMinimum,
+      Math.min(autoSideBalanceMaximum, nextBalance),
+    )
+    const adjustment = boundedBalance - autoSideBalance
     setFormDrafts((current) => {
       const config = current[selectedPair] ?? form ?? configQuery.data
       if (!config) return current
@@ -452,18 +372,18 @@ export function RiskPage() {
         ...current,
         [selectedPair]: {
           ...config,
-          autoSideTimeframePair: settings.timeframePair,
-          autoSideLowerMinPercent: settings.lowerMinPercent,
-          autoSideLowerMaxPercent: settings.lowerMaxPercent,
-          autoSideHigherMinPercent: settings.higherMinPercent,
-          autoSideHigherMaxPercent: settings.higherMaxPercent,
+          autoSideDailyThresholdPercent: Math.max(
+            0,
+            Math.min(100, config.autoSideDailyThresholdPercent + adjustment),
+          ),
+          autoSideHourlyThresholdPercent: Math.max(
+            0,
+            Math.min(100, config.autoSideHourlyThresholdPercent - adjustment),
+          ),
         },
       }
     })
-    setAnalysisRequest({
-      pair: selectedPair,
-      settings,
-    })
+    setAutoSideBalanceByPair((current) => ({ ...current, [selectedPair]: boundedBalance }))
   }
   const [autoSideCalculatorProgress, setAutoSideCalculatorProgress] = useState<{
     pair: string
@@ -472,11 +392,11 @@ export function RiskPage() {
     percent: number
   } | null>(null)
   const autoSideCalculatorMutation = useMutation({
-    mutationFn: async ({ chart, pair, chartTimeframe, currentSettings }: {
+    mutationFn: async ({ chart, pair, chartTimeframe, currentThresholds }: {
       chart: ForexChartData
       pair: string
       chartTimeframe: string
-      currentSettings: AutoSideFilterSettings
+      currentThresholds: { dailyThreshold: number; hourlyThreshold: number }
     }) => {
       if (!chart.candles.length) throw new Error('The selected chart has no candles to analyze.')
       const firstTime = Date.parse(chart.candles[0].time)
@@ -485,29 +405,25 @@ export function RiskPage() {
         throw new Error('The selected chart has invalid candle timestamps.')
       }
       const spanMs = lastTime - firstTime + chartTimeframeDurationMs(chartTimeframe)
-      const selectedPair = AUTO_SIDE_TIMEFRAME_PAIRS.find(
-        (option) => option.value === currentSettings.timeframePair,
-      ) ?? AUTO_SIDE_TIMEFRAME_PAIRS[0]
-      const candleCount = (timeframeName: string) => Math.min(
-        5000,
-        Math.ceil(spanMs / chartTimeframeDurationMs(timeframeName)) + 8,
-      )
+      const dailyCount = Math.ceil(spanMs / (24 * 60 * 60 * 1000)) + 8
+      const hourlyCount = Math.ceil(spanMs / (60 * 60 * 1000)) + 31
+      if (hourlyCount > 5000) {
+        throw new Error('This chart range needs more than 5,000 hourly candles. Reduce the candle count or choose a more granular chart timeframe.')
+      }
       setAutoSideCalculatorProgress({
         pair,
         timeframe: chartTimeframe,
-        stage: `Loading ${selectedPair.lower}/${selectedPair.higher} candle history`,
+        stage: 'Loading D1/H1 candle history',
         percent: 5,
       })
-      const [lowerChart, higherChart] = await Promise.all([
-        getOrdersChart(pair, selectedPair.lower, candleCount(selectedPair.lower)),
-        getOrdersChart(pair, selectedPair.higher, candleCount(selectedPair.higher)),
+      const [dailyChart, hourlyChart] = await Promise.all([
+        getOrdersChart(pair, 'D', dailyCount),
+        getOrdersChart(pair, 'H1', hourlyCount),
       ])
       return optimizeAutoSideThresholds(
-        lowerChart,
-        higherChart,
-        currentSettings,
-        selectedPair.lower,
-        selectedPair.higher,
+        dailyChart,
+        hourlyChart,
+        currentThresholds,
         (progress) => setAutoSideCalculatorProgress({
           pair,
           timeframe: chartTimeframe,
@@ -519,28 +435,25 @@ export function RiskPage() {
       if (form?.side !== 'AUTO' || variables.pair !== selectedPair
         || variables.chartTimeframe !== timeframe || variables.chart !== chartQuery.data
         || result.method === 'current-settings') return
-      applyCalculatedAutoSideSettings(result.settings)
-      void queryClient.invalidateQueries({
-        queryKey: ['risk-auto-side', variables.pair, result.settings],
-      })
+      updateAutoSideThreshold('daily', result.dailyThreshold)
+      updateAutoSideThreshold('hourly', result.hourlyThreshold)
     },
   })
   const chartResultMatches = autoSideCalculatorMutation.variables?.pair === selectedPair
     && autoSideCalculatorMutation.variables?.chartTimeframe === timeframe
     && autoSideCalculatorMutation.variables?.chart === chartQuery.data
-  const calculatorResultSettingsMatch = autoSideCalculatorMutation.data?.method === 'price-ranges'
-    ? autoSideSettingsMatch(autoSideCalculatorMutation.data.settings, autoSideSettings)
+  const calculatorResultThresholdsMatch = autoSideCalculatorMutation.data?.method === 'price-ranges'
+    ? autoSideCalculatorMutation.data.dailyThreshold === autoSideDailyThreshold
+      && autoSideCalculatorMutation.data.hourlyThreshold === autoSideHourlyThreshold
     : autoSideCalculatorMutation.data?.method !== 'current-settings'
-      || (autoSideSettingsMatch(
-        autoSideCalculatorMutation.data.settings,
-        autoSideCalculatorMutation.variables?.currentSettings ?? autoSideSettings,
-      )
-        && autoSideSettingsMatch(
-          autoSideCalculatorMutation.variables?.currentSettings,
-          autoSideSettings,
-        ))
+      || (autoSideCalculatorMutation.data.dailyThreshold
+        === autoSideCalculatorMutation.variables?.currentThresholds.dailyThreshold
+        && autoSideCalculatorMutation.data.hourlyThreshold
+        === autoSideCalculatorMutation.variables?.currentThresholds.hourlyThreshold
+        && autoSideCalculatorMutation.variables?.currentThresholds.dailyThreshold === autoSideDailyThreshold
+        && autoSideCalculatorMutation.variables?.currentThresholds.hourlyThreshold === autoSideHourlyThreshold)
   const autoSideCalculation = chartResultMatches
-    && calculatorResultSettingsMatch
+    && calculatorResultThresholdsMatch
     ? {
       isPending: autoSideCalculatorMutation.isPending,
       result: autoSideCalculatorMutation.data,
@@ -554,13 +467,16 @@ export function RiskPage() {
         : undefined,
     }
     : { isPending: autoSideCalculatorMutation.isPending }
-  const calculateAutoSideSettings = () => {
+  const calculateAutoSideThresholds = () => {
     if (!chartQuery.data || form?.side !== 'AUTO') return
     autoSideCalculatorMutation.mutate({
       chart: chartQuery.data,
       pair: selectedPair,
       chartTimeframe: timeframe,
-      currentSettings: autoSideSettings,
+      currentThresholds: {
+        dailyThreshold: autoSideDailyThreshold,
+        hourlyThreshold: autoSideHourlyThreshold,
+      },
     })
   }
   const trades = useMemo(
@@ -683,35 +599,61 @@ export function RiskPage() {
   const takeProfitValues = displayedValues(takeProfitPrice, protectionReference, pipSize, precision)
   const averageValues = displayedValues(averagePrice, averageReference, pipSize, precision)
   const trailingDistance = convertTrailingStopPipsToDistance(trailingStopPips, pipSize, precision)
+  const volatilityCandles = volatilityQuery.data?.candles
+    .filter((candle) => candle.complete !== false)
+    .slice(-7) ?? []
+  const volatilityHigh = volatilityCandles.length ? Math.max(...volatilityCandles.map((candle) => candle.high)) : Number.NaN
+  const volatilityLow = volatilityCandles.length ? Math.min(...volatilityCandles.map((candle) => candle.low)) : Number.NaN
   const latestPrice = quote ? (Number(quote.bid) + Number(quote.ask)) / 2 : Number.NaN
-  const positionBand = (candles: ForexChartData['candles'] | undefined) => {
-    const completed = candles?.filter((candle) => candle.complete !== false).slice(-7) ?? []
-    const high = emaLast(completed.map((candle) => candle.high), 7)
-    const low = emaLast(completed.map((candle) => candle.low), 7)
-    const width = high - low
-    const rawPosition = Number.isFinite(latestPrice) && Number.isFinite(low)
-      && Number.isFinite(high) && width > 0
-      ? (latestPrice - low) / width * 100
-      : Number.NaN
-    const position = Number.isFinite(rawPosition) ? Math.max(0, Math.min(100, rawPosition)) : Number.NaN
-    const marker = Number.isFinite(position) ? Math.min(100, Math.max(0, position)) : 0
-    return {
-      candles: completed,
-      high,
-      low,
-      position,
-      marker,
-      label: Math.min(92, Math.max(8, marker)),
-      bandWidthPercent: Number.isFinite(high) && Number.isFinite(low) && low > 0 && width > 0
-        ? width / low * 100
-        : Number.NaN,
-      status: Number.isFinite(position)
-        ? position < 0 ? 'Below EMA(7) low' : position > 100 ? 'Above EMA(7) high' : 'Inside EMA(7) band'
-        : 'Live price or EMA band unavailable',
-    }
-  }
-  const lowerPositionBand = positionBand(lowerVolatilityQuery.data?.candles)
-  const higherPositionBand = positionBand(higherVolatilityQuery.data?.candles)
+  const volatilityRange = volatilityHigh - volatilityLow
+  const pricePositionPercent = Number.isFinite(latestPrice)
+    && Number.isFinite(volatilityLow)
+    && Number.isFinite(volatilityHigh)
+    && volatilityRange > 0
+    ? (latestPrice - volatilityLow) / volatilityRange * 100
+    : Number.NaN
+  const rangeMarkerPosition = Number.isFinite(pricePositionPercent)
+    ? Math.min(100, Math.max(0, pricePositionPercent))
+    : 0
+  const rangeLabelPosition = Math.min(92, Math.max(8, rangeMarkerPosition))
+  const priceRangeStatus = Number.isFinite(pricePositionPercent)
+    ? pricePositionPercent < 0
+      ? 'Below 7-day low'
+      : pricePositionPercent > 100
+        ? 'Above 7-day high'
+        : 'Inside 7-day range'
+    : 'Price/range unavailable'
+  const volatilityPercent = Number.isFinite(volatilityHigh) && Number.isFinite(volatilityLow) && volatilityLow > 0
+    ? (volatilityHigh - volatilityLow) / volatilityLow * 100
+    : Number.NaN
+  const hourlyCandles = hourlyVolatilityQuery.data?.candles
+    .filter((candle) => candle.complete !== false) ?? []
+  const hourlyEmaHigh = emaLast(hourlyCandles.map((candle) => candle.high), 4)
+  const hourlyEmaLow = emaLast(hourlyCandles.map((candle) => candle.low), 4)
+  const hourlyBandWidth = hourlyEmaHigh - hourlyEmaLow
+  const hourlyPositionPercent = Number.isFinite(latestPrice)
+    && Number.isFinite(hourlyEmaLow)
+    && Number.isFinite(hourlyEmaHigh)
+    && hourlyBandWidth > 0
+    ? (latestPrice - hourlyEmaLow) / hourlyBandWidth * 100
+    : Number.NaN
+  const hourlyMarkerPosition = Number.isFinite(hourlyPositionPercent)
+    ? Math.min(100, Math.max(0, hourlyPositionPercent))
+    : 0
+  const hourlyLabelPosition = Math.min(92, Math.max(8, hourlyMarkerPosition))
+  const hourlyPriceStatus = Number.isFinite(hourlyPositionPercent)
+    ? hourlyPositionPercent < 0
+      ? 'Below EMA(4) low'
+      : hourlyPositionPercent > 100
+        ? 'Above EMA(4) high'
+        : 'Inside EMA(4) range'
+    : 'Live price unavailable'
+  const hourlyVolatilityPercent = Number.isFinite(hourlyEmaHigh)
+    && Number.isFinite(hourlyEmaLow)
+    && hourlyEmaLow > 0
+    && hourlyBandWidth > 0
+    ? hourlyBandWidth / hourlyEmaLow * 100
+    : Number.NaN
   const pairProfitLoss = trades.reduce((total, trade) => total + Number(trade.pnl || 0), 0)
   const accountCurrency = positionsQuery.data?.accountCurrency ?? quote?.accountCurrency ?? ''
   const getTradeActionDisabledMessage = (isPending: boolean): string | null => {
@@ -1130,119 +1072,45 @@ export function RiskPage() {
         {chartQuery.isLoading && <p>Loading OANDA chart…</p>}
         {chartQuery.isError && <p role="alert">{chartQuery.error instanceof Error ? chartQuery.error.message : 'Risk chart data unavailable from OANDA.'}</p>}
         {form?.side === 'AUTO' && autoSideAnalysisMatchesDraft && autoSideQuery.data && <div className="auto-side-chart-legend" aria-label="Auto side chart legend">
-          <span><i className="auto-side-chart-swatch lower-filter" aria-hidden="true" /> {autoSideTimeframes.lower} LONG/SHORT · horizontal filters</span>
-          <span><i className="auto-side-chart-swatch higher-filter" aria-hidden="true" /> {autoSideTimeframes.higher} LONG/SHORT · horizontal filters</span>
-          <span><i className="auto-side-chart-swatch final-approved" aria-hidden="true" /> Final approved LONG/SHORT · shaded chart area</span>
+          <span><i className="auto-side-chart-swatch hourly" aria-hidden="true" /> Hourly condition</span>
+          <span><i className="auto-side-chart-swatch daily" aria-hidden="true" /> Daily condition</span>
+          <span><i className="auto-side-chart-swatch daily-neutral" aria-hidden="true" /> Daily neutral overlap</span>
+          <span><i className="auto-side-chart-swatch approved" aria-hidden="true" /> Both conditions met</span>
+          <small>Daily overlap of LONG and SHORT is neutral (amber); hourly overlap behavior is unchanged.</small>
         </div>}
         {chartQuery.data && <ForexChart
           data={chartQuery.data}
           activePriceGuide={selection ?? undefined}
           priceGuides={priceGuides}
           approvalZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.permissionZones : []}
-          lowerPermissionZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.lowerPermissionZones : []}
-          higherPermissionZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.higherPermissionZones : []}
-          autoSideSettings={form?.side === 'AUTO' ? autoSideSettings : undefined}
-          autoSidePositions={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft && autoSideQuery.data
+          dailyPermissionZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.dailyPermissionZones : []}
+          dailyNeutralZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.dailyNeutralZones : []}
+          hourlyPermissionZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.hourlyPermissionZones : []}
+          autoSideThresholds={form?.side === 'AUTO' ? { daily: autoSideDailyThreshold, hourly: autoSideHourlyThreshold } : undefined}
+          autoSideBalance={form?.side === 'AUTO'
             ? {
-              lower: autoSideQuery.data.lowerPositionPercent,
-              higher: autoSideQuery.data.higherPositionPercent,
-              lowerTimeframe: autoSideQuery.data.lowerTimeframe,
-              higherTimeframe: autoSideQuery.data.higherTimeframe,
-              approvedSide: autoSideQuery.data.approvedSide,
-              approvedSides: autoSideQuery.data.approvedSides,
-              lowerNeutral: autoSideQuery.data.lowerIsNeutral,
-              higherNeutral: autoSideQuery.data.higherIsNeutral,
-              lowerAmbiguous: autoSideQuery.data.lowerIsAmbiguous,
-              higherAmbiguous: autoSideQuery.data.higherIsAmbiguous,
+              value: autoSideBalance,
+              min: autoSideBalanceMinimum,
+              max: autoSideBalanceMaximum,
             }
             : undefined}
-          onAutoSideCalculate={form?.side === 'AUTO' ? calculateAutoSideSettings : undefined}
+          autoSidePositions={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft && autoSideQuery.data
+            ? {
+              daily: autoSideQuery.data.dailyPositionPercent,
+              hourly: autoSideQuery.data.hourlyPositionPercent,
+              approvedSide: autoSideQuery.data.approvedSide,
+              dailyNeutral: autoSideQuery.data.dailyIsNeutral,
+            }
+            : undefined}
+          onAutoSideThresholdChange={form?.side === 'AUTO' ? updateAutoSideThreshold : undefined}
+          onAutoSideBalanceChange={form?.side === 'AUTO' ? updateAutoSideBalance : undefined}
+          onAutoSideCalculate={form?.side === 'AUTO' ? calculateAutoSideThresholds : undefined}
           autoSideCalculation={form?.side === 'AUTO' ? autoSideCalculation : undefined}
           height={546}
           onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)}
         />}
         </>}
       </section>
-
-      {form?.side === 'AUTO' && <section className="auto-side-settings" aria-label="Auto side confirmation settings">
-        <div className="auto-side-settings-heading">
-          <div>
-            <strong>Paired-timeframe EMA(7) position filter</strong>
-            <small>Set one minimum–maximum range per timeframe. Overlapping LONG/SHORT rules are ambiguous and block both sides; if neither matches, that timeframe is neutral. EMA(7) uses 7 completed candles.</small>
-          </div>
-          <button
-            type="button"
-            className="auto-side-refresh"
-            onClick={() => autoSideQuery.refetch()}
-            disabled={autoSideQuery.isFetching || !autoSideRequestMatchesDraft}
-          >
-            {autoSideQuery.isFetching ? 'Checking…' : 'Refresh'}
-          </button>
-        </div>
-        <label className="field-block auto-side-range-field">
-          <span>Timeframe pair</span>
-          <select
-            value={autoSideSettings.timeframePair}
-            onChange={(event) => update('autoSideTimeframePair', event.target.value as AutoSideTimeframePair)}
-          >
-            {AUTO_SIDE_TIMEFRAME_PAIRS.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
-            ))}
-          </select>
-        </label>
-        <div className="auto-side-thresholds">
-          <AutoSidePositionRangeControl
-            timeframe={autoSideTimeframes.lower}
-            minimum={autoSideSettings.lowerMinPercent}
-            maximum={autoSideSettings.lowerMaxPercent}
-            onMinimumChange={(value) => updateAutoSideRange('autoSideLowerMinPercent', value)}
-            onMaximumChange={(value) => updateAutoSideRange('autoSideLowerMaxPercent', value)}
-          />
-          <AutoSidePositionRangeControl
-            timeframe={autoSideTimeframes.higher}
-            minimum={autoSideSettings.higherMinPercent}
-            maximum={autoSideSettings.higherMaxPercent}
-            onMinimumChange={(value) => updateAutoSideRange('autoSideHigherMinPercent', value)}
-            onMaximumChange={(value) => updateAutoSideRange('autoSideHigherMaxPercent', value)}
-          />
-        </div>
-        <p className="auto-side-status" role="note">
-          Current ranges: {autoSideTimeframes.lower} {autoSideSettings.lowerMinPercent}–{autoSideSettings.lowerMaxPercent}% · {autoSideTimeframes.higher} {autoSideSettings.higherMinPercent}–{autoSideSettings.higherMaxPercent}%. See each slider for exact LONG/SHORT rules; ambiguous, neutral, or disagreeing filters block entry.
-        </p>
-        {autoSideThresholdsUnsaved && <p className="auto-side-status" role="status">Previewing these settings; save the policy to use them for new trades.</p>}
-        {!autoSideAnalysisMatchesDraft && !autoSideQuery.isError && <p className="auto-side-status" role="status">Updating the live volatility preview…</p>}
-        {autoSideQuery.isLoading && <p className="auto-side-status" role="status">Reading completed {autoSideTimeframes.lower}/{autoSideTimeframes.higher} candles and the current OANDA quote…</p>}
-        {autoSideQuery.isError && autoSideRequestMatchesDraft && <p className="auto-side-status error" role="alert">{autoSideQuery.error instanceof Error ? autoSideQuery.error.message : 'Auto side analysis is unavailable.'}</p>}
-        {autoSideQuery.data && autoSideAnalysisMatchesDraft && <div className="auto-side-metrics" aria-live="polite">
-          <div>
-            <strong>{autoSideQuery.data.lowerTimeframe} position</strong>
-            <span>{autoSideQuery.data.lowerPositionPercent === null
-              ? 'Unavailable'
-              : `${autoSideQuery.data.lowerPositionPercent.toFixed(1)}% · ${autoSideQuery.data.lowerIsAmbiguous ? 'AMBIGUOUS' : autoSideQuery.data.lowerIsNeutral ? 'NEUTRAL' : 'Directional condition'}`}</span>
-            <small>Live midpoint relative to EMA(7) highs/lows from the latest 7 completed {autoSideQuery.data.lowerTimeframe} candles.</small>
-          </div>
-          <div>
-            <strong>{autoSideQuery.data.higherTimeframe} position</strong>
-            <span>{autoSideQuery.data.higherPositionPercent === null
-              ? 'Unavailable'
-              : `${autoSideQuery.data.higherPositionPercent.toFixed(1)}% · ${autoSideQuery.data.higherIsAmbiguous ? 'AMBIGUOUS' : autoSideQuery.data.higherIsNeutral ? 'NEUTRAL' : 'Directional condition'}`}</span>
-            <small>Live midpoint relative to EMA(7) highs/lows from the latest 7 completed {autoSideQuery.data.higherTimeframe} candles.</small>
-          </div>
-          <p className={`auto-side-consensus${autoSideQuery.data.lowerIsAmbiguous || autoSideQuery.data.higherIsAmbiguous
-            ? ' neutral'
-            : autoSideQuery.data.lowerIsNeutral || autoSideQuery.data.higherIsNeutral
-              ? ' neutral'
-              : autoSideQuery.data.approvedSide ? ` ${autoSideQuery.data.approvedSide.toLowerCase()}` : ''}`}>
-            {autoSideQuery.data.lowerIsAmbiguous || autoSideQuery.data.higherIsAmbiguous
-              ? `AMBIGUOUS · ${autoSideQuery.data.lowerIsAmbiguous ? autoSideQuery.data.lowerTimeframe : autoSideQuery.data.higherTimeframe} ranges overlap; entries are blocked`
-              : autoSideQuery.data.lowerIsNeutral || autoSideQuery.data.higherIsNeutral
-                ? `NEUTRAL · ${autoSideQuery.data.lowerIsNeutral ? autoSideQuery.data.lowerTimeframe : autoSideQuery.data.higherTimeframe} position does not identify one eligible direction`
-                : autoSideQuery.data.approvedSides.length
-                  ? `${autoSideQuery.data.approvedSides.join(' + ')} entries approved`
-                  : 'The two timeframe filters do not currently agree'}
-          </p>
-        </div>}
-      </section>}
 
       <section className="content-grid risk-parent-grid">
         <div className="panel risk-parent-panel risk-parent-panel--policy">
@@ -1353,7 +1221,7 @@ export function RiskPage() {
                     { value: 'LONG', label: 'Long only', icon: '🟢', detail: 'Buy / LONG' },
                     { value: 'SHORT', label: 'Short only', icon: '🔴', detail: 'Sell / SHORT' },
                     { value: 'NONE', label: 'Pause entries', icon: '⏸️', detail: 'No new trades' },
-                    { value: 'AUTO', label: 'Auto side', icon: '🧭', detail: 'Paired-timeframe EMA(7)' },
+                    { value: 'AUTO', label: 'Auto side', icon: '🧭', detail: 'Daily + hourly volatility' },
                   ] as const).map((option) => (
                     <button
                       key={option.value}
@@ -1370,6 +1238,82 @@ export function RiskPage() {
                   ))}
                 </div>
               </fieldset>
+              {form.side === 'AUTO' && <section className="auto-side-settings" aria-label="Auto side confirmation settings">
+                <div className="auto-side-settings-heading">
+                  <div>
+                    <strong>Daily + hourly volatility filter</strong>
+                    <small>One threshold per range drives both directions. SHORT uses the complementary level (100% − threshold).</small>
+                  </div>
+                  <button
+                    type="button"
+                    className="auto-side-refresh"
+                    onClick={() => autoSideQuery.refetch()}
+                    disabled={autoSideQuery.isFetching || !autoSideRequestMatchesDraft}
+                  >
+                    {autoSideQuery.isFetching ? 'Checking…' : 'Refresh'}
+                  </button>
+                </div>
+                <div className="auto-side-thresholds">
+                  <label className="field-block auto-side-range-field">
+                    <span>Daily position threshold <output>{autoSideDailyThreshold}%</output></span>
+                    <input type="range" min="0" max="100" step="1" value={autoSideDailyThreshold}
+                      aria-label="Daily volatility position threshold"
+                      aria-valuetext={`${autoSideDailyThreshold} percent`}
+                      onChange={(event) => updateAutoSideThreshold('daily', Number(event.target.value))} />
+                    <small>LONG &gt; {autoSideDailyThreshold}% · SHORT &lt; {100 - autoSideDailyThreshold}%</small>
+                  </label>
+                  <label className="field-block auto-side-range-field">
+                    <span>Hourly position threshold <output>{autoSideHourlyThreshold}%</output></span>
+                    <input type="range" min="0" max="100" step="1" value={autoSideHourlyThreshold}
+                      aria-label="Hourly volatility position threshold"
+                      aria-valuetext={`${autoSideHourlyThreshold} percent`}
+                      onChange={(event) => updateAutoSideThreshold('hourly', Number(event.target.value))} />
+                    <small>LONG &gt; {autoSideHourlyThreshold}% · SHORT &lt; {100 - autoSideHourlyThreshold}%</small>
+                  </label>
+                  <label className="field-block auto-side-range-field auto-side-balance-field">
+                    <span>Volatility filter balance <output>{autoSideBalance > 0 ? '+' : ''}{autoSideBalance}%</output></span>
+                    <input type="range" min={autoSideBalanceMinimum} max={autoSideBalanceMaximum} step="1"
+                      value={autoSideBalance}
+                      aria-label="Balance daily and hourly volatility thresholds"
+                      aria-valuetext={`${autoSideBalance}% adjustment: daily ${autoSideBalance > 0 ? 'up' : autoSideBalance < 0 ? 'down' : 'unchanged'}, hourly in the opposite direction`}
+                      onChange={(event) => updateAutoSideBalance(Number(event.target.value))} />
+                    <small>Each +1% raises daily and lowers hourly by 1%; moving left reverses both.</small>
+                  </label>
+                </div>
+                {autoSideDailyThreshold === 0 && autoSideHourlyThreshold === 100
+                  && <p className="auto-side-status" role="note">At these default thresholds, no side can pass the hourly filter. Adjust the thresholds to allow Auto side entries.</p>}
+                {autoSideThresholdsUnsaved && <p className="auto-side-status" role="status">Previewing these thresholds; save the policy to use them for new trades.</p>}
+                {!autoSideAnalysisMatchesDraft && !autoSideQuery.isError && <p className="auto-side-status" role="status">Updating the live volatility preview…</p>}
+                {autoSideQuery.isLoading && <p className="auto-side-status" role="status">Reading completed D1/H1 candles and the current OANDA quote…</p>}
+                {autoSideQuery.isError && autoSideRequestMatchesDraft && <p className="auto-side-status error" role="alert">{autoSideQuery.error instanceof Error ? autoSideQuery.error.message : 'Auto side analysis is unavailable.'}</p>}
+                {autoSideQuery.data && autoSideAnalysisMatchesDraft && <div className="auto-side-metrics" aria-live="polite">
+                  <div>
+                    <strong>Daily position</strong>
+                    <span>{autoSideQuery.data.dailyPositionPercent === null
+                      ? 'Unavailable'
+                      : `${autoSideQuery.data.dailyPositionPercent.toFixed(1)}% · ${autoSideQuery.data.dailyIsNeutral
+                        ? 'NEUTRAL · LONG and SHORT conditions overlap'
+                        : `LONG > ${autoSideDailyThreshold}% / SHORT < ${100 - autoSideDailyThreshold}%`}`}</span>
+                    <small>Live midpoint inside the latest 7-day D1 range; overlapping LONG/SHORT conditions are neutral.</small>
+                  </div>
+                  <div>
+                    <strong>Hourly position</strong>
+                    <span>{autoSideQuery.data.hourlyPositionPercent === null
+                      ? 'Unavailable'
+                      : `${autoSideQuery.data.hourlyPositionPercent.toFixed(1)}% · LONG > ${autoSideHourlyThreshold}% / SHORT < ${100 - autoSideHourlyThreshold}%`}</span>
+                    <small>Live midpoint inside the H1 EMA(4) high-low band.</small>
+                  </div>
+                  <p className={`auto-side-consensus${autoSideQuery.data.dailyIsNeutral
+                    ? ' neutral'
+                    : autoSideQuery.data.approvedSide ? ` ${autoSideQuery.data.approvedSide.toLowerCase()}` : ''}`}>
+                    {autoSideQuery.data.dailyIsNeutral
+                      ? 'NEUTRAL · Daily LONG and SHORT conditions overlap'
+                      : autoSideQuery.data.approvedSide
+                        ? `${autoSideQuery.data.approvedSide} entries approved`
+                        : 'No unique direction currently meets both thresholds'}
+                  </p>
+                </div>}
+              </section>}
             </div>
             <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. Exposure and direction limits apply before an automatic order; account-wide trailing applies only to open automated trades when approved Hyperopt has trailing enabled.</p>
             <section className="risk-margin-panel" aria-label="OANDA margin usage">
@@ -1429,90 +1373,84 @@ export function RiskPage() {
           <div className="panel-header compact"><div><p className="eyebrow">📊 MARKET &amp; EXECUTION</p><h3>Market data &amp; trade actions</h3></div></div>
           <div className="risk-parent-stack">
               <div className="panel risk-child-panel risk-child-panel--market">
-                <div className="panel-header compact">
-                  <div><p className="eyebrow">🌡️ MARKET POSITION · OANDA</p><h3>{autoSideTimeframes.higher} EMA(7) estimate</h3></div>
-                  <span className="pill neutral">{autoSideTimeframes.higher} · 7 candles</span>
-                </div>
-                {higherVolatilityQuery.isLoading && <p>Loading {autoSideTimeframes.higher} candles from OANDA…</p>}
-                {higherVolatilityQuery.isError && <p role="alert">{higherVolatilityQuery.error instanceof Error ? higherVolatilityQuery.error.message : `${autoSideTimeframes.higher} OANDA candles unavailable.`}</p>}
-                {!higherVolatilityQuery.isLoading && !higherVolatilityQuery.isError && (Number.isFinite(higherPositionBand.bandWidthPercent)
+                <div className="panel-header compact"><div><p className="eyebrow">🌡️ MARKET RANGE · OANDA</p><h3>Daily volatility estimate</h3></div><span className="pill neutral">D1 · 7 days</span></div>
+                {volatilityQuery.isLoading && <p>Loading daily candles from OANDA…</p>}
+                {volatilityQuery.isError && <p role="alert">{volatilityQuery.error instanceof Error ? volatilityQuery.error.message : 'Daily OANDA candles unavailable.'}</p>}
+                {!volatilityQuery.isLoading && !volatilityQuery.isError && (Number.isFinite(volatilityPercent)
                   ? <>
                     <div
                       className="volatility-range-visual"
                       role="meter"
-                      aria-label={`${selectedPair} live price relative to ${autoSideTimeframes.higher} EMA(7) high and low`}
-                      aria-valuemin={higherPositionBand.low}
-                      aria-valuemax={higherPositionBand.high}
+                      aria-label={`${selectedPair} latest price relative to its seven-day high and low`}
+                      aria-valuemin={volatilityLow}
+                      aria-valuemax={volatilityHigh}
                       aria-valuenow={Number.isFinite(latestPrice)
-                        ? Math.min(higherPositionBand.high, Math.max(higherPositionBand.low, latestPrice))
+                        ? Math.min(volatilityHigh, Math.max(volatilityLow, latestPrice))
                         : undefined}
-                      aria-valuetext={`${Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}; ${Number.isFinite(higherPositionBand.position) ? `${higherPositionBand.position.toFixed(1)}% of band` : 'Band position unavailable'}; ${higherPositionBand.status}`}
+                      aria-valuetext={`${Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}; ${Number.isFinite(latestPrice) ? `${rangeMarkerPosition.toFixed(1)}% of range` : 'Range position unavailable'}; ${priceRangeStatus}`}
                     >
-                      <strong className="volatility-range-price" style={{ left: `${higherPositionBand.label}%` }}>
+                      <strong className="volatility-range-price" style={{ left: `${rangeLabelPosition}%` }}>
                         {Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}
                       </strong>
                       <div className="volatility-range-track">
                         <span className="volatility-range-midpoint" />
-                        {Number.isFinite(latestPrice) && <span className="volatility-range-marker" style={{ left: `${higherPositionBand.marker}%` }} />}
+                        {Number.isFinite(latestPrice) && <span className="volatility-range-marker" style={{ left: `${rangeMarkerPosition}%` }} />}
                       </div>
                       <div className="volatility-range-labels risk-volatility-range-labels">
-                        <span><strong>0%</strong><small>EMA low · {higherPositionBand.low.toFixed(precision)}</small></span>
-                        <span><strong>100%</strong><small>EMA high · {higherPositionBand.high.toFixed(precision)}</small></span>
+                        <span><strong>0%</strong><small>7-day low · {volatilityLow.toFixed(precision)}</small></span>
+                        <span><strong>100%</strong><small>7-day high · {volatilityHigh.toFixed(precision)}</small></span>
                       </div>
-                      <small className={`volatility-range-status ${higherPositionBand.position < 0 || higherPositionBand.position > 100 ? 'outside' : ''}`}>
-                        {higherPositionBand.status} · {Number.isFinite(higherPositionBand.position) ? `${higherPositionBand.position.toFixed(1)}% of band` : 'Position unavailable'}
+                      <small className={`volatility-range-status ${pricePositionPercent < 0 || pricePositionPercent > 100 ? 'outside' : ''}`}>
+                        {priceRangeStatus} · {Number.isFinite(latestPrice) ? `${rangeMarkerPosition.toFixed(1)}% of range` : 'Range position unavailable'}
                       </small>
                     </div>
-                    <div className="risk-summary">
-                      <div><span>EMA band width</span><strong>{higherPositionBand.bandWidthPercent.toFixed(3)}%</strong></div>
-                      <div><span>Completed candles</span><strong>{higherPositionBand.candles.length} / 7</strong></div>
-                    </div>
+                    <div className="risk-summary"><div><span>High-low range</span><strong>{volatilityPercent.toFixed(2)}%</strong></div><div><span>Daily candles</span><strong>{volatilityCandles.length} / 7</strong></div></div>
                   </>
-                  : <p>Not enough valid {autoSideTimeframes.higher} candles to calculate the EMA(7) position band.</p>)}
+                  : <p>Not enough OANDA daily candles to calculate the 7-day range.</p>)}
               </div>
 
               <div className="panel risk-child-panel risk-child-panel--market">
                 <div className="panel-header compact">
-                  <div><p className="eyebrow">🌡️ MARKET POSITION · OANDA</p><h3>{autoSideTimeframes.lower} EMA(7) estimate</h3></div>
-                  <span className="pill neutral">{autoSideTimeframes.lower} · 7 candles</span>
+                  <div><p className="eyebrow">🌡️ MARKET RANGE · OANDA</p><h3>Hourly volatility estimate</h3></div>
+                  <span className="pill neutral">H1 · EMA(4)</span>
                 </div>
-                {lowerVolatilityQuery.isLoading && <p>Loading {autoSideTimeframes.lower} candles from OANDA…</p>}
-                {lowerVolatilityQuery.isError && <p role="alert">{lowerVolatilityQuery.error instanceof Error ? lowerVolatilityQuery.error.message : `${autoSideTimeframes.lower} OANDA candles unavailable.`}</p>}
-                {!lowerVolatilityQuery.isLoading && !lowerVolatilityQuery.isError && (Number.isFinite(lowerPositionBand.bandWidthPercent)
+                {hourlyVolatilityQuery.isLoading && <p>Loading hourly candles from OANDA…</p>}
+                {hourlyVolatilityQuery.isError && <p role="alert">{hourlyVolatilityQuery.error instanceof Error ? hourlyVolatilityQuery.error.message : 'Hourly OANDA candles unavailable.'}</p>}
+                {!hourlyVolatilityQuery.isLoading && !hourlyVolatilityQuery.isError && (Number.isFinite(hourlyVolatilityPercent)
                   ? <>
                     <div
                       className="volatility-range-visual hourly-range-visual"
                       role="meter"
-                      aria-label={`${selectedPair} live price relative to ${autoSideTimeframes.lower} EMA(7) high and low`}
-                      aria-valuemin={lowerPositionBand.low}
-                      aria-valuemax={lowerPositionBand.high}
+                      aria-label={`${selectedPair} live price relative to its one-hour EMA(4) high and low`}
+                      aria-valuemin={hourlyEmaLow}
+                      aria-valuemax={hourlyEmaHigh}
                       aria-valuenow={Number.isFinite(latestPrice)
-                        ? Math.min(lowerPositionBand.high, Math.max(lowerPositionBand.low, latestPrice))
+                        ? Math.min(hourlyEmaHigh, Math.max(hourlyEmaLow, latestPrice))
                         : undefined}
-                      aria-valuetext={`${Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}; ${Number.isFinite(lowerPositionBand.position) ? `${lowerPositionBand.position.toFixed(1)}% of band` : 'Band position unavailable'}; ${lowerPositionBand.status}`}
+                      aria-valuetext={`${Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}; ${Number.isFinite(latestPrice) ? `${hourlyMarkerPosition.toFixed(1)}% of range` : 'Range position unavailable'}; ${hourlyPriceStatus}`}
                     >
-                      <strong className="volatility-range-price" style={{ left: `${lowerPositionBand.label}%` }}>
+                      <strong className="volatility-range-price" style={{ left: `${hourlyLabelPosition}%` }}>
                         {Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}
                       </strong>
                       <div className="volatility-range-track">
                         <span className="volatility-range-midpoint" />
-                        {Number.isFinite(latestPrice) && <span className="volatility-range-marker" style={{ left: `${lowerPositionBand.marker}%` }} />}
+                        {Number.isFinite(latestPrice) && <span className="volatility-range-marker" style={{ left: `${hourlyMarkerPosition}%` }} />}
                       </div>
                       <div className="volatility-range-labels risk-volatility-range-labels">
-                        <span><strong>0%</strong><small>EMA low · {lowerPositionBand.low.toFixed(precision)}</small></span>
-                        <span><strong>100%</strong><small>EMA high · {lowerPositionBand.high.toFixed(precision)}</small></span>
+                        <span><strong>0%</strong><small>EMA(4) low · {hourlyEmaLow.toFixed(precision)}</small></span>
+                        <span><strong>100%</strong><small>EMA(4) high · {hourlyEmaHigh.toFixed(precision)}</small></span>
                       </div>
-                      <small className={`volatility-range-status ${lowerPositionBand.position < 0 || lowerPositionBand.position > 100 ? 'outside' : ''}`}>
-                        {lowerPositionBand.status} · {Number.isFinite(lowerPositionBand.position) ? `${lowerPositionBand.position.toFixed(1)}% of band` : 'Position unavailable'}
+                      <small className={`volatility-range-status ${hourlyPositionPercent < 0 || hourlyPositionPercent > 100 ? 'outside' : ''}`}>
+                        {hourlyPriceStatus} · {Number.isFinite(latestPrice) ? `${hourlyMarkerPosition.toFixed(1)}% of range` : 'Range position unavailable'}
                       </small>
                     </div>
                     <div className="risk-summary">
-                      <div><span>EMA band width</span><strong>{lowerPositionBand.bandWidthPercent.toFixed(3)}%</strong></div>
-                      <div><span>Completed candles</span><strong>{lowerPositionBand.candles.length} / 7</strong></div>
+                      <div><span>EMA band width</span><strong>{hourlyVolatilityPercent.toFixed(3)}%</strong></div>
+                      <div><span>Hourly candles</span><strong>{hourlyCandles.length} / 30</strong></div>
                     </div>
-                    <small className="hourly-range-note">EMA(7) boundaries use the latest 7 completed {autoSideTimeframes.lower} candle highs/lows; the marker uses the live OANDA midpoint.</small>
+                    <small className="hourly-range-note">EMA boundaries use H1 candle highs and lows; the marker uses the live OANDA midpoint.</small>
                   </>
-                  : <p>Not enough valid {autoSideTimeframes.lower} candles to calculate the EMA(7) position band.</p>)}
+                  : <p>Not enough valid hourly OANDA candles to calculate the EMA(4) range.</p>)}
               </div>
 
               <div className="panel risk-child-panel risk-child-panel--average">

@@ -57,7 +57,7 @@ def _swing_candles(direction: str) -> pd.DataFrame:
         "bid",
         "ask",
         "filter_direction",
-        "filter_is_neutral",
+        "daily_is_neutral",
         "already_extended",
         "expected",
     ),
@@ -77,7 +77,7 @@ def test_global_stop_loss_extension_requires_near_aligned_unextended_position(
     bid: str,
     ask: str,
     filter_direction: str | None,
-    filter_is_neutral: bool,
+    daily_is_neutral: bool,
     already_extended: bool,
     expected: str | None,
 ) -> None:
@@ -100,7 +100,7 @@ def test_global_stop_loss_extension_requires_near_aligned_unextended_position(
         instrument,
         configured_distance_pips=Decimal(50),
         filter_direction=filter_direction,
-        filter_is_neutral=filter_is_neutral,
+        daily_is_neutral=daily_is_neutral,
         already_extended=already_extended,
     ) == expected
 

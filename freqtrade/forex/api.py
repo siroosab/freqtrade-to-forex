@@ -1,4 +1,4 @@
-﻿"""HTTP API for OANDA-backed trading controls and paper performance."""
+"""HTTP API for OANDA-backed trading controls and paper performance."""
 
 from __future__ import annotations
 
@@ -43,11 +43,8 @@ from freqtrade.forex.auto_execution import (
     prepare_for_market_close,
 )
 from freqtrade.forex.auto_side import (
-    LEGACY_TIMEFRAME_PAIR_ALIASES,
     analyze_volatility_side,
-    position_ranges_from_config,
-    validate_position_ranges,
-    validate_timeframe_pair,
+    validate_volatility_threshold,
 )
 from freqtrade.forex.backtest import ForexBacktester
 from freqtrade.forex.config import (
@@ -1446,11 +1443,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "side": "BOTH",
             "autoSideDailyThresholdPercent": 0,
             "autoSideHourlyThresholdPercent": 100,
-            "autoSideTimeframePair": "M15_H1",
-            "autoSideLowerMinPercent": 30,
-            "autoSideLowerMaxPercent": 80,
-            "autoSideHigherMinPercent": 30,
-            "autoSideHigherMaxPercent": 80,
             "stopLoss": None,
             "stopLossMode": "price",
             "trailingProfitBufferPips": "3",
@@ -1463,44 +1455,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         }
         if normalized not in RISK_CONFIG_BY_PAIR:
             RISK_CONFIG_BY_PAIR[normalized] = defaults
-        saved_config = RISK_CONFIG_BY_PAIR[normalized]
-        saved_timeframe_pair = saved_config.get("autoSideTimeframePair")
-        if (
-            isinstance(saved_timeframe_pair, str)
-            and saved_timeframe_pair in LEGACY_TIMEFRAME_PAIR_ALIASES
-        ):
-            saved_config["autoSideTimeframePair"] = LEGACY_TIMEFRAME_PAIR_ALIASES[
-                saved_timeframe_pair
-            ]
-        if not any(
-            key in saved_config
-            for key in (
-                "autoSideLowerMinPercent",
-                "autoSideLowerMaxPercent",
-                "autoSideHigherMinPercent",
-                "autoSideHigherMaxPercent",
-            )
-        ):
-            migrated_ranges = position_ranges_from_config(saved_config)
-            saved_config.update(
-                {
-                    "autoSideLowerMinPercent": migrated_ranges["lowerMinPercent"],
-                    "autoSideLowerMaxPercent": migrated_ranges["lowerMaxPercent"],
-                    "autoSideHigherMinPercent": migrated_ranges["higherMinPercent"],
-                    "autoSideHigherMaxPercent": migrated_ranges["higherMaxPercent"],
-                }
-            )
-        config = {**defaults, **saved_config}
+        config = {**defaults, **RISK_CONFIG_BY_PAIR[normalized]}
         config.pop("units", None)
         config.pop("riskBudget", None)
         config.pop("riskBudgetMode", None)
         config.pop("autoSideTimeframe", None)
         config.pop("autoSideH1Length", None)
         config.pop("autoSideH4Length", None)
-        config.pop("autoSideLongLowPercent", None)
-        config.pop("autoSideLongHighPercent", None)
-        config.pop("autoSideShortLowPercent", None)
-        config.pop("autoSideShortHighPercent", None)
         if isinstance(config["maxExposure"], str):
             config["maxExposure"] = (
                 config["maxExposure"].replace("$", "").replace(",", "").replace("%", "").strip()
@@ -1847,11 +1808,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     f"Configure an allowed entry side for {pair} in Risk controls"
                 )
             elif str(risk.get("side", "")).upper() == "AUTO":
-                try:
-                    validate_timeframe_pair(risk.get("autoSideTimeframePair"))
-                    position_ranges_from_config(risk)
-                except ValueError as exc:
-                    issues.append(f"Configure valid Auto side position filters for {pair}: {exc}")
+                for key in (
+                    "autoSideDailyThresholdPercent",
+                    "autoSideHourlyThresholdPercent",
+                ):
+                    try:
+                        validate_volatility_threshold(risk.get(key), key)
+                    except ValueError:
+                        issues.append(
+                            f"Configure valid 0–100% Auto side thresholds for {pair}"
+                        )
+                        break
             if not risk.get("maxExposure"):
                 issues.append(f"Configure maximum exposure for {pair}")
             pair_issues[pair] = issues
@@ -2047,29 +2014,27 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             },
                         )
                     elif status == "blocked" and result.get("autoSideRejected") is True:
-                        lower_position = result.get("autoSideLowerPositionPercent")
-                        higher_position = result.get("autoSideHigherPositionPercent")
-                        lower_timeframe = result.get("autoSideLowerTimeframe", "lower")
-                        higher_timeframe = result.get("autoSideHigherTimeframe", "higher")
+                        daily_position = result.get("autoSideDailyPositionPercent")
+                        hourly_position = result.get("autoSideHourlyPositionPercent")
                         queue_email_notification(
                             "auto_side_rejected",
                             "Auto side rejected a trade signal",
                             {
                                 "Pair": result.get("pair", "—"),
                                 "Signal": result.get("signal", "—"),
-                                f"{lower_timeframe} position": (
-                                    f"{lower_position:.1f}%"
-                                    if isinstance(lower_position, (int, float))
+                                "Daily position": (
+                                    f"{daily_position:.1f}%"
+                                    if isinstance(daily_position, (int, float))
                                     else "Unavailable"
                                 ),
-                                f"{higher_timeframe} position": (
-                                    f"{higher_position:.1f}%"
-                                    if isinstance(higher_position, (int, float))
+                                "Hourly position": (
+                                    f"{hourly_position:.1f}%"
+                                    if isinstance(hourly_position, (int, float))
                                     else "Unavailable"
                                 ),
                                 "Reason": result.get(
                                     "reason",
-                                    "The paired-timeframe volatility filters did not approve the signal.",
+                                    "The daily and hourly volatility thresholds did not approve the signal.",
                                 ),
                                 "Time": state["lastCycleAt"],
                             },
@@ -3770,38 +3735,24 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     @app.get("/api/v1/account/risk/auto-side")
     async def risk_auto_side(
         pair: str = "EUR/USD",
-        timeframe_pair: str | None = None,
-        lower_min_percent: float | None = None,
-        lower_max_percent: float | None = None,
-        higher_min_percent: float | None = None,
-        higher_max_percent: float | None = None,
+        daily_threshold_percent: float | None = None,
+        hourly_threshold_percent: float | None = None,
     ) -> dict:
         normalized_pair = normalize_pair(pair)
         instrument = normalized_pair.replace("/", "_")
         risk = risk_config_for_pair(normalized_pair)
         try:
-            selected_timeframe_pair = (
-                timeframe_pair
-                if timeframe_pair is not None
-                else str(risk.get("autoSideTimeframePair", "M15_H1"))
+            daily_threshold = validate_volatility_threshold(
+                daily_threshold_percent
+                if daily_threshold_percent is not None
+                else risk.get("autoSideDailyThresholdPercent", 0),
+                "Daily threshold",
             )
-            lower_timeframe, higher_timeframe = validate_timeframe_pair(
-                selected_timeframe_pair
-            )
-            saved_ranges = position_ranges_from_config(risk)
-            ranges = validate_position_ranges(
-                lower_min_percent
-                if lower_min_percent is not None
-                else saved_ranges["lowerMinPercent"],
-                lower_max_percent
-                if lower_max_percent is not None
-                else saved_ranges["lowerMaxPercent"],
-                higher_min_percent
-                if higher_min_percent is not None
-                else saved_ranges["higherMinPercent"],
-                higher_max_percent
-                if higher_max_percent is not None
-                else saved_ranges["higherMaxPercent"],
+            hourly_threshold = validate_volatility_threshold(
+                hourly_threshold_percent
+                if hourly_threshold_percent is not None
+                else risk.get("autoSideHourlyThresholdPercent", 100),
+                "Hourly threshold",
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -3818,9 +3769,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 settings.account_id,
                 environment=settings.environment,
             ) as client:
-                lower_candles, higher_candles = await asyncio.gather(
-                    client.get_candles(instrument, lower_timeframe, count=500),
-                    client.get_candles(instrument, higher_timeframe, count=500),
+                daily_candles = _candle_frame(
+                    await client.get_candles(instrument, "D", count=30)
+                )
+                hourly_candles = _candle_frame(
+                    await client.get_candles(instrument, "H1", count=500)
                 )
                 prices = await client.get_prices((instrument,))
                 if not prices:
@@ -3828,14 +3781,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         f"OANDA returned no current quote for {normalized_pair}"
                     )
                 analysis = analyze_volatility_side(
-                    _candle_frame(lower_candles),
-                    _candle_frame(higher_candles),
+                    daily_candles,
+                    hourly_candles,
                     float(prices[0].midpoint),
-                    selected_timeframe_pair,
-                    lower_min_percent=ranges["lowerMinPercent"],
-                    lower_max_percent=ranges["lowerMaxPercent"],
-                    higher_min_percent=ranges["higherMinPercent"],
-                    higher_max_percent=ranges["higherMaxPercent"],
+                    daily_threshold,
+                    hourly_threshold,
                 )
         except (OandaAPIError, OSError, ValueError) as exc:
             raise HTTPException(
@@ -3883,11 +3833,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "side",
             "autoSideDailyThresholdPercent",
             "autoSideHourlyThresholdPercent",
-            "autoSideTimeframePair",
-            "autoSideLowerMinPercent",
-            "autoSideLowerMaxPercent",
-            "autoSideHigherMinPercent",
-            "autoSideHigherMaxPercent",
             "stopLoss",
             "stopLossMode",
             "takeProfit",
@@ -3915,23 +3860,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 status_code=400,
                 detail="Risk side must be LONG, SHORT, BOTH, NONE, or AUTO",
             )
-        try:
-            candidate["autoSideTimeframePair"] = LEGACY_TIMEFRAME_PAIR_ALIASES.get(
-                str(candidate["autoSideTimeframePair"]),
-                str(candidate["autoSideTimeframePair"]),
-            )
-            validate_timeframe_pair(candidate["autoSideTimeframePair"])
-            ranges = position_ranges_from_config(candidate)
-            candidate["autoSideLowerMinPercent"] = ranges["lowerMinPercent"]
-            candidate["autoSideLowerMaxPercent"] = ranges["lowerMaxPercent"]
-            candidate["autoSideHigherMinPercent"] = ranges["higherMinPercent"]
-            candidate["autoSideHigherMaxPercent"] = ranges["higherMaxPercent"]
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        candidate.pop("autoSideLongLowPercent", None)
-        candidate.pop("autoSideLongHighPercent", None)
-        candidate.pop("autoSideShortLowPercent", None)
-        candidate.pop("autoSideShortHighPercent", None)
+        for key in (
+            "autoSideDailyThresholdPercent",
+            "autoSideHourlyThresholdPercent",
+        ):
+            try:
+                candidate[key] = validate_volatility_threshold(candidate[key], key)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         if candidate["maxExposureMode"] not in {
             "margin_gbp",
             "margin_percent",
@@ -5511,9 +5447,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "elapsedSeconds": elapsed_seconds,
                 "nextMarketOpenAt": None,
                 "message": (
-                    "The paired-timeframe AUTO position filter controls trailing activation. "
-                    "It starts on an approved adverse direction while the loss stays "
-                    "below 50 pips."
+                    "The Pair Daily + hourly AUTO filter controls trailing activation. "
+                    "It starts on an approved adverse direction while the loss remains below 50 pips."
                 ),
             }
             app.state.trailing_recovery_status[trade_id] = status
@@ -10517,41 +10452,32 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             if str(risk.get("side", "")).upper() != "AUTO":
                 return {
                     "approvedSide": None,
-                    "approvedSides": [],
                     "enabled": False,
-                    "source": "Paired-timeframe position filter is not set to AUTO",
+                    "source": "Pair Daily + hourly filter is not set to AUTO",
                 }
-            timeframe_pair = str(risk.get("autoSideTimeframePair", "M15_H1"))
-            lower_timeframe, higher_timeframe = validate_timeframe_pair(timeframe_pair)
-            ranges = position_ranges_from_config(risk)
-            lower_raw, higher_raw = await asyncio.gather(
-                client.get_candles(instrument_name, lower_timeframe, count=500),
-                client.get_candles(instrument_name, higher_timeframe, count=500),
+            daily = completed_candle_frame(
+                await client.get_candles(instrument_name, "D", count=30)
+            )
+            hourly = completed_candle_frame(
+                await client.get_candles(instrument_name, "H1", count=500)
             )
             analysis = analyze_volatility_side(
-                completed_candle_frame(lower_raw),
-                completed_candle_frame(higher_raw),
+                daily,
+                hourly,
                 float(quote.midpoint),
-                timeframe_pair,
-                lower_min_percent=ranges["lowerMinPercent"],
-                lower_max_percent=ranges["lowerMaxPercent"],
-                higher_min_percent=ranges["higherMinPercent"],
-                higher_max_percent=ranges["higherMaxPercent"],
+                risk.get("autoSideDailyThresholdPercent", 0),
+                risk.get("autoSideHourlyThresholdPercent", 100),
             )
             app.state.trailing_direction_retry_after.pop(instrument_name, None)
             return {
                 "approvedSide": analysis["approvedSide"],
-                "approvedSides": analysis["approvedSides"],
-                "isNeutral": analysis["lowerIsNeutral"] or analysis["higherIsNeutral"],
-                "isAmbiguous": analysis["lowerIsAmbiguous"] or analysis["higherIsAmbiguous"],
+                "dailyIsNeutral": analysis["dailyIsNeutral"],
                 "enabled": True,
-                "lowerTimeframe": analysis["lowerTimeframe"],
-                "higherTimeframe": analysis["higherTimeframe"],
-                "lowerPositionPercent": analysis["lowerPositionPercent"],
-                "higherPositionPercent": analysis["higherPositionPercent"],
-                "lowerIsAmbiguous": analysis["lowerIsAmbiguous"],
-                "higherIsAmbiguous": analysis["higherIsAmbiguous"],
-                "source": f"{lower_timeframe}/{higher_timeframe} position filter",
+                "dailyPositionPercent": analysis["dailyPositionPercent"],
+                "hourlyPositionPercent": analysis["hourlyPositionPercent"],
+                "dailyThresholdPercent": analysis["dailyThresholdPercent"],
+                "hourlyThresholdPercent": analysis["hourlyThresholdPercent"],
+                "source": "Pair Daily + hourly filter",
             }
 
         async def close_near_peak_profitable_trade(
@@ -10795,14 +10721,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             instrument_name
                                         ] = stdlib_time.monotonic() + 300
                                         logger.warning(
-                                            "Paired-timeframe trailing filter unavailable "
+                                            "Pair Daily + hourly trailing filter unavailable "
                                             "for %s: %s",
                                             instrument_name,
                                             exc,
                                         )
                                         queue_email_notification(
                                             "trailing_direction_changed",
-                                            "Paired-timeframe trailing filter unavailable",
+                                            "Pair Daily + hourly trailing filter unavailable",
                                             {
                                                 "Pair": instrument_name.replace("_", "/"),
                                                 "Status": "Existing fixed protection retained",
@@ -10811,15 +10737,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         )
                                         direction_frames[instrument_name] = None
                                 filter_state = direction_frames[instrument_name]
-                                approved_sides = (
-                                    [
-                                        side
-                                        for side in filter_state.get("approvedSides", [])
-                                        if side in {"LONG", "SHORT"}
-                                    ]
-                                    if isinstance(filter_state, dict)
-                                    else []
-                                )
                                 current_direction = (
                                     str(filter_state["approvedSide"])
                                     if isinstance(filter_state, dict)
@@ -10827,14 +10744,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     else None
                                 )
                                 trade_side = "LONG" if units > 0 else "SHORT"
-                                adverse_direction = (
-                                    "SHORT" if trade_side == "LONG" else "LONG"
-                                )
-                                if (
-                                    current_direction is None
-                                    and adverse_direction in approved_sides
-                                ):
-                                    current_direction = adverse_direction
                                 trade_states = app.state.trailing_direction_state["trades"]
                                 if not isinstance(trade_states, dict):
                                     raise RuntimeError("Trailing direction trade state is invalid")
@@ -10852,7 +10761,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         "side": trade_side,
                                         "phase": initial_phase,
                                         "direction": previous_direction,
-                                        "directionSource": "paired-timeframe",
+                                        "directionSource": "pair-daily-hourly",
                                         "fixedStopPrice": (
                                             (trade.get("stopLossOrder") or {}).get("price")
                                             if isinstance(trade.get("stopLossOrder"), dict)
@@ -10862,7 +10771,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     }
                                     trade_states[trade_id] = trade_state
                                     persist_trailing_direction_state()
-                                elif trade_state.get("directionSource") != "paired-timeframe":
+                                elif trade_state.get("directionSource") != "pair-daily-hourly":
                                     trade_state.update({
                                         "instrument": instrument_name,
                                         "side": trade_side,
@@ -10872,7 +10781,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             if trailing_order and current_direction == trade_side
                                             else trade_side
                                         ),
-                                        "directionSource": "paired-timeframe",
+                                        "directionSource": "pair-daily-hourly",
                                         "fixedStopPrice": (
                                             (trade.get("stopLossOrder") or {}).get("price")
                                             if isinstance(trade.get("stopLossOrder"), dict)
@@ -10889,14 +10798,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         configured_distance_pips=Decimal(
                                             str(config["globalStopLossPips"])
                                         ),
-                                        filter_direction=(
-                                            trade_side
-                                            if trade_side in approved_sides
-                                            else current_direction
-                                        ),
-                                        filter_is_neutral=(
+                                        filter_direction=current_direction,
+                                        daily_is_neutral=(
                                             isinstance(filter_state, dict)
-                                            and filter_state.get("isNeutral") is True
+                                            and filter_state.get("dailyIsNeutral") is True
                                         ),
                                         already_extended=(
                                             trade_state.get("globalStopLossExtended") is True
@@ -10946,7 +10851,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             "Filter direction": (
                                                 "NEUTRAL"
                                                 if isinstance(filter_state, dict)
-                                                and filter_state.get("isNeutral") is True
+                                                and filter_state.get("dailyIsNeutral") is True
                                                 else current_direction
                                             ),
                                             "Time": now.isoformat(),
