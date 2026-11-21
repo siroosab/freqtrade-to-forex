@@ -78,6 +78,8 @@ export function ForexChart({
   large = false,
   priceGuides = [],
   approvalZones = [],
+  lowerPermissionZones = [],
+  higherPermissionZones = [],
   autoSideSettings,
   autoSidePositions,
   onAutoSideCalculate,
@@ -92,6 +94,8 @@ export function ForexChart({
   large?: boolean
   priceGuides?: PriceGuide[]
   approvalZones?: ChartApprovalZone[]
+  lowerPermissionZones?: ChartApprovalZone[]
+  higherPermissionZones?: ChartApprovalZone[]
   autoSideSettings?: AutoSideFilterSettings
   autoSidePositions?: {
     lower: number | null
@@ -335,6 +339,12 @@ export function ForexChart({
     )
     return right > x ? { x, width: right - x } : null
   }
+  const conditionTracks = [
+    { label: `${autoSidePositions?.lowerTimeframe ?? 'Lower'} LONG`, zones: lowerPermissionZones.filter((zone) => zone.side === 'LONG'), y: 3, color: '#34d399', opacity: 0.78 },
+    { label: `${autoSidePositions?.higherTimeframe ?? 'Higher'} LONG`, zones: higherPermissionZones.filter((zone) => zone.side === 'LONG'), y: 13, color: '#10b981', opacity: 0.95 },
+    { label: `${autoSidePositions?.lowerTimeframe ?? 'Lower'} SHORT`, zones: lowerPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 23, color: '#fb7185', opacity: 0.78 },
+    { label: `${autoSidePositions?.higherTimeframe ?? 'Higher'} SHORT`, zones: higherPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 13, color: '#f43f5e', opacity: 0.95 },
+  ]
   const approvedSides = autoSidePositions?.approvedSides ?? []
 
   return (
@@ -351,7 +361,7 @@ export function ForexChart({
         </div>
       </div>
       <div className="forex-chart-stage">
-        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${approvalZones.length ? ` and ${approvalZones.length} permitted LONG or SHORT regions` : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
+        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${approvalZones.length ? ` and ${approvalZones.length} final permitted LONG or SHORT regions` : ''}${lowerPermissionZones.length || higherPermissionZones.length ? '. Horizontal green and red bands show the individual timeframe filters.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
           if (event.button !== 0 || isReferenceDragging.current) return
           suppressClick.current = false
           const position = pointerPosition(event.currentTarget, event.clientX, event.clientY)
@@ -415,6 +425,25 @@ export function ForexChart({
               </rect>
             )
           })}
+          {conditionTracks.flatMap((track) => track.zones.map((zone) => {
+            const bounds = visibleZoneBounds(zone)
+            if (!bounds) return null
+            return (
+              <rect
+                key={`${track.label}:${zone.startTime}`}
+                x={bounds.x}
+                y={track.y}
+                width={bounds.width}
+                height="6"
+                rx="1"
+                fill={track.color}
+                fillOpacity={track.opacity}
+                pointerEvents="none"
+              >
+                <title>{`${track.label} condition met from ${new Date(zone.startTime).toLocaleString()} to ${new Date(zone.endTime).toLocaleString()}`}</title>
+              </rect>
+            )
+          }))}
           {visible.candles && data.candles.slice(visibleStartIndex, visibleEndIndex + 1).map((candle, offset) => {
             const index = visibleStartIndex + offset
             const x = chart.scaleX(index)

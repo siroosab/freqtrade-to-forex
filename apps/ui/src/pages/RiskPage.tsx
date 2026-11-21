@@ -1126,14 +1126,17 @@ export function RiskPage() {
         {chartQuery.isLoading && <p>Loading OANDA chart…</p>}
         {chartQuery.isError && <p role="alert">{chartQuery.error instanceof Error ? chartQuery.error.message : 'Risk chart data unavailable from OANDA.'}</p>}
         {form?.side === 'AUTO' && autoSideAnalysisMatchesDraft && autoSideQuery.data && <div className="auto-side-chart-legend" aria-label="Auto side chart legend">
-          <span><i className="auto-side-chart-swatch long-approved" aria-hidden="true" /> LONG permitted</span>
-          <span><i className="auto-side-chart-swatch short-approved" aria-hidden="true" /> SHORT permitted</span>
+          <span><i className="auto-side-chart-swatch lower-filter" aria-hidden="true" /> {autoSideTimeframes.lower} LONG/SHORT · horizontal filters</span>
+          <span><i className="auto-side-chart-swatch higher-filter" aria-hidden="true" /> {autoSideTimeframes.higher} LONG/SHORT · horizontal filters</span>
+          <span><i className="auto-side-chart-swatch final-approved" aria-hidden="true" /> Final approved LONG/SHORT · shaded chart area</span>
         </div>}
         {chartQuery.data && <ForexChart
           data={chartQuery.data}
           activePriceGuide={selection ?? undefined}
           priceGuides={priceGuides}
           approvalZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.permissionZones : []}
+          lowerPermissionZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.lowerPermissionZones : []}
+          higherPermissionZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.higherPermissionZones : []}
           autoSideSettings={form?.side === 'AUTO' ? autoSideSettings : undefined}
           autoSidePositions={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft && autoSideQuery.data
             ? {
