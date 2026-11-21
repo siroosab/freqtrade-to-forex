@@ -943,6 +943,26 @@
   width: 100%;
 }
 
+.auto-side-cutoff-field {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid rgba(96, 165, 250, 0.16);
+  border-radius: 8px;
+}
+
+.auto-side-search-bounds {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.auto-side-search-bounds .field-block {
+  min-width: 0;
+  gap: 4px;
+}
+
 .auto-side-balance-field {
   grid-column: 1 / -1;
 }

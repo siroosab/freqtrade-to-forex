@@ -37,6 +37,18 @@ class AutoSideThresholds(TypedDict):
     hourlyShortMaxPercent: float
 
 
+class AutoSideThresholdSearchRange(TypedDict):
+      minPercent: float
+      maxPercent: float
+
+
+class AutoSideThresholdSearchBounds(TypedDict):
+      dailyLongMin: AutoSideThresholdSearchRange
+      dailyShortMax: AutoSideThresholdSearchRange
+      hourlyLongMin: AutoSideThresholdSearchRange
+      hourlyShortMax: AutoSideThresholdSearchRange
+
+
 class VolatilitySideAnalysis(TypedDict):
     approvedSide: str | None
     dailyPositionPercent: float | None
@@ -93,6 +105,40 @@ def resolve_auto_side_thresholds(config: Mapping[str, object]) -> AutoSideThresh
             config.get("autoSideHourlyShortMaxPercent", 100 - hourly_legacy),
             "Hourly SHORT maximum",
         ),
+    }
+
+
+def resolve_auto_side_threshold_search_bounds(
+    config: Mapping[str, object],
+) -> AutoSideThresholdSearchBounds:
+    defaults = {
+        "dailyLongMin": (80, 90),
+        "dailyShortMax": (10, 20),
+        "hourlyLongMin": (0, 100),
+        "hourlyShortMax": (0, 100),
+    }
+    bounds: dict[str, AutoSideThresholdSearchRange] = {}
+    for key, (default_min, default_max) in defaults.items():
+        config_key = f"autoSide{key[0].upper()}{key[1:]}Range"
+        min_percent = validate_volatility_threshold(
+            config.get(f"{config_key}MinPercent", default_min),
+            f"{key} search minimum",
+        )
+        max_percent = validate_volatility_threshold(
+            config.get(f"{config_key}MaxPercent", default_max),
+            f"{key} search maximum",
+        )
+        if min_percent > max_percent:
+            raise ValueError(f"{key} search minimum must not exceed its maximum")
+        bounds[key] = {
+            "minPercent": min_percent,
+            "maxPercent": max_percent,
+        }
+    return {
+        "dailyLongMin": bounds["dailyLongMin"],
+        "dailyShortMax": bounds["dailyShortMax"],
+        "hourlyLongMin": bounds["hourlyLongMin"],
+        "hourlyShortMax": bounds["hourlyShortMax"],
     }
 
 

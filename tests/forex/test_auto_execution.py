@@ -2684,8 +2684,16 @@ def test_default_policy_thresholds_migrate_without_changing_saved_pair_values(
 
     assert migrated_defaults.json()["autoSideDailyThresholdPercent"] == 0
     assert migrated_defaults.json()["autoSideHourlyThresholdPercent"] == 100
+    assert migrated_defaults.json()["autoSideDailyLongMinRangeMinPercent"] == 80
+    assert migrated_defaults.json()["autoSideDailyLongMinRangeMaxPercent"] == 90
+    assert migrated_defaults.json()["autoSideDailyShortMaxRangeMinPercent"] == 10
+    assert migrated_defaults.json()["autoSideDailyShortMaxRangeMaxPercent"] == 20
+    assert migrated_defaults.json()["autoSideHourlyLongMinRangeMinPercent"] == 0
+    assert migrated_defaults.json()["autoSideHourlyLongMinRangeMaxPercent"] == 100
     assert saved_values.json()["autoSideDailyThresholdPercent"] == 10
     assert saved_values.json()["autoSideHourlyThresholdPercent"] == 90
+    assert saved_values.json()["autoSideHourlyShortMaxRangeMinPercent"] == 0
+    assert saved_values.json()["autoSideHourlyShortMaxRangeMaxPercent"] == 100
 
 
 def test_broker_positions_show_the_live_trailing_stop_price(tmp_path, monkeypatch) -> None:

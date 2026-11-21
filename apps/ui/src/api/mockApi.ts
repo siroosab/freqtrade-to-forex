@@ -13,7 +13,39 @@ import type {
 import type { ForexChartData } from '../components/ForexChart'
 import type { AutoSideThresholds } from '../utils/autoSideCalculator'
 
-export type RiskConfig = { pair: string; leverage: string; maxExposure: string; maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'; side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE' | 'AUTO'; autoSideDailyThresholdPercent: number; autoSideHourlyThresholdPercent: number; autoSideDailyLongMinPercent: number; autoSideDailyShortMaxPercent: number; autoSideHourlyLongMinPercent: number; autoSideHourlyShortMaxPercent: number; stopLoss: string | null; stopLossMode: 'percent' | 'price' | 'pips'; trailingProfitBufferPips: string; stopLossOverride?: boolean; stopLossSource?: string; stopLossIssue?: string; takeProfit: string | null; takeProfitMode: 'percent' | 'price' | 'pips'; averageEntry: string | null; averageEntryMode: 'percent' | 'price' | 'pips'; maxAdds: string; source: string }
+export type RiskConfig = {
+  pair: string
+  leverage: string
+  maxExposure: string
+  maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'
+  side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE' | 'AUTO'
+  autoSideDailyThresholdPercent: number
+  autoSideHourlyThresholdPercent: number
+  autoSideDailyLongMinPercent: number
+  autoSideDailyShortMaxPercent: number
+  autoSideHourlyLongMinPercent: number
+  autoSideHourlyShortMaxPercent: number
+  autoSideDailyLongMinRangeMinPercent: number
+  autoSideDailyLongMinRangeMaxPercent: number
+  autoSideDailyShortMaxRangeMinPercent: number
+  autoSideDailyShortMaxRangeMaxPercent: number
+  autoSideHourlyLongMinRangeMinPercent: number
+  autoSideHourlyLongMinRangeMaxPercent: number
+  autoSideHourlyShortMaxRangeMinPercent: number
+  autoSideHourlyShortMaxRangeMaxPercent: number
+  stopLoss: string | null
+  stopLossMode: 'percent' | 'price' | 'pips'
+  trailingProfitBufferPips: string
+  stopLossOverride?: boolean
+  stopLossSource?: string
+  stopLossIssue?: string
+  takeProfit: string | null
+  takeProfitMode: 'percent' | 'price' | 'pips'
+  averageEntry: string | null
+  averageEntryMode: 'percent' | 'price' | 'pips'
+  maxAdds: string
+  source: string
+}
 export type VolatilitySideAnalysis = {
   pair: string
   checkedAt: string

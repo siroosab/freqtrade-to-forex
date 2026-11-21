@@ -1505,10 +1505,33 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
 
     with TestClient(create_app(tmp_path / "risk-config.sqlite")) as client:
         default = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+        search_bounds = {
+            "autoSideDailyLongMinRangeMinPercent": 82,
+            "autoSideDailyLongMinRangeMaxPercent": 88,
+            "autoSideDailyShortMaxRangeMinPercent": 12,
+            "autoSideDailyShortMaxRangeMaxPercent": 18,
+            "autoSideHourlyLongMinRangeMinPercent": 30,
+            "autoSideHourlyLongMinRangeMaxPercent": 75,
+            "autoSideHourlyShortMaxRangeMinPercent": 5,
+            "autoSideHourlyShortMaxRangeMaxPercent": 40,
+        }
         eur = client.post(
             "/api/v1/account/risk/config",
             headers=_auth_headers(client),
-            json={"pair": "EUR/USD", "trailingProfitBufferPips": "2.5"},
+            json={
+                "pair": "EUR/USD",
+                "trailingProfitBufferPips": "2.5",
+                **search_bounds,
+            },
+        )
+        invalid_bounds = client.post(
+            "/api/v1/account/risk/config",
+            headers=_auth_headers(client),
+            json={
+                "pair": "EUR/USD",
+                "autoSideDailyLongMinRangeMinPercent": 91,
+                "autoSideDailyLongMinRangeMaxPercent": 90,
+            },
         )
         gbp = client.post(
             "/api/v1/account/risk/config",
@@ -1528,13 +1551,20 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
         restored_gbp = restarted.get("/api/v1/account/risk/config?pair=GBP%2FUSD")
 
     assert default.json()["trailingProfitBufferPips"] == "2"
+    assert default.json()["autoSideDailyLongMinRangeMinPercent"] == 80
+    assert default.json()["autoSideDailyLongMinRangeMaxPercent"] == 90
+    assert default.json()["autoSideHourlyLongMinRangeMinPercent"] == 0
+    assert default.json()["autoSideHourlyLongMinRangeMaxPercent"] == 100
     assert eur.json()["trailingProfitBufferPips"] == "2"
+    assert all(eur.json()[key] == value for key, value in search_bounds.items())
+    assert invalid_bounds.status_code == 400
     assert gbp.json()["trailingProfitBufferPips"] == "2"
     assert global_save.json()["trailingProfitBufferPips"] == "4.25"
     assert eur_after_gbp_save.json()["trailingProfitBufferPips"] == "4.25"
     assert gbp_after_save.json()["trailingProfitBufferPips"] == "4.25"
     assert restored_eur.json()["trailingProfitBufferPips"] == "4.25"
     assert restored_gbp.json()["trailingProfitBufferPips"] == "4.25"
+    assert all(restored_eur.json()[key] == value for key, value in search_bounds.items())
 
 
 def test_risk_default_side_allows_entries_and_preserves_operator_pause(tmp_path, monkeypatch):

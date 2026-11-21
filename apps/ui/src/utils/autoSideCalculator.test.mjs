@@ -41,6 +41,13 @@ const thresholds = {
   hourlyShortMax: 10,
 }
 
+const searchBounds = {
+  dailyLongMin: { min: 80, max: 90 },
+  dailyShortMax: { min: 10, max: 20 },
+  hourlyLongMin: { min: 0, max: 100 },
+  hourlyShortMax: { min: 0, max: 100 },
+}
+
 test('classifies independently configured Daily and Hourly LONG/SHORT cutoffs', () => {
   assert.equal(classifyAutoSidePosition(80, 5, thresholds), 'SHORT')
   assert.equal(classifyAutoSidePosition(96, 95, thresholds), 'LONG')
@@ -80,14 +87,13 @@ test('scores wrong-direction and flat next-hour signals as false positives', () 
 
 test('joint optimizer scores next-H1 candles, searches four cutoffs and reports a chronological holdout', async () => {
   const dailyCandles = Array.from({ length: 30 }, (_, index) => {
-    const close = 1.1 + Math.sin(index / 3) * 0.008
-    return candle(start + index * DAY_MS, close, close, 0.01)
+    return candle(start + index * DAY_MS, 1.1, 1.1, 0.1)
   })
   const hourlyCandles = Array.from({ length: 120 }, (_, index) => {
     const time = start + (8 * 24 + index) * HOUR_MS
-    const open = 1.1 + Math.sin((index - 1) / 8) * 0.006
-    const close = 1.1 + Math.sin(index / 8) * 0.006
-    return candle(time, open, close, 0.001)
+    const open = 1.1 + Math.sin((index - 1) / 8) * 0.09
+    const close = 1.1 + Math.sin(index / 8) * 0.09
+    return candle(time, open, close, 0.002)
   })
   const progress = []
   const result = await optimizeAutoSideThresholds(
@@ -98,10 +104,15 @@ test('joint optimizer scores next-H1 candles, searches four cutoffs and reports 
       { signalType: 'entry_short', time: '2025-01-01T00:00:00Z', price: 0.001 },
     ]),
     thresholds,
+    searchBounds,
     (update) => progress.push(update),
   )
 
   assert.equal(result.method, 'joint-next-hour')
+  assert.ok(result.dailyLongMin >= 80 && result.dailyLongMin <= 90)
+  assert.ok(result.dailyShortMax >= 10 && result.dailyShortMax <= 20)
+  assert.ok(result.hourlyLongMin >= 0 && result.hourlyLongMin <= 100)
+  assert.ok(result.hourlyShortMax >= 0 && result.hourlyShortMax <= 100)
   assert.ok(result.dailyShortMax <= result.dailyLongMin)
   assert.ok(result.hourlyShortMax <= result.hourlyLongMin)
   assert.ok(result.evaluatedCandidates > 0)
@@ -117,6 +128,7 @@ test('keeps current independent cutoffs when the history is insufficient', async
     history([]),
     history([]),
     thresholds,
+    searchBounds,
   )
   assert.deepEqual(result, {
     ...thresholds,

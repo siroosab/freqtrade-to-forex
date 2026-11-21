@@ -45,6 +45,7 @@ from freqtrade.forex.auto_execution import (
 from freqtrade.forex.auto_side import (
     analyze_volatility_side,
     resolve_auto_side_thresholds,
+    resolve_auto_side_threshold_search_bounds,
     validate_volatility_threshold,
 )
 from freqtrade.forex.backtest import ForexBacktester
@@ -1446,6 +1447,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         saved_config["autoSideHourlyShortMaxPercent"] = (
                             migrated_thresholds["hourlyShortMaxPercent"]
                         )
+                    search_bounds = resolve_auto_side_threshold_search_bounds(saved_config)
+                    for threshold_key, bounds in search_bounds.items():
+                        config_key = (
+                            f"autoSide{threshold_key[0].upper()}{threshold_key[1:]}Range"
+                        )
+                        saved_config[f"{config_key}MinPercent"] = bounds["minPercent"]
+                        saved_config[f"{config_key}MaxPercent"] = bounds["maxPercent"]
                     if (
                         saved_config.get("source") == "default-policy"
                         and str(saved_config.get("side", "")).upper() == "NONE"
@@ -1466,6 +1474,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "autoSideDailyShortMaxPercent": 100,
             "autoSideHourlyLongMinPercent": 100,
             "autoSideHourlyShortMaxPercent": 0,
+            "autoSideDailyLongMinRangeMinPercent": 80,
+            "autoSideDailyLongMinRangeMaxPercent": 90,
+            "autoSideDailyShortMaxRangeMinPercent": 10,
+            "autoSideDailyShortMaxRangeMaxPercent": 20,
+            "autoSideHourlyLongMinRangeMinPercent": 0,
+            "autoSideHourlyLongMinRangeMaxPercent": 100,
+            "autoSideHourlyShortMaxRangeMinPercent": 0,
+            "autoSideHourlyShortMaxRangeMaxPercent": 100,
             "stopLoss": None,
             "stopLossMode": "price",
             "trailingProfitBufferPips": "3",
@@ -3904,6 +3920,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "autoSideDailyShortMaxPercent",
             "autoSideHourlyLongMinPercent",
             "autoSideHourlyShortMaxPercent",
+            "autoSideDailyLongMinRangeMinPercent",
+            "autoSideDailyLongMinRangeMaxPercent",
+            "autoSideDailyShortMaxRangeMinPercent",
+            "autoSideDailyShortMaxRangeMaxPercent",
+            "autoSideHourlyLongMinRangeMinPercent",
+            "autoSideHourlyLongMinRangeMaxPercent",
+            "autoSideHourlyShortMaxRangeMinPercent",
+            "autoSideHourlyShortMaxRangeMaxPercent",
             "stopLoss",
             "stopLossMode",
             "takeProfit",
@@ -3984,6 +4008,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             + 100
             - candidate["autoSideHourlyShortMaxPercent"]
         ) / 2
+        try:
+            search_bounds = resolve_auto_side_threshold_search_bounds(candidate)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        for threshold_key, bounds in search_bounds.items():
+            config_key = f"autoSide{threshold_key[0].upper()}{threshold_key[1:]}Range"
+            candidate[f"{config_key}MinPercent"] = bounds["minPercent"]
+            candidate[f"{config_key}MaxPercent"] = bounds["maxPercent"]
         if candidate["maxExposureMode"] not in {
             "margin_gbp",
             "margin_percent",

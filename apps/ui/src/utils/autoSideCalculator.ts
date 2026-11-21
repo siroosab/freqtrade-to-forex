@@ -14,6 +14,11 @@ export type AutoSideThresholds = {
 
 export type AutoSideThresholdKey = keyof AutoSideThresholds
 
+export type AutoSideThresholdBounds = Record<AutoSideThresholdKey, {
+  min: number
+  max: number
+}>
+
 export type AutoSideOptimizationMetrics = {
   samples: number
   longSignals: number
@@ -242,11 +247,27 @@ function compareCandidates(left: CandidateResult, right: CandidateResult): numbe
   return left.thresholdDistance - right.thresholdDistance
 }
 
-function thresholdPairs(step: number): Array<[number, number]> {
+function thresholdValues(
+  bounds: AutoSideThresholdBounds[AutoSideThresholdKey],
+  step: number,
+): number[] {
+  const values = [bounds.min]
+  for (let value = bounds.min + step; value < bounds.max; value += step) {
+    values.push(value)
+  }
+  if (bounds.max !== bounds.min) values.push(bounds.max)
+  return values
+}
+
+function thresholdPairs(
+  shortBounds: AutoSideThresholdBounds['dailyShortMax'],
+  longBounds: AutoSideThresholdBounds['dailyLongMin'],
+  step: number,
+): Array<[number, number]> {
   const pairs: Array<[number, number]> = []
-  for (let shortMax = 0; shortMax <= 100; shortMax += step) {
-    for (let longMin = shortMax; longMin <= 100; longMin += step) {
-      pairs.push([shortMax, longMin])
+  for (const shortMax of thresholdValues(shortBounds, step)) {
+    for (const longMin of thresholdValues(longBounds, step)) {
+      if (shortMax <= longMin) pairs.push([shortMax, longMin])
     }
   }
   return pairs
@@ -284,11 +305,14 @@ function outcomeCount(observations: HourlyObservation[], outcome: 'LONG' | 'SHOR
   return observations.filter((item) => item.outcome === outcome).length
 }
 
-function fineValues(value: number): number[] {
-  return Array.from(
+function fineValues(
+  value: number,
+  bounds: AutoSideThresholdBounds[AutoSideThresholdKey],
+): number[] {
+  return [...new Set(Array.from(
     { length: FINE_RADIUS_PERCENT * 2 + 1 },
-    (_, index) => Math.max(0, Math.min(100, value - FINE_RADIUS_PERCENT + index)),
-  )
+    (_, index) => Math.max(bounds.min, Math.min(bounds.max, value - FINE_RADIUS_PERCENT + index)),
+  ))]
 }
 
 function createThresholdSearchContext(observations: HourlyObservation[]): ThresholdSearchContext {
@@ -410,6 +434,7 @@ export async function optimizeAutoSideThresholds(
   dailyChart: ForexChartData,
   hourlyChart: ForexChartData,
   currentThresholds: AutoSideThresholds,
+  searchBounds: AutoSideThresholdBounds,
   onProgress: (progress: AutoSideOptimizationProgress) => void = () => {},
 ): Promise<AutoSideOptimizationResult> {
   onProgress({ stage: 'Preparing next-H1 candle observations', percent: 2 })
@@ -436,8 +461,24 @@ export async function optimizeAutoSideThresholds(
     }
   }
 
-  const dailyPairs = thresholdPairs(COARSE_STEP_PERCENT)
-  const hourlyPairs = thresholdPairs(COARSE_STEP_PERCENT)
+  const dailyPairs = thresholdPairs(
+    searchBounds.dailyShortMax,
+    searchBounds.dailyLongMin,
+    COARSE_STEP_PERCENT,
+  )
+  const hourlyPairs = thresholdPairs(
+    searchBounds.hourlyShortMax,
+    searchBounds.hourlyLongMin,
+    COARSE_STEP_PERCENT,
+  )
+  if (!dailyPairs.length || !hourlyPairs.length) {
+    onProgress({ stage: 'Search bounds have no non-overlapping LONG/SHORT cutoffs', percent: 100 })
+    return {
+      ...currentThresholds,
+      method: 'current-settings',
+      reason: 'Adjust the search bounds so each period can place the SHORT maximum at or below the LONG minimum.',
+    }
+  }
   const searchContext = createThresholdSearchContext(training)
   const coarseCandidateCount = dailyPairs.length * hourlyPairs.length
   const coarseTop: CandidateResult[] = []
@@ -479,10 +520,22 @@ export async function optimizeAutoSideThresholds(
   let bestCandidate = coarseTop[0]
   const fineCandidates = new Set<string>()
   for (const coarse of coarseTop) {
-    const dailyShortValues = fineValues(coarse.thresholds.dailyShortMax)
-    const dailyLongValues = fineValues(coarse.thresholds.dailyLongMin)
-    const hourlyShortValues = fineValues(coarse.thresholds.hourlyShortMax)
-    const hourlyLongValues = fineValues(coarse.thresholds.hourlyLongMin)
+    const dailyShortValues = fineValues(
+      coarse.thresholds.dailyShortMax,
+      searchBounds.dailyShortMax,
+    )
+    const dailyLongValues = fineValues(
+      coarse.thresholds.dailyLongMin,
+      searchBounds.dailyLongMin,
+    )
+    const hourlyShortValues = fineValues(
+      coarse.thresholds.hourlyShortMax,
+      searchBounds.hourlyShortMax,
+    )
+    const hourlyLongValues = fineValues(
+      coarse.thresholds.hourlyLongMin,
+      searchBounds.hourlyLongMin,
+    )
     for (const dailyShortMax of dailyShortValues) {
       for (const dailyLongMin of dailyLongValues) {
         if (dailyShortMax > dailyLongMin) continue

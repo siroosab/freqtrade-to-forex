@@ -12,6 +12,7 @@ from freqtrade.forex.auto_side import (
     analyze_volatility_side,
     optimize_auto_side_thresholds,
     resolve_auto_side_thresholds,
+    resolve_auto_side_threshold_search_bounds,
     validate_volatility_threshold,
 )
 from freqtrade.forex.models import OandaPrice
@@ -101,6 +102,25 @@ def test_saved_legacy_cutoffs_migrate_to_complementary_independent_cutoffs() -> 
         "hourlyLongMinPercent": 70,
         "hourlyShortMaxPercent": 30,
     }
+
+
+def test_search_bounds_default_to_daily_user_ranges_and_open_hourly_search() -> None:
+    bounds = resolve_auto_side_threshold_search_bounds({})
+
+    assert bounds == {
+        "dailyLongMin": {"minPercent": 80, "maxPercent": 90},
+        "dailyShortMax": {"minPercent": 10, "maxPercent": 20},
+        "hourlyLongMin": {"minPercent": 0, "maxPercent": 100},
+        "hourlyShortMax": {"minPercent": 0, "maxPercent": 100},
+    }
+
+
+def test_search_bounds_reject_reversed_minimum_and_maximum() -> None:
+    with pytest.raises(ValueError, match="search minimum must not exceed its maximum"):
+        resolve_auto_side_threshold_search_bounds({
+            "autoSideDailyLongMinRangeMinPercent": 91,
+            "autoSideDailyLongMinRangeMaxPercent": 90,
+        })
 
 
 def test_daily_short_position_must_be_below_the_complementary_threshold() -> None:
