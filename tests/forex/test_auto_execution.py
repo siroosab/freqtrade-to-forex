@@ -2684,14 +2684,36 @@ def test_default_policy_thresholds_migrate_without_changing_saved_pair_values(
 
     assert migrated_defaults.json()["autoSideDailyThresholdPercent"] == 0
     assert migrated_defaults.json()["autoSideHourlyThresholdPercent"] == 100
+    assert migrated_defaults.json()["autoSideDailyLongMaxPercent"] == 100
+    assert migrated_defaults.json()["autoSideDailyShortMinPercent"] == 0
+    assert migrated_defaults.json()["autoSideHourlyLongMinPercent"] == 100
+    assert migrated_defaults.json()["autoSideHourlyLongMaxPercent"] == 100
+    assert migrated_defaults.json()["autoSideHourlyShortMinPercent"] == 0
+    assert migrated_defaults.json()["autoSideHourlyShortMaxPercent"] == 0
     assert migrated_defaults.json()["autoSideDailyLongMinRangeMinPercent"] == 80
     assert migrated_defaults.json()["autoSideDailyLongMinRangeMaxPercent"] == 90
+    assert migrated_defaults.json()["autoSideDailyLongMaxRangeMinPercent"] == 90
+    assert migrated_defaults.json()["autoSideDailyLongMaxRangeMaxPercent"] == 100
+    assert migrated_defaults.json()["autoSideDailyShortMinRangeMinPercent"] == 0
+    assert migrated_defaults.json()["autoSideDailyShortMinRangeMaxPercent"] == 10
     assert migrated_defaults.json()["autoSideDailyShortMaxRangeMinPercent"] == 10
     assert migrated_defaults.json()["autoSideDailyShortMaxRangeMaxPercent"] == 20
     assert migrated_defaults.json()["autoSideHourlyLongMinRangeMinPercent"] == 0
     assert migrated_defaults.json()["autoSideHourlyLongMinRangeMaxPercent"] == 100
+    assert migrated_defaults.json()["autoSideHourlyLongMaxRangeMinPercent"] == 0
+    assert migrated_defaults.json()["autoSideHourlyLongMaxRangeMaxPercent"] == 100
+    assert migrated_defaults.json()["autoSideHourlyShortMinRangeMinPercent"] == 0
+    assert migrated_defaults.json()["autoSideHourlyShortMinRangeMaxPercent"] == 100
     assert saved_values.json()["autoSideDailyThresholdPercent"] == 10
     assert saved_values.json()["autoSideHourlyThresholdPercent"] == 90
+    assert saved_values.json()["autoSideDailyLongMinPercent"] == 10
+    assert saved_values.json()["autoSideDailyLongMaxPercent"] == 100
+    assert saved_values.json()["autoSideDailyShortMinPercent"] == 0
+    assert saved_values.json()["autoSideDailyShortMaxPercent"] == 90
+    assert saved_values.json()["autoSideHourlyLongMinPercent"] == 90
+    assert saved_values.json()["autoSideHourlyLongMaxPercent"] == 100
+    assert saved_values.json()["autoSideHourlyShortMinPercent"] == 0
+    assert saved_values.json()["autoSideHourlyShortMaxPercent"] == 10
     assert saved_values.json()["autoSideHourlyShortMaxRangeMinPercent"] == 0
     assert saved_values.json()["autoSideHourlyShortMaxRangeMaxPercent"] == 100
 

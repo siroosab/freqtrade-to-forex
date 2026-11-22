@@ -7,12 +7,26 @@ export type AutoSideOptimizationProgress = {
 
 export type AutoSideThresholds = {
   dailyLongMin: number
+  dailyLongMax: number
+  dailyShortMin: number
   dailyShortMax: number
   hourlyLongMin: number
+  hourlyLongMax: number
+  hourlyShortMin: number
   hourlyShortMax: number
 }
 
 export type AutoSideThresholdKey = keyof AutoSideThresholds
+export const AUTO_SIDE_THRESHOLD_KEYS: AutoSideThresholdKey[] = [
+  'dailyLongMin',
+  'dailyLongMax',
+  'dailyShortMin',
+  'dailyShortMax',
+  'hourlyLongMin',
+  'hourlyLongMax',
+  'hourlyShortMin',
+  'hourlyShortMax',
+]
 
 export type AutoSideThresholdBounds = Record<AutoSideThresholdKey, {
   min: number
@@ -89,11 +103,20 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
 const PROGRESS_UPDATE_INTERVAL = 8
 const COARSE_STEP_PERCENT = 5
+const COARSE_SEED_COUNT = 8
+const COARSE_SWEEPS = 3
 const FINE_RADIUS_PERCENT = 4
+const FINE_SWEEPS = 1
 const MIN_TRAINING_OUTCOMES_PER_SIDE = 5
 const MIN_TRAINING_SIGNALS_PER_SIDE = 3
 const MIN_VALIDATION_OUTCOMES_PER_SIDE = 2
-const TOP_COARSE_CANDIDATES = 8
+const TOP_COARSE_CANDIDATES = 4
+const THRESHOLD_INTERVALS: ReadonlyArray<readonly [AutoSideThresholdKey, AutoSideThresholdKey]> = [
+  ['dailyLongMin', 'dailyLongMax'],
+  ['dailyShortMin', 'dailyShortMax'],
+  ['hourlyLongMin', 'hourlyLongMax'],
+  ['hourlyShortMin', 'hourlyShortMax'],
+] as const
 
 function positionPercent(price: number, low: number, high: number): number | null {
   if (![price, low, high].every(Number.isFinite) || low <= 0 || high <= low) return null
@@ -189,10 +212,15 @@ export function classifyAutoSidePosition(
 ): 'LONG' | 'SHORT' | null {
   if (![dailyPosition, hourlyPosition].every(Number.isFinite)) return null
   const dailyLong = dailyPosition > thresholds.dailyLongMin
-  const dailyShort = dailyPosition < thresholds.dailyShortMax
+    && dailyPosition < thresholds.dailyLongMax
+  const dailyShort = dailyPosition > thresholds.dailyShortMin
+    && dailyPosition < thresholds.dailyShortMax
   if (dailyLong === dailyShort) return null
   const hourlyLong = hourlyPosition > thresholds.hourlyLongMin
-  const hourlyShort = hourlyPosition < thresholds.hourlyShortMax
+    && hourlyPosition < thresholds.hourlyLongMax
+  const hourlyShort = hourlyPosition > thresholds.hourlyShortMin
+    && hourlyPosition < thresholds.hourlyShortMax
+  if (hourlyLong === hourlyShort) return null
   if (dailyLong && hourlyLong) return 'LONG'
   if (dailyShort && hourlyShort) return 'SHORT'
   return null
@@ -238,6 +266,15 @@ export function evaluateAutoSideThresholds(
 }
 
 function compareCandidates(left: CandidateResult, right: CandidateResult): number {
+  const leftSignalDeficit = Math.max(
+    0,
+    MIN_TRAINING_SIGNALS_PER_SIDE - left.metrics.longSignals,
+  ) + Math.max(0, MIN_TRAINING_SIGNALS_PER_SIDE - left.metrics.shortSignals)
+  const rightSignalDeficit = Math.max(
+    0,
+    MIN_TRAINING_SIGNALS_PER_SIDE - right.metrics.longSignals,
+  ) + Math.max(0, MIN_TRAINING_SIGNALS_PER_SIDE - right.metrics.shortSignals)
+  if (leftSignalDeficit !== rightSignalDeficit) return leftSignalDeficit - rightSignalDeficit
   const scoreDifference = right.metrics.balancedF1Percent - left.metrics.balancedF1Percent
   if (Math.abs(scoreDifference) > 1e-12) return scoreDifference
   const leftFalseSignals = left.metrics.falseSignalPercent ?? 100
@@ -259,27 +296,33 @@ function thresholdValues(
   return values
 }
 
-function thresholdPairs(
-  shortBounds: AutoSideThresholdBounds['dailyShortMax'],
-  longBounds: AutoSideThresholdBounds['dailyLongMin'],
+function thresholdIntervals(
+  minBounds: AutoSideThresholdBounds[AutoSideThresholdKey],
+  maxBounds: AutoSideThresholdBounds[AutoSideThresholdKey],
   step: number,
 ): Array<[number, number]> {
-  const pairs: Array<[number, number]> = []
-  for (const shortMax of thresholdValues(shortBounds, step)) {
-    for (const longMin of thresholdValues(longBounds, step)) {
-      if (shortMax <= longMin) pairs.push([shortMax, longMin])
+  const intervals: Array<[number, number]> = []
+  for (const minimum of thresholdValues(minBounds, step)) {
+    for (const maximum of thresholdValues(maxBounds, step)) {
+      if (minimum < maximum) intervals.push([minimum, maximum])
     }
   }
-  return pairs
+  return intervals
 }
 
 function thresholdKey(thresholds: AutoSideThresholds): string {
-  return [
-    thresholds.dailyShortMax,
-    thresholds.dailyLongMin,
-    thresholds.hourlyShortMax,
-    thresholds.hourlyLongMin,
-  ].join(':')
+  return AUTO_SIDE_THRESHOLD_KEYS.map((key) => thresholds[key]).join(':')
+}
+
+function validIntervals(thresholds: AutoSideThresholds): boolean {
+  return THRESHOLD_INTERVALS.every(([minimumKey, maximumKey]) => (
+    thresholds[minimumKey] < thresholds[maximumKey]
+  ))
+}
+
+function candidateMeetsSignalMinimums(candidate: CandidateResult): boolean {
+  return candidate.metrics.longSignals >= MIN_TRAINING_SIGNALS_PER_SIDE
+    && candidate.metrics.shortSignals >= MIN_TRAINING_SIGNALS_PER_SIDE
 }
 
 function makeCandidate(
@@ -292,13 +335,23 @@ function makeCandidate(
     thresholds,
     metrics,
     signalCount: metrics.longSignals + metrics.shortSignals,
-    thresholdDistance: (
-      Math.abs(thresholds.dailyLongMin - currentThresholds.dailyLongMin)
-      + Math.abs(thresholds.dailyShortMax - currentThresholds.dailyShortMax)
-      + Math.abs(thresholds.hourlyLongMin - currentThresholds.hourlyLongMin)
-      + Math.abs(thresholds.hourlyShortMax - currentThresholds.hourlyShortMax)
+    thresholdDistance: AUTO_SIDE_THRESHOLD_KEYS.reduce(
+      (total, key) => total + Math.abs(thresholds[key] - currentThresholds[key]),
+      0,
     ),
   }
+}
+
+function closestInterval(
+  intervals: Array<[number, number]>,
+  minimum: number,
+  maximum: number,
+): [number, number] {
+  return intervals.reduce((best, candidate) => {
+    const bestDistance = Math.abs(best[0] - minimum) + Math.abs(best[1] - maximum)
+    const candidateDistance = Math.abs(candidate[0] - minimum) + Math.abs(candidate[1] - maximum)
+    return candidateDistance < bestDistance ? candidate : best
+  })
 }
 
 function outcomeCount(observations: HourlyObservation[], outcome: 'LONG' | 'SHORT'): number {
@@ -347,11 +400,13 @@ function createThresholdSearchContext(observations: HourlyObservation[]): Thresh
 function positionMasks(
   context: ThresholdSearchContext,
   period: 'daily' | 'hourly',
-  shortMax: number,
   longMin: number,
+  longMax: number,
+  shortMin: number,
+  shortMax: number,
 ): PositionSideMasks {
   const cache = period === 'daily' ? context.dailyMasks : context.hourlyMasks
-  const key = `${shortMax}:${longMin}`
+  const key = `${longMin}:${longMax}:${shortMin}:${shortMax}`
   const cached = cache.get(key)
   if (cached) return cached
 
@@ -363,10 +418,10 @@ function positionMasks(
     const position = period === 'daily'
       ? observation.dailyPosition
       : observation.hourlyPosition
-    const long = position > longMin
-    const short = position < shortMax
+    const long = position > longMin && position < longMax
+    const short = position > shortMin && position < shortMax
     const bit = 1 << (index & 31)
-    if (period !== 'daily' || long !== short) {
+    if (long !== short) {
       if (long) masks.long[index >>> 5] |= bit
       if (short) masks.short[index >>> 5] |= bit
     }
@@ -388,14 +443,18 @@ function scoreThresholds(
   const daily = positionMasks(
     context,
     'daily',
-    thresholds.dailyShortMax,
     thresholds.dailyLongMin,
+    thresholds.dailyLongMax,
+    thresholds.dailyShortMin,
+    thresholds.dailyShortMax,
   )
   const hourly = positionMasks(
     context,
     'hourly',
-    thresholds.hourlyShortMax,
     thresholds.hourlyLongMin,
+    thresholds.hourlyLongMax,
+    thresholds.hourlyShortMin,
+    thresholds.hourlyShortMax,
   )
   let trueLong = 0
   let longSignals = 0
@@ -461,114 +520,208 @@ export async function optimizeAutoSideThresholds(
     }
   }
 
-  const dailyPairs = thresholdPairs(
-    searchBounds.dailyShortMax,
-    searchBounds.dailyLongMin,
-    COARSE_STEP_PERCENT,
-  )
-  const hourlyPairs = thresholdPairs(
-    searchBounds.hourlyShortMax,
-    searchBounds.hourlyLongMin,
-    COARSE_STEP_PERCENT,
-  )
-  if (!dailyPairs.length || !hourlyPairs.length) {
-    onProgress({ stage: 'Search bounds have no non-overlapping LONG/SHORT cutoffs', percent: 100 })
+  const intervalCandidates = THRESHOLD_INTERVALS.map(([minimumKey, maximumKey]) => (
+    thresholdIntervals(
+      searchBounds[minimumKey],
+      searchBounds[maximumKey],
+      COARSE_STEP_PERCENT,
+    )
+  ))
+  if (intervalCandidates.some((intervals) => intervals.length === 0)) {
+    onProgress({ stage: 'A cutoff search range cannot form a valid interval', percent: 100 })
     return {
       ...currentThresholds,
       method: 'current-settings',
-      reason: 'Adjust the search bounds so each period can place the SHORT maximum at or below the LONG minimum.',
+      reason: 'Adjust each LONG and SHORT search range so its minimum can be lower than its maximum.',
     }
   }
+
+  const seeds = new Map<string, AutoSideThresholds>()
+  const currentSeed = { ...currentThresholds }
+  THRESHOLD_INTERVALS.forEach(([minimumKey, maximumKey], index) => {
+    const [minimum, maximum] = closestInterval(
+      intervalCandidates[index],
+      currentThresholds[minimumKey],
+      currentThresholds[maximumKey],
+    )
+    currentSeed[minimumKey] = minimum
+    currentSeed[maximumKey] = maximum
+  })
+  seeds.set(thresholdKey(currentSeed), currentSeed)
+  for (const selectInterval of [
+    (intervals: Array<[number, number]>) => intervals.reduce((widest, current) => (
+      current[1] - current[0] > widest[1] - widest[0] ? current : widest
+    )),
+    (intervals: Array<[number, number]>) => intervals.reduce((narrowest, current) => (
+      current[1] - current[0] < narrowest[1] - narrowest[0] ? current : narrowest
+    )),
+  ]) {
+    const seed = { ...currentSeed }
+    THRESHOLD_INTERVALS.forEach(([minimumKey, maximumKey], index) => {
+      const interval = selectInterval(intervalCandidates[index])
+      seed[minimumKey] = interval[0]
+      seed[maximumKey] = interval[1]
+    })
+    seeds.set(thresholdKey(seed), seed)
+  }
+  const longTargets: Array<[number, number]> = [[70, 100], [60, 90], [80, 100], [50, 80]]
+  const shortTargets: Array<[number, number]> = [[0, 30], [10, 40], [0, 20], [20, 50]]
+  for (let targetIndex = 0; targetIndex < longTargets.length; targetIndex += 1) {
+    const seed = { ...currentSeed }
+    THRESHOLD_INTERVALS.forEach(([minimumKey, maximumKey], intervalIndex) => {
+      const target = minimumKey.toLowerCase().includes('long')
+        ? longTargets[targetIndex]
+        : shortTargets[targetIndex]
+      const interval = closestInterval(
+        intervalCandidates[intervalIndex],
+        target[0],
+        target[1],
+      )
+      seed[minimumKey] = interval[0]
+      seed[maximumKey] = interval[1]
+    })
+    seeds.set(thresholdKey(seed), seed)
+  }
+
+  let randomState = 0x6d2b79f5
+  const randomIndex = (length: number) => {
+    randomState = (Math.imul(randomState, 1664525) + 1013904223) >>> 0
+    return randomState % length
+  }
+  for (let index = 0; index < COARSE_SEED_COUNT; index += 1) {
+    const seed = { ...currentSeed }
+    THRESHOLD_INTERVALS.forEach(([minimumKey, maximumKey], intervalIndex) => {
+      const interval = intervalCandidates[intervalIndex][randomIndex(
+        intervalCandidates[intervalIndex].length,
+      )]
+      seed[minimumKey] = interval[0]
+      seed[maximumKey] = interval[1]
+    })
+    seeds.set(thresholdKey(seed), seed)
+  }
+
   const searchContext = createThresholdSearchContext(training)
-  const coarseCandidateCount = dailyPairs.length * hourlyPairs.length
-  const coarseTop: CandidateResult[] = []
-  const evaluatedKeys = new Set<string>()
   let evaluatedCandidates = 0
-  for (const [dailyShortMax, dailyLongMin] of dailyPairs) {
-    for (const [hourlyShortMax, hourlyLongMin] of hourlyPairs) {
-      const thresholds = { dailyLongMin, dailyShortMax, hourlyLongMin, hourlyShortMax }
-      const candidate = makeCandidate(searchContext, thresholds, currentThresholds)
-      evaluatedKeys.add(thresholdKey(thresholds))
-      evaluatedCandidates += 1
-      if (
-        candidate.metrics.longSignals >= MIN_TRAINING_SIGNALS_PER_SIDE
-        && candidate.metrics.shortSignals >= MIN_TRAINING_SIGNALS_PER_SIDE
-      ) {
-        coarseTop.push(candidate)
-        coarseTop.sort(compareCandidates)
-        if (coarseTop.length > TOP_COARSE_CANDIDATES) coarseTop.pop()
+  let coarseWork = 0
+  let fineWork = 0
+  const coarseValues = new Map<AutoSideThresholdKey, number[]>()
+  for (const key of AUTO_SIDE_THRESHOLD_KEYS) {
+    coarseValues.set(key, thresholdValues(searchBounds[key], COARSE_STEP_PERCENT))
+  }
+  const coarseEvaluationsPerSeed = AUTO_SIDE_THRESHOLD_KEYS.reduce(
+    (total, key) => total + (coarseValues.get(key)?.length ?? 0),
+    0,
+  ) * COARSE_SWEEPS
+  const coarseBudget = seeds.size * coarseEvaluationsPerSeed
+  const coarseTop: CandidateResult[] = []
+  let bestAttempt: CandidateResult | null = null
+  const rememberCandidate = (
+    target: CandidateResult[],
+    candidate: CandidateResult,
+  ) => {
+    const key = thresholdKey(candidate.thresholds)
+    if (target.some((item) => thresholdKey(item.thresholds) === key)) return
+    target.push(candidate)
+    target.sort(compareCandidates)
+    if (target.length > TOP_COARSE_CANDIDATES) target.pop()
+  }
+  const coordinateSearch = async (
+    startingThresholds: AutoSideThresholds,
+    candidateValues: (
+      key: AutoSideThresholdKey,
+      currentValue: number,
+    ) => number[],
+    sweeps: number,
+    phase: 'coarse' | 'fine',
+    phaseBudget: number,
+  ): Promise<CandidateResult> => {
+    let best = makeCandidate(searchContext, startingThresholds, currentThresholds)
+    for (let sweep = 0; sweep < sweeps; sweep += 1) {
+      let changed = false
+      for (const key of AUTO_SIDE_THRESHOLD_KEYS) {
+        let coordinateBest = best
+        for (const value of candidateValues(key, best.thresholds[key])) {
+          const thresholds = { ...best.thresholds, [key]: value }
+          if (!validIntervals(thresholds)) continue
+          const candidate = makeCandidate(searchContext, thresholds, currentThresholds)
+          evaluatedCandidates += 1
+          if (!bestAttempt || compareCandidates(candidate, bestAttempt) < 0) {
+            bestAttempt = candidate
+          }
+          if (phase === 'coarse' && candidateMeetsSignalMinimums(candidate)) {
+            rememberCandidate(coarseTop, candidate)
+          }
+          if (compareCandidates(candidate, coordinateBest) < 0) {
+            coordinateBest = candidate
+          }
+          if (phase === 'coarse') coarseWork += 1
+          else fineWork += 1
+          if (evaluatedCandidates % 256 === 0) {
+            const work = phase === 'coarse' ? coarseWork : fineWork
+            const progress = Math.min(1, work / Math.max(1, phaseBudget))
+            onProgress({
+              stage: phase === 'coarse'
+                ? `Joint 8-cutoff coarse search · ${evaluatedCandidates.toLocaleString()} candidates`
+                : `Joint 8-cutoff fine search · ${evaluatedCandidates.toLocaleString()} candidates`,
+              percent: phase === 'coarse' ? 20 + progress * 52 : 72 + progress * 23,
+            })
+            await yieldToBrowser()
+          }
+        }
+        if (coordinateBest !== best) {
+          best = coordinateBest
+          changed = true
+        }
       }
-      if (evaluatedCandidates % 256 === 0 || evaluatedCandidates === coarseCandidateCount) {
-        onProgress({
-          stage: `Joint 5% grid · ${evaluatedCandidates.toLocaleString()}/${coarseCandidateCount.toLocaleString()} combinations`,
-          percent: 20 + evaluatedCandidates / coarseCandidateCount * 52,
-        })
-        await yieldToBrowser()
-      }
+      if (!changed) break
     }
+    return best
+  }
+
+  onProgress({ stage: 'Joint 8-cutoff coarse search', percent: 20 })
+  for (const seed of seeds.values()) {
+    const seedCandidate = makeCandidate(searchContext, seed, currentThresholds)
+    evaluatedCandidates += 1
+    if (!bestAttempt || compareCandidates(seedCandidate, bestAttempt) < 0) {
+      bestAttempt = seedCandidate
+    }
+    if (candidateMeetsSignalMinimums(seedCandidate)) {
+      rememberCandidate(coarseTop, seedCandidate)
+    }
+    const candidate = await coordinateSearch(
+      seed,
+      (key) => coarseValues.get(key) ?? [],
+      COARSE_SWEEPS,
+      'coarse',
+      coarseBudget,
+    )
+    if (candidateMeetsSignalMinimums(candidate)) rememberCandidate(coarseTop, candidate)
   }
 
   if (!coarseTop.length) {
-    onProgress({ stage: 'No joint threshold combination met minimum signal counts', percent: 100 })
+    onProgress({ stage: 'No eight-cutoff combination met minimum signal counts', percent: 100 })
     return {
       ...currentThresholds,
       method: 'current-settings',
-      reason: 'No Daily/Hourly combination produced at least three training signals in each direction.',
+      reason: `No Daily/Hourly interval combination produced at least three training signals in each direction; best candidate produced ${bestAttempt?.metrics.longSignals ?? 0} LONG and ${bestAttempt?.metrics.shortSignals ?? 0} SHORT signals.`,
     }
   }
 
+  const fineBudget = coarseTop.length * FINE_SWEEPS
+    * AUTO_SIDE_THRESHOLD_KEYS.length * (FINE_RADIUS_PERCENT * 2 + 1)
   let bestCandidate = coarseTop[0]
-  const fineCandidates = new Set<string>()
   for (const coarse of coarseTop) {
-    const dailyShortValues = fineValues(
-      coarse.thresholds.dailyShortMax,
-      searchBounds.dailyShortMax,
+    const candidate = await coordinateSearch(
+      coarse.thresholds,
+      (key, value) => fineValues(value, searchBounds[key]),
+      FINE_SWEEPS,
+      'fine',
+      fineBudget,
     )
-    const dailyLongValues = fineValues(
-      coarse.thresholds.dailyLongMin,
-      searchBounds.dailyLongMin,
-    )
-    const hourlyShortValues = fineValues(
-      coarse.thresholds.hourlyShortMax,
-      searchBounds.hourlyShortMax,
-    )
-    const hourlyLongValues = fineValues(
-      coarse.thresholds.hourlyLongMin,
-      searchBounds.hourlyLongMin,
-    )
-    for (const dailyShortMax of dailyShortValues) {
-      for (const dailyLongMin of dailyLongValues) {
-        if (dailyShortMax > dailyLongMin) continue
-        for (const hourlyShortMax of hourlyShortValues) {
-          for (const hourlyLongMin of hourlyLongValues) {
-            if (hourlyShortMax > hourlyLongMin) continue
-            const thresholds = { dailyLongMin, dailyShortMax, hourlyLongMin, hourlyShortMax }
-            const key = thresholdKey(thresholds)
-            if (evaluatedKeys.has(key) || fineCandidates.has(key)) continue
-            fineCandidates.add(key)
-            const candidate = makeCandidate(searchContext, thresholds, currentThresholds)
-            evaluatedCandidates += 1
-            if (
-              candidate.metrics.longSignals >= MIN_TRAINING_SIGNALS_PER_SIDE
-              && candidate.metrics.shortSignals >= MIN_TRAINING_SIGNALS_PER_SIDE
-              && compareCandidates(candidate, bestCandidate) < 0
-            ) {
-              bestCandidate = candidate
-            }
-            if (evaluatedCandidates % 256 === 0) {
-              onProgress({
-                stage: `Fine 1% search · ${fineCandidates.size.toLocaleString()} combinations`,
-                percent: 72 + Math.min(
-                  1,
-                  fineCandidates.size / (TOP_COARSE_CANDIDATES * 6561),
-                ) * 20,
-              })
-              await yieldToBrowser()
-            }
-          }
-        }
-      }
-    }
+    if (
+      candidateMeetsSignalMinimums(candidate)
+      && compareCandidates(candidate, bestCandidate) < 0
+    ) bestCandidate = candidate
   }
 
   onProgress({ stage: 'Scoring the untouched chronological holdout', percent: 95 })

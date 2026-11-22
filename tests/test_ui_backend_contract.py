@@ -1508,10 +1508,18 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
         search_bounds = {
             "autoSideDailyLongMinRangeMinPercent": 82,
             "autoSideDailyLongMinRangeMaxPercent": 88,
+            "autoSideDailyLongMaxRangeMinPercent": 88,
+            "autoSideDailyLongMaxRangeMaxPercent": 96,
+            "autoSideDailyShortMinRangeMinPercent": 4,
+            "autoSideDailyShortMinRangeMaxPercent": 12,
             "autoSideDailyShortMaxRangeMinPercent": 12,
             "autoSideDailyShortMaxRangeMaxPercent": 18,
             "autoSideHourlyLongMinRangeMinPercent": 30,
             "autoSideHourlyLongMinRangeMaxPercent": 75,
+            "autoSideHourlyLongMaxRangeMinPercent": 35,
+            "autoSideHourlyLongMaxRangeMaxPercent": 95,
+            "autoSideHourlyShortMinRangeMinPercent": 5,
+            "autoSideHourlyShortMinRangeMaxPercent": 40,
             "autoSideHourlyShortMaxRangeMinPercent": 5,
             "autoSideHourlyShortMaxRangeMaxPercent": 40,
         }
@@ -1553,8 +1561,16 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
     assert default.json()["trailingProfitBufferPips"] == "2"
     assert default.json()["autoSideDailyLongMinRangeMinPercent"] == 80
     assert default.json()["autoSideDailyLongMinRangeMaxPercent"] == 90
+    assert default.json()["autoSideDailyLongMaxRangeMinPercent"] == 90
+    assert default.json()["autoSideDailyLongMaxRangeMaxPercent"] == 100
+    assert default.json()["autoSideDailyShortMinRangeMinPercent"] == 0
+    assert default.json()["autoSideDailyShortMinRangeMaxPercent"] == 10
     assert default.json()["autoSideHourlyLongMinRangeMinPercent"] == 0
     assert default.json()["autoSideHourlyLongMinRangeMaxPercent"] == 100
+    assert default.json()["autoSideHourlyLongMaxRangeMinPercent"] == 0
+    assert default.json()["autoSideHourlyLongMaxRangeMaxPercent"] == 100
+    assert default.json()["autoSideHourlyShortMinRangeMinPercent"] == 0
+    assert default.json()["autoSideHourlyShortMinRangeMaxPercent"] == 100
     assert eur.json()["trailingProfitBufferPips"] == "2"
     assert all(eur.json()[key] == value for key, value in search_bounds.items())
     assert invalid_bounds.status_code == 400

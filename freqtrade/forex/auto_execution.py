@@ -830,8 +830,12 @@ class OandaAutoStrategyExecutor:
                 risk.get("autoSideDailyThresholdPercent", 0),
                 risk.get("autoSideHourlyThresholdPercent", 100),
                 daily_long_min=thresholds["dailyLongMinPercent"],
+                daily_long_max=thresholds["dailyLongMaxPercent"],
+                daily_short_min=thresholds["dailyShortMinPercent"],
                 daily_short_max=thresholds["dailyShortMaxPercent"],
                 hourly_long_min=thresholds["hourlyLongMinPercent"],
+                hourly_long_max=thresholds["hourlyLongMaxPercent"],
+                hourly_short_min=thresholds["hourlyShortMinPercent"],
                 hourly_short_max=thresholds["hourlyShortMaxPercent"],
             )
             approved_side = analysis["approvedSide"]
@@ -840,23 +844,38 @@ class OandaAutoStrategyExecutor:
             daily_position = analysis["dailyPositionPercent"]
             hourly_position = analysis["hourlyPositionPercent"]
             daily_is_neutral = analysis["dailyIsNeutral"]
-            daily_limit = thresholds[
-                "dailyLongMinPercent" if side == "long" else "dailyShortMaxPercent"
+            hourly_is_neutral = analysis["hourlyIsNeutral"]
+            daily_min = thresholds[
+                "dailyLongMinPercent" if side == "long" else "dailyShortMinPercent"
             ]
-            hourly_limit = thresholds[
-                "hourlyLongMinPercent" if side == "long" else "hourlyShortMaxPercent"
+            daily_max = thresholds[
+                "dailyLongMaxPercent" if side == "long" else "dailyShortMaxPercent"
             ]
-            comparison = ">" if side == "long" else "<"
-            details = (
-                f"Daily {daily_position:.1f}% is neutral because LONG and SHORT conditions overlap"
-                if daily_is_neutral and daily_position is not None
-                else (
-                    f"Daily {daily_position:.1f}% must be {comparison} {daily_limit:.1f}% "
-                    f"and hourly {hourly_position:.1f}% must be {comparison} {hourly_limit:.1f}%"
-                    if daily_position is not None and hourly_position is not None
-                    else "Daily or hourly price position is unavailable"
+            hourly_min = thresholds[
+                "hourlyLongMinPercent" if side == "long" else "hourlyShortMinPercent"
+            ]
+            hourly_max = thresholds[
+                "hourlyLongMaxPercent" if side == "long" else "hourlyShortMaxPercent"
+            ]
+            if daily_is_neutral and daily_position is not None:
+                details = (
+                    f"Daily {daily_position:.1f}% is neutral because "
+                    "LONG and SHORT conditions overlap"
                 )
-            )
+            elif hourly_is_neutral and hourly_position is not None:
+                details = (
+                    f"Hourly {hourly_position:.1f}% is neutral because "
+                    "LONG and SHORT conditions overlap"
+                )
+            elif daily_position is not None and hourly_position is not None:
+                details = (
+                    f"Daily {daily_position:.1f}% must be "
+                    f"> {daily_min:.1f}% and < {daily_max:.1f}% "
+                    f"and hourly {hourly_position:.1f}% must be "
+                    f"> {hourly_min:.1f}% and < {hourly_max:.1f}%"
+                )
+            else:
+                details = "Daily or hourly price position is unavailable"
             return {
                 "pair": pair,
                 "timeframe": timeframe,
@@ -871,14 +890,20 @@ class OandaAutoStrategyExecutor:
                 "autoSideDailyThresholdPercent": risk.get("autoSideDailyThresholdPercent", 0),
                 "autoSideHourlyThresholdPercent": risk.get("autoSideHourlyThresholdPercent", 100),
                 "autoSideDailyLongMinPercent": thresholds["dailyLongMinPercent"],
+                "autoSideDailyLongMaxPercent": thresholds["dailyLongMaxPercent"],
+                "autoSideDailyShortMinPercent": thresholds["dailyShortMinPercent"],
                 "autoSideDailyShortMaxPercent": thresholds["dailyShortMaxPercent"],
                 "autoSideHourlyLongMinPercent": thresholds["hourlyLongMinPercent"],
+                "autoSideHourlyLongMaxPercent": thresholds["hourlyLongMaxPercent"],
+                "autoSideHourlyShortMinPercent": thresholds["hourlyShortMinPercent"],
                 "autoSideHourlyShortMaxPercent": thresholds["hourlyShortMaxPercent"],
                 "reason": (
                     f"{pair} Auto side rejected {side} entry: {details}; "
                     + (
                         "Daily overlap is neutral, so no direction is approved."
                         if daily_is_neutral
+                        else "Hourly overlap is neutral, so no direction is approved."
+                        if hourly_is_neutral
                         else f"{approved_side or 'no unique direction'} is approved."
                     )
                 ),

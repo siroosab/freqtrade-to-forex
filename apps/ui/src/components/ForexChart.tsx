@@ -122,6 +122,7 @@ export function ForexChart({
     hourly: number | null
     approvedSide: 'LONG' | 'SHORT' | null
     dailyNeutral?: boolean
+    hourlyNeutral?: boolean
   }
   volatilityPositionHistory?: VolatilityPosition[]
   onAutoSideThresholdChange?: (key: AutoSideThresholdKey, threshold: number) => void
@@ -691,8 +692,12 @@ export function ForexChart({
           <span className="auto-side-chart-title">Volatility filter</span>
           {([
             { key: 'dailyLongMin', label: 'Daily LONG minimum', operator: '>' },
+            { key: 'dailyLongMax', label: 'Daily LONG maximum', operator: '<' },
+            { key: 'dailyShortMin', label: 'Daily SHORT minimum', operator: '>' },
             { key: 'dailyShortMax', label: 'Daily SHORT maximum', operator: '<' },
             { key: 'hourlyLongMin', label: 'Hourly LONG minimum', operator: '>' },
+            { key: 'hourlyLongMax', label: 'Hourly LONG maximum', operator: '<' },
+            { key: 'hourlyShortMin', label: 'Hourly SHORT minimum', operator: '>' },
             { key: 'hourlyShortMax', label: 'Hourly SHORT maximum', operator: '<' },
           ] as const).map(({ key, label, operator }) => {
             const inputId = `${autoSideControlId}-${key}`
@@ -758,12 +763,16 @@ export function ForexChart({
               >+</button>
             </div>
             <small>
-              D1 L &gt; {autoSideThresholds.dailyLongMin}% / S &lt; {autoSideThresholds.dailyShortMax}%
-              {' · '}H1 L &gt; {autoSideThresholds.hourlyLongMin}% / S &lt; {autoSideThresholds.hourlyShortMax}%
+              D1 LONG {autoSideThresholds.dailyLongMin}% &lt; position &lt; {autoSideThresholds.dailyLongMax}% / SHORT {autoSideThresholds.dailyShortMin}% &lt; position &lt; {autoSideThresholds.dailyShortMax}%
+              {' · '}H1 LONG {autoSideThresholds.hourlyLongMin}% &lt; position &lt; {autoSideThresholds.hourlyLongMax}% / SHORT {autoSideThresholds.hourlyShortMin}% &lt; position &lt; {autoSideThresholds.hourlyShortMax}%
             </small>
           </div>}
           <strong className={`auto-side-chart-decision${autoSidePositions?.dailyNeutral ? ' neutral' : autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
-            {autoSidePositions?.dailyNeutral ? 'NEUTRAL · Daily overlap' : autoSidePositions?.approvedSide ?? 'No side'}
+            {autoSidePositions?.dailyNeutral
+              ? 'NEUTRAL · Daily overlap'
+              : autoSidePositions?.hourlyNeutral
+                ? 'NEUTRAL · Hourly overlap'
+                : autoSidePositions?.approvedSide ?? 'No side'}
           </strong>
           {onAutoSideCalculate && <button
             type="button"
@@ -791,23 +800,23 @@ export function ForexChart({
           <div className="auto-side-optimization-heading">
             <div>
               <strong>Hyperopt result</strong>
-              <small>Joint four-cutoff search · next-H1 direction · chronological 80/20 split</small>
+              <small>Joint eight-cutoff search · next-H1 direction · chronological 80/20 split</small>
             </div>
           </div>
           {autoSideCalculation.result.method === 'joint-next-hour' ? <>
             <div className="auto-side-optimization-cutoffs">
               <div>
                 <strong>Daily position</strong>
-                <span>LONG only if position &gt; {autoSideCalculation.result.dailyLongMin}%</span>
-                <span>SHORT only if position &lt; {autoSideCalculation.result.dailyShortMax}%</span>
+                <span>LONG: {autoSideCalculation.result.dailyLongMin}% &lt; position &lt; {autoSideCalculation.result.dailyLongMax}%</span>
+                <span>SHORT: {autoSideCalculation.result.dailyShortMin}% &lt; position &lt; {autoSideCalculation.result.dailyShortMax}%</span>
               </div>
               <div>
                 <strong>Hourly position</strong>
-                <span>LONG only if position &gt; {autoSideCalculation.result.hourlyLongMin}%</span>
-                <span>SHORT only if position &lt; {autoSideCalculation.result.hourlyShortMax}%</span>
+                <span>LONG: {autoSideCalculation.result.hourlyLongMin}% &lt; position &lt; {autoSideCalculation.result.hourlyLongMax}%</span>
+                <span>SHORT: {autoSideCalculation.result.hourlyShortMin}% &lt; position &lt; {autoSideCalculation.result.hourlyShortMax}%</span>
               </div>
             </div>
-            <p className="auto-side-optimization-note">Position % is the price location inside each timeframe's volatility band. A side passes only when both Daily and Hourly conditions agree.</p>
+            <p className="auto-side-optimization-note">Position % is the price location inside each timeframe's volatility band. A side passes only when the position falls inside its interval on both Daily and Hourly; LONG/SHORT overlap is Neutral.</p>
             <div className="auto-side-optimization-metrics">
               <div>
                 <strong>Training</strong>
@@ -835,7 +844,7 @@ export function ForexChart({
               >
                 {autoSideSuggestionApplied ? 'Suggestion applied' : 'Apply suggested cutoffs'}
               </button>}
-              <small>You can fine-tune with the four cutoff sliders above; save the Risk policy to persist changes.</small>
+              <small>Fine-tune all eight active cutoffs with the sliders above; save the Risk policy to persist changes.</small>
             </div>
           </> : <p className="auto-side-status" role="status">
             No cutoff suggestion was produced. {autoSideCalculation.result.reason}

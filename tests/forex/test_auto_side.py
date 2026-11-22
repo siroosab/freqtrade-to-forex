@@ -11,8 +11,8 @@ from freqtrade.forex.auto_side import (
     _calculator_trade_approved,
     analyze_volatility_side,
     optimize_auto_side_thresholds,
-    resolve_auto_side_thresholds,
     resolve_auto_side_threshold_search_bounds,
+    resolve_auto_side_thresholds,
     validate_volatility_threshold,
 )
 from freqtrade.forex.models import OandaPrice
@@ -98,8 +98,12 @@ def test_saved_legacy_cutoffs_migrate_to_complementary_independent_cutoffs() -> 
 
     assert thresholds == {
         "dailyLongMinPercent": 20,
+        "dailyLongMaxPercent": 100,
+        "dailyShortMinPercent": 0,
         "dailyShortMaxPercent": 80,
         "hourlyLongMinPercent": 70,
+        "hourlyLongMaxPercent": 100,
+        "hourlyShortMinPercent": 0,
         "hourlyShortMaxPercent": 30,
     }
 
@@ -109,10 +113,61 @@ def test_search_bounds_default_to_daily_user_ranges_and_open_hourly_search() -> 
 
     assert bounds == {
         "dailyLongMin": {"minPercent": 80, "maxPercent": 90},
+        "dailyLongMax": {"minPercent": 90, "maxPercent": 100},
+        "dailyShortMin": {"minPercent": 0, "maxPercent": 10},
         "dailyShortMax": {"minPercent": 10, "maxPercent": 20},
         "hourlyLongMin": {"minPercent": 0, "maxPercent": 100},
+        "hourlyLongMax": {"minPercent": 0, "maxPercent": 100},
+        "hourlyShortMin": {"minPercent": 0, "maxPercent": 100},
         "hourlyShortMax": {"minPercent": 0, "maxPercent": 100},
     }
+
+
+def test_each_side_requires_position_inside_its_minimum_and_maximum() -> None:
+    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
+    hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
+
+    analysis = analyze_volatility_side(
+        daily,
+        hourly,
+        1.8,
+        daily_long_min=60,
+        daily_long_max=90,
+        daily_short_min=10,
+        daily_short_max=30,
+        hourly_long_min=50,
+        hourly_long_max=95,
+        hourly_short_min=5,
+        hourly_short_max=40,
+    )
+
+    assert analysis["dailyPositionPercent"] == pytest.approx(80)
+    assert analysis["hourlyPositionPercent"] == pytest.approx(80)
+    assert analysis["approvedSide"] == "LONG"
+    assert analysis["dailyLongMinPercent"] == 60
+    assert analysis["dailyLongMaxPercent"] == 90
+    assert analysis["dailyShortMinPercent"] == 10
+    assert analysis["dailyShortMaxPercent"] == 30
+
+
+def test_same_side_ranges_allow_an_empty_interval_to_disable_a_direction() -> None:
+    thresholds = resolve_auto_side_thresholds({
+        "autoSideDailyLongMinPercent": 100,
+        "autoSideDailyLongMaxPercent": 100,
+        "autoSideHourlyLongMinPercent": 100,
+        "autoSideHourlyLongMaxPercent": 100,
+    })
+
+    assert thresholds["dailyLongMinPercent"] == thresholds["dailyLongMaxPercent"] == 100
+    assert thresholds["hourlyLongMinPercent"] == thresholds["hourlyLongMaxPercent"] == 100
+
+
+def test_same_side_minimum_above_maximum_is_rejected() -> None:
+    with pytest.raises(ValueError, match="Daily LONG minimum must not exceed its maximum"):
+        resolve_auto_side_thresholds({
+            "autoSideDailyLongMinPercent": 61,
+            "autoSideDailyLongMaxPercent": 60,
+        })
 
 
 def test_search_bounds_reject_reversed_minimum_and_maximum() -> None:
@@ -153,6 +208,8 @@ def test_overlapping_long_and_short_conditions_do_not_approve_two_sides() -> Non
 
     assert analysis["dailyPositionPercent"] == pytest.approx(50)
     assert analysis["hourlyPositionPercent"] == pytest.approx(50)
+    assert analysis["dailyIsNeutral"] is True
+    assert analysis["hourlyIsNeutral"] is True
     assert analysis["approvedSide"] is None
 
 
@@ -177,7 +234,7 @@ def test_daily_overlap_is_neutral_even_when_hourly_only_allows_long() -> None:
     assert [zone["side"] for zone in analysis["hourlyPermissionZones"]] == ["LONG"]
 
 
-def test_hourly_overlap_stays_independent_of_daily_neutral_classification() -> None:
+def test_hourly_overlap_is_neutral_without_marking_daily_as_neutral() -> None:
     daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
     hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
 
@@ -186,7 +243,8 @@ def test_hourly_overlap_stays_independent_of_daily_neutral_classification() -> N
     assert analysis["dailyPermissionZones"] == []
     assert analysis["dailyNeutralZones"] == []
     assert analysis["dailyIsNeutral"] is False
-    assert {zone["side"] for zone in analysis["hourlyPermissionZones"]} == {"LONG", "SHORT"}
+    assert analysis["hourlyIsNeutral"] is True
+    assert analysis["hourlyPermissionZones"] == []
 
 
 def test_threshold_boundaries_do_not_approve_either_direction() -> None:
@@ -364,6 +422,12 @@ def test_auto_side_preview_uses_saved_thresholds_and_live_quote(
             candle_requests.append((instrument, granularity, count))
             return []
 
+        async def get_open_trades(self):
+            return []
+
+        async def get_pending_orders(self):
+            return []
+
         async def get_prices(self, instruments: tuple[str, ...]):
             assert instruments == ("NZD_CHF",)
             return [OandaPrice(
@@ -383,8 +447,14 @@ def test_auto_side_preview_uses_saved_thresholds_and_live_quote(
         )
         independent_preview = client.get(
             "/api/v1/account/risk/auto-side?pair=NZD%2FCHF"
-            "&daily_long_min_percent=95&daily_short_max_percent=85"
-            "&hourly_long_min_percent=90&hourly_short_max_percent=10"
+            "&daily_long_min_percent=60&daily_long_max_percent=90"
+            "&daily_short_min_percent=10&daily_short_max_percent=30"
+            "&hourly_long_min_percent=50&hourly_long_max_percent=95"
+            "&hourly_short_min_percent=5&hourly_short_max_percent=40"
+        )
+        invalid_interval_preview = client.get(
+            "/api/v1/account/risk/auto-side?pair=NZD%2FCHF"
+            "&daily_long_min_percent=91&daily_long_max_percent=90"
         )
         invalid_preview = client.get(
             "/api/v1/account/risk/auto-side?pair=NZD%2FCHF&daily_threshold_percent=101"
@@ -396,6 +466,7 @@ def test_auto_side_preview_uses_saved_thresholds_and_live_quote(
     assert result["hourlyThresholdPercent"] == 88
     assert result["approvedSide"] is None
     assert result["dailyIsNeutral"] is False
+    assert result["hourlyIsNeutral"] is False
     assert isinstance(result["dailyPermissionZones"], list)
     assert isinstance(result["dailyNeutralZones"], list)
     assert isinstance(result["hourlyPermissionZones"], list)
@@ -405,11 +476,16 @@ def test_auto_side_preview_uses_saved_thresholds_and_live_quote(
     assert preview.json()["dailyThresholdPercent"] == 15
     assert preview.json()["hourlyThresholdPercent"] == 85
     assert independent_preview.status_code == 200, independent_preview.text
-    assert independent_preview.json()["dailyLongMinPercent"] == 95
-    assert independent_preview.json()["dailyShortMaxPercent"] == 85
-    assert independent_preview.json()["hourlyLongMinPercent"] == 90
-    assert independent_preview.json()["hourlyShortMaxPercent"] == 10
+    assert independent_preview.json()["dailyLongMinPercent"] == 60
+    assert independent_preview.json()["dailyLongMaxPercent"] == 90
+    assert independent_preview.json()["dailyShortMinPercent"] == 10
+    assert independent_preview.json()["dailyShortMaxPercent"] == 30
+    assert independent_preview.json()["hourlyLongMinPercent"] == 50
+    assert independent_preview.json()["hourlyLongMaxPercent"] == 95
+    assert independent_preview.json()["hourlyShortMinPercent"] == 5
+    assert independent_preview.json()["hourlyShortMaxPercent"] == 40
     assert invalid_preview.status_code == 422
+    assert invalid_interval_preview.status_code == 422
     assert candle_requests == [
         ("NZD_CHF", "D", 30),
         ("NZD_CHF", "H1", 500),

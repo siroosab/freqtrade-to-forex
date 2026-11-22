@@ -22,15 +22,27 @@ export type RiskConfig = {
   autoSideDailyThresholdPercent: number
   autoSideHourlyThresholdPercent: number
   autoSideDailyLongMinPercent: number
+  autoSideDailyLongMaxPercent: number
+  autoSideDailyShortMinPercent: number
   autoSideDailyShortMaxPercent: number
   autoSideHourlyLongMinPercent: number
+  autoSideHourlyLongMaxPercent: number
+  autoSideHourlyShortMinPercent: number
   autoSideHourlyShortMaxPercent: number
   autoSideDailyLongMinRangeMinPercent: number
   autoSideDailyLongMinRangeMaxPercent: number
+  autoSideDailyLongMaxRangeMinPercent: number
+  autoSideDailyLongMaxRangeMaxPercent: number
+  autoSideDailyShortMinRangeMinPercent: number
+  autoSideDailyShortMinRangeMaxPercent: number
   autoSideDailyShortMaxRangeMinPercent: number
   autoSideDailyShortMaxRangeMaxPercent: number
   autoSideHourlyLongMinRangeMinPercent: number
   autoSideHourlyLongMinRangeMaxPercent: number
+  autoSideHourlyLongMaxRangeMinPercent: number
+  autoSideHourlyLongMaxRangeMaxPercent: number
+  autoSideHourlyShortMinRangeMinPercent: number
+  autoSideHourlyShortMinRangeMaxPercent: number
   autoSideHourlyShortMaxRangeMinPercent: number
   autoSideHourlyShortMaxRangeMaxPercent: number
   stopLoss: string | null
@@ -53,11 +65,16 @@ export type VolatilitySideAnalysis = {
   dailyPositionPercent: number | null
   dailyIsNeutral: boolean
   hourlyPositionPercent: number | null
+  hourlyIsNeutral: boolean
   dailyThresholdPercent: number
   hourlyThresholdPercent: number
   dailyLongMinPercent: number
+  dailyLongMaxPercent: number
+  dailyShortMinPercent: number
   dailyShortMaxPercent: number
   hourlyLongMinPercent: number
+  hourlyLongMaxPercent: number
+  hourlyShortMinPercent: number
   hourlyShortMaxPercent: number
   dailyPermissionZones: Array<{
     side: 'LONG' | 'SHORT'
@@ -1389,8 +1406,12 @@ export async function getVolatilitySideAnalysis(
   const params = new URLSearchParams({
     pair,
     daily_long_min_percent: String(thresholds.dailyLongMin),
+    daily_long_max_percent: String(thresholds.dailyLongMax),
+    daily_short_min_percent: String(thresholds.dailyShortMin),
     daily_short_max_percent: String(thresholds.dailyShortMax),
     hourly_long_min_percent: String(thresholds.hourlyLongMin),
+    hourly_long_max_percent: String(thresholds.hourlyLongMax),
+    hourly_short_min_percent: String(thresholds.hourlyShortMin),
     hourly_short_max_percent: String(thresholds.hourlyShortMax),
   })
   const response = await fetch(buildApiUrl(`/api/v1/account/risk/auto-side?${params.toString()}`))

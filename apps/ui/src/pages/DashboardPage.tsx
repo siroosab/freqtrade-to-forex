@@ -785,8 +785,12 @@ export function DashboardPage() {
           pair,
           {
             dailyLongMin: riskConfig.autoSideDailyLongMinPercent,
+            dailyLongMax: riskConfig.autoSideDailyLongMaxPercent,
+            dailyShortMin: riskConfig.autoSideDailyShortMinPercent,
             dailyShortMax: riskConfig.autoSideDailyShortMaxPercent,
             hourlyLongMin: riskConfig.autoSideHourlyLongMinPercent,
+            hourlyLongMax: riskConfig.autoSideHourlyLongMaxPercent,
+            hourlyShortMin: riskConfig.autoSideHourlyShortMinPercent,
             hourlyShortMax: riskConfig.autoSideHourlyShortMaxPercent,
           },
         )
