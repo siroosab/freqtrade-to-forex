@@ -93,11 +93,9 @@ export function ForexChart({
   dailyNeutralZones = [],
   hourlyPermissionZones = [],
   autoSideThresholds,
-  autoSideBalance,
   autoSidePositions,
   volatilityPositionHistory,
   onAutoSideThresholdChange,
-  onAutoSideBalanceChange,
   onAutoSideCalculate,
   onAutoSideApplySuggestion,
   autoSideSuggestionApplied = false,
@@ -116,7 +114,6 @@ export function ForexChart({
   dailyNeutralZones?: ChartNeutralZone[]
   hourlyPermissionZones?: ChartApprovalZone[]
   autoSideThresholds?: AutoSideThresholds
-  autoSideBalance?: { value: number; min: number; max: number }
   autoSidePositions?: {
     daily: number | null
     hourly: number | null
@@ -126,7 +123,6 @@ export function ForexChart({
   }
   volatilityPositionHistory?: VolatilityPosition[]
   onAutoSideThresholdChange?: (key: AutoSideThresholdKey, threshold: number) => void
-  onAutoSideBalanceChange?: (balance: number) => void
   onAutoSideCalculate?: () => void
   onAutoSideApplySuggestion?: () => void
   autoSideSuggestionApplied?: boolean
@@ -691,82 +687,65 @@ export function ForexChart({
         {autoSideThresholds && onAutoSideThresholdChange && <div className="auto-side-chart-controls" aria-label="Live Auto side volatility thresholds">
           <span className="auto-side-chart-title">Volatility filter</span>
           {([
-            { key: 'dailyLongMin', label: 'Daily LONG minimum', operator: '>' },
-            { key: 'dailyLongMax', label: 'Daily LONG maximum', operator: '<' },
-            { key: 'dailyShortMin', label: 'Daily SHORT minimum', operator: '>' },
-            { key: 'dailyShortMax', label: 'Daily SHORT maximum', operator: '<' },
-            { key: 'hourlyLongMin', label: 'Hourly LONG minimum', operator: '>' },
-            { key: 'hourlyLongMax', label: 'Hourly LONG maximum', operator: '<' },
-            { key: 'hourlyShortMin', label: 'Hourly SHORT minimum', operator: '>' },
-            { key: 'hourlyShortMax', label: 'Hourly SHORT maximum', operator: '<' },
-          ] as const).map(({ key, label, operator }) => {
-            const inputId = `${autoSideControlId}-${key}`
-            const value = autoSideThresholds[key]
-            return <div key={key} className="auto-side-chart-slider">
-              <label htmlFor={inputId}>
-                <span>{label} <output>{operator} {value}%</output></span>
-              </label>
-              <div className="auto-side-chart-stepper">
-                <button
-                  type="button"
-                  aria-label={`Decrease ${label}`}
-                  disabled={value <= 0}
-                  onClick={() => onAutoSideThresholdChange(key, value - 1)}
-                >−</button>
-                <input
-                  id={inputId}
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="1"
-                  value={value}
-                  aria-label={`${label} volatility position threshold`}
-                  aria-valuetext={`${value} percent`}
-                  onChange={(event) => onAutoSideThresholdChange(key, Number(event.target.value))}
-                />
-                <button
-                  type="button"
-                  aria-label={`Increase ${label}`}
-                  disabled={value >= 100}
-                  onClick={() => onAutoSideThresholdChange(key, value + 1)}
-                >+</button>
-              </div>
-            </div>
-          })}
-          {autoSideBalance && onAutoSideBalanceChange && <div className="auto-side-chart-slider auto-side-chart-balance">
-            <label htmlFor={`${autoSideControlId}-balance`}>
-              <span>Balance <output>{autoSideBalance.value > 0 ? '+' : ''}{autoSideBalance.value}%</output></span>
-            </label>
-            <div className="auto-side-chart-stepper">
-              <button
-                type="button"
-                aria-label="Decrease volatility filter balance"
-                disabled={autoSideBalance.value <= autoSideBalance.min}
-                onClick={() => onAutoSideBalanceChange(autoSideBalance.value - 1)}
-              >−</button>
-              <input
-                id={`${autoSideControlId}-balance`}
-                type="range"
-                min={autoSideBalance.min}
-                max={autoSideBalance.max}
-                step="1"
-                value={autoSideBalance.value}
-                aria-label="Balance daily and hourly volatility thresholds"
-                aria-valuetext={`${autoSideBalance.value}% offset; daily and hourly thresholds move in opposite directions`}
-                onChange={(event) => onAutoSideBalanceChange(Number(event.target.value))}
-              />
-              <button
-                type="button"
-                aria-label="Increase volatility filter balance"
-                disabled={autoSideBalance.value >= autoSideBalance.max}
-                onClick={() => onAutoSideBalanceChange(autoSideBalance.value + 1)}
-              >+</button>
-            </div>
-            <small>
-              D1 LONG {autoSideThresholds.dailyLongMin}% &lt; position &lt; {autoSideThresholds.dailyLongMax}% / SHORT {autoSideThresholds.dailyShortMin}% &lt; position &lt; {autoSideThresholds.dailyShortMax}%
-              {' · '}H1 LONG {autoSideThresholds.hourlyLongMin}% &lt; position &lt; {autoSideThresholds.hourlyLongMax}% / SHORT {autoSideThresholds.hourlyShortMin}% &lt; position &lt; {autoSideThresholds.hourlyShortMax}%
-            </small>
-          </div>}
+            {
+              side: 'long',
+              label: 'LONG',
+              controls: [
+                { key: 'dailyLongMin', label: 'Daily minimum', fullLabel: 'Daily LONG minimum', operator: '>' },
+                { key: 'dailyLongMax', label: 'Daily maximum', fullLabel: 'Daily LONG maximum', operator: '<' },
+                { key: 'hourlyLongMin', label: 'Hourly minimum', fullLabel: 'Hourly LONG minimum', operator: '>' },
+                { key: 'hourlyLongMax', label: 'Hourly maximum', fullLabel: 'Hourly LONG maximum', operator: '<' },
+              ],
+            },
+            {
+              side: 'short',
+              label: 'SHORT',
+              controls: [
+                { key: 'dailyShortMin', label: 'Daily minimum', fullLabel: 'Daily SHORT minimum', operator: '>' },
+                { key: 'dailyShortMax', label: 'Daily maximum', fullLabel: 'Daily SHORT maximum', operator: '<' },
+                { key: 'hourlyShortMin', label: 'Hourly minimum', fullLabel: 'Hourly SHORT minimum', operator: '>' },
+                { key: 'hourlyShortMax', label: 'Hourly maximum', fullLabel: 'Hourly SHORT maximum', operator: '<' },
+              ],
+            },
+          ] as const).map(({ side, label, controls }) => (
+            <fieldset className={`auto-side-chart-row ${side}`} key={side}>
+              <legend>{label}</legend>
+              {controls.map(({ key, label: controlLabel, fullLabel, operator }) => {
+                const inputId = `${autoSideControlId}-${key}`
+                const value = autoSideThresholds[key]
+                return <div key={key} className={`auto-side-chart-slider ${side}`}>
+                  <label htmlFor={inputId}>
+                    <span>{controlLabel} <output>{operator} {value}%</output></span>
+                  </label>
+                  <div className="auto-side-chart-stepper">
+                    <button
+                      type="button"
+                      aria-label={`Decrease ${fullLabel}`}
+                      disabled={value <= 0}
+                      onClick={() => onAutoSideThresholdChange(key, value - 1)}
+                    >−</button>
+                    <input
+                      id={inputId}
+                      type="range"
+                      min="0"
+                      max="100"
+                      step="1"
+                      value={value}
+                      aria-label={`${fullLabel} volatility position threshold`}
+                      aria-valuetext={`${value} percent`}
+                      onChange={(event) => onAutoSideThresholdChange(key, Number(event.target.value))}
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Increase ${fullLabel}`}
+                      disabled={value >= 100}
+                      onClick={() => onAutoSideThresholdChange(key, value + 1)}
+                    >+</button>
+                  </div>
+                </div>
+              })}
+            </fieldset>
+          ))}
           <strong className={`auto-side-chart-decision${autoSidePositions?.dailyNeutral ? ' neutral' : autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
             {autoSidePositions?.dailyNeutral
               ? 'NEUTRAL · Daily overlap'

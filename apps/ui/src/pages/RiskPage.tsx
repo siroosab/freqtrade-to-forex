@@ -1358,13 +1358,6 @@ export function RiskPage() {
           dailyNeutralZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.dailyNeutralZones : []}
           hourlyPermissionZones={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft ? autoSideQuery.data?.hourlyPermissionZones : []}
           autoSideThresholds={form?.side === 'AUTO' ? autoSideThresholds : undefined}
-          autoSideBalance={form?.side === 'AUTO'
-            ? {
-              value: autoSideBalance,
-              min: autoSideBalanceMinimum,
-              max: autoSideBalanceMaximum,
-            }
-            : undefined}
           autoSidePositions={form?.side === 'AUTO' && autoSideAnalysisMatchesDraft && autoSideQuery.data
             ? {
               daily: autoSideQuery.data.dailyPositionPercent,
@@ -1375,7 +1368,6 @@ export function RiskPage() {
             }
             : undefined}
           onAutoSideThresholdChange={form?.side === 'AUTO' ? updateAutoSideThreshold : undefined}
-          onAutoSideBalanceChange={form?.side === 'AUTO' ? updateAutoSideBalance : undefined}
           onAutoSideCalculate={form?.side === 'AUTO' ? calculateAutoSideThresholds : undefined}
           onAutoSideApplySuggestion={form?.side === 'AUTO' && autoSideSuggestion
             ? () => applyAutoSideThresholds(autoSideSuggestion)
@@ -1544,7 +1536,7 @@ export function RiskPage() {
                     { key: 'hourlyShortMin', label: 'Hourly SHORT minimum', operator: '>' },
                     { key: 'hourlyShortMax', label: 'Hourly SHORT maximum', operator: '<' },
                   ] as const).map(({ key, label, operator }) => (
-                    <div className="auto-side-cutoff-field" key={key}>
+                    <div className={`auto-side-cutoff-field ${key.toLowerCase().includes('long') ? 'long' : 'short'}`} key={key}>
                       <label className="field-block auto-side-range-field">
                         <span>{label} <output>{autoSideThresholds[key]}%</output></span>
                         <input type="range" min="0" max="100" step="1" value={autoSideThresholds[key]}

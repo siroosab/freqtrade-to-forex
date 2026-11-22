@@ -954,8 +954,31 @@
   min-width: 0;
   gap: 8px;
   padding: 10px;
-  border: 1px solid rgba(96, 165, 250, 0.16);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-left-width: 3px;
   border-radius: 8px;
+}
+
+.auto-side-cutoff-field.long {
+  border-color: rgba(52, 211, 153, 0.4);
+  background: rgba(16, 185, 129, 0.07);
+}
+
+.auto-side-cutoff-field.short {
+  border-color: rgba(251, 113, 133, 0.4);
+  background: rgba(244, 63, 94, 0.07);
+}
+
+.auto-side-cutoff-field.long .auto-side-range-field output,
+.auto-side-cutoff-field.long input[type="range"] {
+  color: #6ee7b7;
+  accent-color: #34d399;
+}
+
+.auto-side-cutoff-field.short .auto-side-range-field output,
+.auto-side-cutoff-field.short input[type="range"] {
+  color: #fda4af;
+  accent-color: #fb7185;
 }
 
 .auto-side-search-bounds {
@@ -1185,25 +1208,57 @@
 }
 
 .auto-side-chart-controls {
-  display: flex;
-  flex: 0 1 auto;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 10px;
+  display: grid;
+  flex: 1 1 100%;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  width: 100%;
   min-width: 0;
+}
+
+.auto-side-chart-row {
+  --side-accent: #34d399;
+  --side-surface: rgba(16, 185, 129, 0.06);
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px 10px;
+  border: 1px solid rgba(52, 211, 153, 0.3);
+  border-left: 3px solid var(--side-accent);
+  border-radius: 7px;
+  background: var(--side-surface);
+}
+
+.auto-side-chart-row.short {
+  --side-accent: #fb7185;
+  --side-surface: rgba(244, 63, 94, 0.06);
+  border-color: rgba(251, 113, 133, 0.3);
+  border-left-color: var(--side-accent);
+}
+
+.auto-side-chart-row legend {
+  padding: 0 5px;
+  color: var(--side-accent);
+  font-size: 0.7rem;
+  font-weight: 800;
 }
 
 .auto-side-chart-slider {
   display: grid;
-  flex: 0 1 156px;
-  min-width: 142px;
+  min-width: 0;
   gap: 2px;
-  color: #bfdbfe;
+  color: var(--side-accent, #bfdbfe);
   font-size: 0.7rem;
 }
 
-.auto-side-chart-balance {
-  flex-basis: 168px;
+.auto-side-chart-slider.long {
+  --side-accent: #34d399;
+}
+
+.auto-side-chart-slider.short {
+  --side-accent: #fb7185;
 }
 
 .auto-side-chart-slider label > span {
@@ -1260,10 +1315,16 @@
 }
 
 .auto-side-chart-title {
-  flex: 0 0 auto;
   color: #94a3b8;
   font-size: 0.66rem;
+  font-weight: 700;
   white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .auto-side-chart-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .auto-side-chart-slider small {
