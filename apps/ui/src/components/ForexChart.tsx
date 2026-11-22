@@ -796,11 +796,18 @@ export function ForexChart({
           </div>
           {autoSideCalculation.result.method === 'joint-next-hour' ? <>
             <div className="auto-side-optimization-cutoffs">
-              <div><span>Daily LONG minimum</span><strong>&gt; {autoSideCalculation.result.dailyLongMin}%</strong></div>
-              <div><span>Daily SHORT maximum</span><strong>&lt; {autoSideCalculation.result.dailyShortMax}%</strong></div>
-              <div><span>Hourly LONG minimum</span><strong>&gt; {autoSideCalculation.result.hourlyLongMin}%</strong></div>
-              <div><span>Hourly SHORT maximum</span><strong>&lt; {autoSideCalculation.result.hourlyShortMax}%</strong></div>
+              <div>
+                <strong>Daily position</strong>
+                <span>LONG only if position &gt; {autoSideCalculation.result.dailyLongMin}%</span>
+                <span>SHORT only if position &lt; {autoSideCalculation.result.dailyShortMax}%</span>
+              </div>
+              <div>
+                <strong>Hourly position</strong>
+                <span>LONG only if position &gt; {autoSideCalculation.result.hourlyLongMin}%</span>
+                <span>SHORT only if position &lt; {autoSideCalculation.result.hourlyShortMax}%</span>
+              </div>
             </div>
+            <p className="auto-side-optimization-note">Position % is the price location inside each timeframe's volatility band. A side passes only when both Daily and Hourly conditions agree.</p>
             <div className="auto-side-optimization-metrics">
               <div>
                 <strong>Training</strong>

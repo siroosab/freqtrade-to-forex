@@ -1396,7 +1396,7 @@ export function RiskPage() {
                 <div className="auto-side-settings-heading">
                   <div>
                     <strong>Daily + hourly volatility filter</strong>
-                    <small>Set a search range for each cutoff. Calculator jointly optimizes all four values; initial D1 bounds are LONG 80–90% and SHORT 10–20%, while H1 searches 0–100%. Use the cutoff sliders below for manual tuning.</small>
+                    <small>Position % is price location inside a timeframe's volatility band. LONG requires position above its minimum; SHORT requires position below its maximum, and the same side must pass both Daily and Hourly rules. Hyperopt min/max below only limit which cutoff values Calculator tests; they do not change active rules. Use Current cutoffs for manual tuning.</small>
                   </div>
                   <button
                     type="button"
@@ -1426,17 +1426,17 @@ export function RiskPage() {
                       </label>
                       <div className="auto-side-search-bounds" aria-label={`${label} calculator search bounds`}>
                         <label className="field-block">
-                          <span>Search from</span>
+                          <span>Hyperopt min</span>
                           <input type="number" min="0" max="100" step="1"
                             value={autoSideThresholdBounds[key].min}
-                            aria-label={`${label} search minimum`}
+                            aria-label={`${label} Hyperopt search minimum`}
                             onChange={(event) => updateAutoSideThresholdBound(key, 'min', Number(event.target.value))} />
                         </label>
                         <label className="field-block">
-                          <span>through</span>
+                          <span>Hyperopt max</span>
                           <input type="number" min="0" max="100" step="1"
                             value={autoSideThresholdBounds[key].max}
-                            aria-label={`${label} search maximum`}
+                            aria-label={`${label} Hyperopt search maximum`}
                             onChange={(event) => updateAutoSideThresholdBound(key, 'max', Number(event.target.value))} />
                         </label>
                       </div>
