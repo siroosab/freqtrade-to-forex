@@ -59,6 +59,12 @@ and position-size estimates across every configured pair; orders are still
 submitted as market orders. If the selected row is unavailable for a pair, that
 entry is blocked rather than priced from a different row.
 
+The cockpit also offers **Correlated-pair fill protection**. When enabled,
+related entry orders may remain pending together; as soon as a related position
+is detected, pending orders whose pair shares either currency with an open trade
+are cancelled (for example, an open `TRY/JPY` position cancels a pending
+`USD/JPY` order). This protection is disabled by default.
+
 Live uses the same order lifecycle but is only available after an admin
 confirms the Live account in Setup. Starting Live additionally requires the
 explicit confirmation prompt there. The approval is stored server-side; no

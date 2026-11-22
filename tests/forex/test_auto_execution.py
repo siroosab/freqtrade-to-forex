@@ -138,6 +138,7 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         assert initial.json()["trailingProfitBufferPips"] == "2"
         assert initial.json()["globalStopLossEnabled"] is False
         assert initial.json()["globalStopLossPips"] == "50"
+        assert initial.json()["cancelCorrelatedOrdersOnFill"] is False
 
         headers = _auth_headers(client)
         saved = client.post(
@@ -148,6 +149,7 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
                 "trailingProfitBufferPips": "2.5",
                 "globalStopLossEnabled": True,
                 "globalStopLossPips": "65.5",
+                "cancelCorrelatedOrdersOnFill": True,
             },
             headers=headers,
         )
@@ -157,6 +159,7 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         assert saved.json()["trailingProfitBufferPips"] == "2.5"
         assert saved.json()["globalStopLossEnabled"] is True
         assert saved.json()["globalStopLossPips"] == "65.5"
+        assert saved.json()["cancelCorrelatedOrdersOnFill"] is True
 
         reloaded = client.get("/api/v1/account/risk/portfolio/config")
         assert reloaded.json()["entryPriceSource"] == "order_book_level"
@@ -164,6 +167,7 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         assert reloaded.json()["trailingProfitBufferPips"] == "2.5"
         assert reloaded.json()["globalStopLossEnabled"] is True
         assert reloaded.json()["globalStopLossPips"] == "65.5"
+        assert reloaded.json()["cancelCorrelatedOrdersOnFill"] is True
 
         invalid_source = client.post(
             "/api/v1/account/risk/portfolio/config",
@@ -190,6 +194,11 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
             json={"globalStopLossEnabled": "true"},
             headers=headers,
         )
+        invalid_correlated_orders = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            json={"cancelCorrelatedOrdersOnFill": "true"},
+            headers=headers,
+        )
 
     with TestClient(create_app(tmp_path / "api.sqlite")) as restarted_client:
         after_restart = restarted_client.get("/api/v1/account/risk/portfolio/config")
@@ -199,11 +208,33 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
     assert invalid_buffer.status_code == 400
     assert invalid_stop.status_code == 400
     assert invalid_enabled.status_code == 400
+    assert invalid_correlated_orders.status_code == 400
     assert after_restart.json()["entryPriceSource"] == "order_book_level"
     assert after_restart.json()["orderBookLevel"] == 3
     assert after_restart.json()["trailingProfitBufferPips"] == "2.5"
     assert after_restart.json()["globalStopLossEnabled"] is True
     assert after_restart.json()["globalStopLossPips"] == "65.5"
+    assert after_restart.json()["cancelCorrelatedOrdersOnFill"] is True
+
+
+def test_correlated_pending_orders_share_either_pair_currency() -> None:
+    open_trades = [{"instrument": "TRY_JPY"}]
+    pending_orders = [
+        {"id": "usd-jpy", "instrument": "USD_JPY"},
+        {"id": "gbp-try", "instrument": "GBP/TRY"},
+        {"id": "jpy-chf", "instrument": "JPY_CHF"},
+        {"id": "eur-usd", "instrument": "EUR_USD"},
+        {"id": "", "instrument": "CHF_JPY"},
+        {"id": "malformed-pair", "instrument": "JPY"},
+    ]
+
+    correlated = forex_api.correlated_pending_orders(open_trades, pending_orders)
+
+    assert [order["id"] for order in correlated] == [
+        "usd-jpy",
+        "gbp-try",
+        "jpy-chf",
+    ]
 
 
 def test_legacy_global_stop_loss_distance_of_50_pips_is_preserved(

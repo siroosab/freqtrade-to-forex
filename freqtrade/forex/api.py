@@ -133,6 +133,39 @@ EMAIL_TRADE_CLOSE_MONITOR_INTERVAL_SECONDS = 15
 OPEN_TRADE_TRAILING_INTERVAL_SECONDS = 15
 AVERAGE_ORDER_CLEANUP_INTERVAL_SECONDS = 5
 FAST_TRADE_INTERVAL_SECONDS = 15
+CORRELATED_ORDER_GUARD_INTERVAL_SECONDS = 2
+
+
+def _instrument_currencies(instrument: object) -> frozenset[str]:
+    if not isinstance(instrument, str):
+        return frozenset()
+    currencies = instrument.strip().upper().replace("/", "_").split("_")
+    if len(currencies) != 2 or any(
+        re.fullmatch(r"[A-Z]{3}", currency) is None for currency in currencies
+    ):
+        return frozenset()
+    return frozenset(currencies)
+
+
+def correlated_pending_orders(
+    open_trades: list[dict[str, object]],
+    pending_orders: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    open_currencies = frozenset().union(
+        *(_instrument_currencies(trade.get("instrument")) for trade in open_trades)
+    )
+    if not open_currencies:
+        return []
+    related_orders = []
+    for order in pending_orders:
+        order_id = order.get("id")
+        if (
+            _instrument_currencies(order.get("instrument")) & open_currencies
+            and isinstance(order_id, str)
+            and order_id.strip()
+        ):
+            related_orders.append(order)
+    return related_orders
 
 
 def _trailing_recovery_price_result(
@@ -1805,7 +1838,21 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 entry_price_source=str(portfolio_settings["entryPriceSource"]),
                 order_book_level=int(portfolio_settings["orderBookLevel"]),
             )
-            return await executor.run_cycle()
+            results = await executor.run_cycle()
+            if portfolio_settings["cancelCorrelatedOrdersOnFill"]:
+                filled_pairs = [
+                    {"instrument": str(result["pair"]).replace("/", "_")}
+                    for result in results
+                    if result.get("status") == "filled" and result.get("pair")
+                ]
+                if filled_pairs:
+                    try:
+                        await cancel_correlated_pending_orders(client, filled_pairs)
+                    except (OandaAPIError, ValueError):
+                        logger.exception(
+                            "Automatic OANDA trade filled, but correlated pending orders could not be checked"
+                        )
+            return results
 
     def automatic_execution_pair_issues(
         settings: OandaSettings,
@@ -3376,6 +3423,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "trailingTimeCycleHours": 24,
             "globalStopLossEnabled": False,
             "globalStopLossPips": "50",
+            "cancelCorrelatedOrdersOnFill": False,
         }
 
     def load_portfolio_risk_state() -> dict[str, object]:
@@ -3411,6 +3459,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             raise HTTPException(
                 status_code=500,
                 detail="Saved account-wide stop-loss enabled flag is invalid",
+            )
+        if not isinstance(merged["cancelCorrelatedOrdersOnFill"], bool):
+            raise HTTPException(
+                status_code=500,
+                detail="Saved correlated-order protection flag is invalid",
             )
         try:
             global_stop_loss_pips = Decimal(str(merged["globalStopLossPips"]))
@@ -3741,6 +3794,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     detail="globalStopLossEnabled must be a boolean",
                 )
             candidate["globalStopLossEnabled"] = payload["globalStopLossEnabled"]
+        if "cancelCorrelatedOrdersOnFill" in payload:
+            if not isinstance(payload["cancelCorrelatedOrdersOnFill"], bool):
+                raise HTTPException(
+                    status_code=400,
+                    detail="cancelCorrelatedOrdersOnFill must be a boolean",
+                )
+            candidate["cancelCorrelatedOrdersOnFill"] = payload[
+                "cancelCorrelatedOrdersOnFill"
+            ]
         if "globalStopLossPips" in payload:
             try:
                 global_stop_loss_pips = Decimal(str(payload["globalStopLossPips"]))
@@ -5105,6 +5167,49 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             raise HTTPException(status_code=403, detail=f"New trade blocked by portfolio risk: {reason}")
         return summary
 
+    async def cancel_correlated_pending_orders(
+        client: "OandaClient",
+        open_trades: list[dict[str, object]],
+        pending_orders: list[dict[str, object]] | None = None,
+    ) -> list[str]:
+        if pending_orders is None:
+            pending_orders = await client.get_pending_orders()
+        cancelled_order_ids: list[str] = []
+        for order in correlated_pending_orders(open_trades, pending_orders):
+            order_id = str(order["id"])
+            try:
+                await client.cancel_order(order_id)
+            except (OandaAPIError, ValueError):
+                logger.exception(
+                    "Could not cancel correlated pending OANDA order %s after a related trade opened",
+                    order_id,
+                )
+                record_audit_event(
+                    "risk.correlated_order.cancel",
+                    details={
+                        "orderId": order_id,
+                        "instrument": order.get("instrument"),
+                        "status": "failed",
+                    },
+                    username="system",
+                    role="system",
+                    allowed=False,
+                )
+                continue
+            cancelled_order_ids.append(order_id)
+            record_audit_event(
+                "risk.correlated_order.cancel",
+                details={
+                    "orderId": order_id,
+                    "instrument": order.get("instrument"),
+                    "status": "cancelled",
+                },
+                username="system",
+                role="system",
+                allowed=True,
+            )
+        return cancelled_order_ids
+
     @app.post("/api/v1/orders/market")
     async def submit_market_order(
         payload: dict,
@@ -5192,6 +5297,20 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         client_order_id=client_order_id,
                         **extension_kwargs,
                     )
+                    if (
+                        result.fill_price is not None
+                        and load_portfolio_risk_state()["cancelCorrelatedOrdersOnFill"]
+                    ):
+                        try:
+                            await cancel_correlated_pending_orders(
+                                client,
+                                [{"instrument": instrument}],
+                            )
+                        except (OandaAPIError, ValueError):
+                            logger.exception(
+                                "Market order for %s filled, but correlated pending orders could not be checked",
+                                instrument,
+                            )
             except OandaAPIError as exc:
                 queue_email_notification(
                     "manual_order_failed",
@@ -5381,6 +5500,20 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "comment": "Manual dashboard ticket",
                     },
                 )
+                if (
+                    result.fill_price is not None
+                    and load_portfolio_risk_state()["cancelCorrelatedOrdersOnFill"]
+                ):
+                    try:
+                        await cancel_correlated_pending_orders(
+                            client,
+                            [{"instrument": symbol.replace("/", "_")}],
+                        )
+                    except (OandaAPIError, ValueError):
+                        logger.exception(
+                            "Limit order for %s filled, but correlated pending orders could not be checked",
+                            symbol,
+                        )
                 if result.fill_price is not None:
                     track_trade_for_close_notifications(
                         getattr(result, "trade_id", None),
@@ -11781,6 +11914,51 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         },
                     )
 
+        async def correlated_order_guard_loop() -> None:
+            configuration_warning_logged = False
+            while True:
+                await asyncio.sleep(CORRELATED_ORDER_GUARD_INTERVAL_SECONDS)
+                try:
+                    if not load_portfolio_risk_state()["cancelCorrelatedOrdersOnFill"]:
+                        configuration_warning_logged = False
+                        continue
+                    try:
+                        settings = OandaSettings.from_environment()
+                    except ValueError as exc:
+                        if str(exc) not in {
+                            "OANDA token is required",
+                            "OANDA account ID is required",
+                        }:
+                            raise
+                        if not configuration_warning_logged:
+                            logger.warning(
+                                "Correlated-order protection is paused: %s. Configure OANDA "
+                                "credentials at /setup or set OANDA_TOKEN and OANDA_ACCOUNT_ID.",
+                                exc,
+                            )
+                            configuration_warning_logged = True
+                        continue
+                    configuration_warning_logged = False
+                    async with OandaClient(
+                        settings.token,
+                        settings.account_id,
+                        environment=settings.environment,
+                    ) as client:
+                        pending_orders = await client.get_pending_orders()
+                        if not pending_orders:
+                            continue
+                        open_trades = await client.get_open_trades()
+                        if open_trades:
+                            await cancel_correlated_pending_orders(
+                                client,
+                                open_trades,
+                                pending_orders,
+                            )
+                except asyncio.CancelledError:
+                    raise
+                except (HTTPException, OandaAPIError, ValueError):
+                    logger.exception("Correlated OANDA order protection check failed")
+
         async def average_order_cleanup_loop() -> None:
             configuration_warning_logged = False
             while True:
@@ -12022,6 +12200,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             auto_hyperopt_scheduler_loop()
         )
         app.state.average_order_cleanup_task = asyncio.create_task(average_order_cleanup_loop())
+        app.state.correlated_order_guard_task = asyncio.create_task(
+            correlated_order_guard_loop()
+        )
         app.state.fast_trade_task = asyncio.create_task(fast_trade_loop())
         app.state.email_trade_close_monitor_task = asyncio.create_task(
             email_trade_close_monitor_loop()
@@ -12045,6 +12226,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         for task_name in (
             "auto_hyperopt_scheduler_task",
             "average_order_cleanup_task",
+            "correlated_order_guard_task",
             "fast_trade_task",
             "email_trade_close_monitor_task",
             "open_trade_trailing_monitor_task",

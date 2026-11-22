@@ -1140,6 +1140,34 @@ export function RiskPage() {
               </div>
             ))}
             <div className="portfolio-risk-control"><label><span>Maximum account exposure</span><strong>{portfolioConfig.maxAccountExposurePercent}%</strong></label><input aria-label="Maximum account exposure" type="range" min="1" max="1000" step="1" value={portfolioConfig.maxAccountExposurePercent} onChange={(event) => setPortfolioDraft({ ...portfolioConfig, maxAccountExposurePercent: Number(event.target.value) })} /></div>
+            <section className="portfolio-risk-correlation-control" aria-labelledby="account-correlated-orders-heading">
+              <div className="portfolio-risk-global-stop-intro">
+                <span className="portfolio-risk-global-stop-mark" aria-hidden="true">↔</span>
+                <div>
+                  <h4 id="account-correlated-orders-heading">Correlated-pair fill protection</h4>
+                  <p>Allow related entry orders to remain pending together.</p>
+                </div>
+              </div>
+              <label className="portfolio-risk-global-stop-toggle" htmlFor="account-cancel-correlated-orders">
+                <input
+                  id="account-cancel-correlated-orders"
+                  type="checkbox"
+                  checked={portfolioConfig.cancelCorrelatedOrdersOnFill}
+                  onChange={(event) => setPortfolioDraft({
+                    ...portfolioConfig,
+                    cancelCorrelatedOrdersOnFill: event.target.checked,
+                  })}
+                  aria-describedby="account-correlated-orders-help"
+                />
+                <span className="portfolio-risk-global-stop-switch" aria-hidden="true" />
+                <span className="portfolio-risk-global-stop-toggle-copy">
+                  <strong>{portfolioConfig.cancelCorrelatedOrdersOnFill ? 'Enabled' : 'Disabled'}</strong>
+                  <small id="account-correlated-orders-help">
+                    While a trade is open, cancel pending entry orders sharing either currency—for example TRY/JPY and USD/JPY.
+                  </small>
+                </span>
+              </label>
+            </section>
             <section className="portfolio-risk-global-stop-control" aria-labelledby="account-global-stop-heading">
               <div className="portfolio-risk-global-stop-intro">
                 <span className="portfolio-risk-global-stop-mark" aria-hidden="true">⌖</span>
