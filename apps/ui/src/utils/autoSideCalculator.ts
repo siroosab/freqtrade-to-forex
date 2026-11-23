@@ -1249,11 +1249,32 @@ function optimizeStrategyPivotThresholds(
   }
 
   if (!coarseTop.length) {
-    onProgress({ stage: 'No pivot filter met per-fold trade minimums', percent: 100 })
+    const trendEligibleCounts = selectionContexts.map(({ observations }) => ({
+      long: observations.filter((trade) => (
+        trade.side === 'LONG'
+        && trade.dailyTrend === 'UP'
+        && trade.hourlyTrend === 'UP'
+      )).length,
+      short: observations.filter((trade) => (
+        trade.side === 'SHORT'
+        && trade.dailyTrend === 'DOWN'
+        && trade.hourlyTrend === 'DOWN'
+      )).length,
+    }))
+    const trendSummary = trendEligibleCounts.map((counts, index) => (
+      `fold ${index + 1}: ${counts.long} LONG / ${counts.short} SHORT`
+    )).join('; ')
+    const trendEligibleTotals = trendEligibleCounts.reduce((total, counts) => ({
+      long: total.long + counts.long,
+      short: total.short + counts.short,
+    }), { long: 0, short: 0 })
+    onProgress({ stage: 'No position-cutoff candidate met sample requirements', percent: 100 })
     return {
       ...currentThresholds,
       method: 'current-settings',
-      reason: `No cutoff combination retained at least ${MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE} LONG and SHORT trades across the ${selectionContexts.length} selection folds.`,
+      reason: trendEligibleTotals.long === 0 || trendEligibleTotals.short === 0
+        ? `The fixed Daily/H1 trend gate leaves no trade on one side, so position cutoffs cannot produce a two-sided suggestion. Trend-compatible strategy trades before position cutoffs: ${trendSummary}.`
+        : `The trend gate has both directions, but no position-cutoff combination retained at least ${MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE} LONG and SHORT trades across the ${selectionContexts.length} selection folds. Trend-compatible trades before position cutoffs: ${trendSummary}. Check the configured search bounds or widen the history.`,
     }
   }
 
