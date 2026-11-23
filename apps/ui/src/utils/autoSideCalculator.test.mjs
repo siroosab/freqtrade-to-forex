@@ -6,6 +6,7 @@ import {
   classifyAutoSideTrend,
   classifyAutoSidePosition,
   evaluateAutoSideThresholds,
+  hasMinimumAutoSideStrategyTrades,
   labelSwingPivot,
   optimizeAutoSideThresholds,
 } from './autoSideCalculator.ts'
@@ -90,6 +91,16 @@ test('keeps completed results visible across quote refreshes but invalidates cha
       dailyLongMin: { min: 81, max: 90 },
     },
   }), false)
+})
+
+test('requires completed trades by side without requiring every trade to be pivot-aligned', () => {
+  const trades = Array.from({ length: 5 }, () => ({
+    side: 'LONG',
+    pivotAligned: false,
+  }))
+
+  assert.equal(hasMinimumAutoSideStrategyTrades(trades, 'LONG', 5), true)
+  assert.equal(hasMinimumAutoSideStrategyTrades(trades, 'SHORT', 1), false)
 })
 
 test('overlapping side ranges and exact cutoff boundaries do not approve a direction', () => {
@@ -242,7 +253,7 @@ test('pairs strategy exits and reversals, marks pivot outcomes, and uses the spr
     signals,
   )
   assert.equal(result.method, 'current-settings')
-  assert.match(result.reason, /pivot-aligned closed LONG and SHORT/)
+  assert.match(result.reason, /completed strategy trades per direction/)
   assert.match(result.reason, /1 LONG entries, 1 SHORT entries/)
   assert.match(result.reason, /2 completed usable trades before splitting/)
 })

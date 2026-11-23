@@ -135,11 +135,13 @@ Daily/H1 trend and position values available at entry.
 The calculator reserves the last 20% as a chronological holdout, purges trades
 and pivot-label windows crossing split boundaries, and chooses cutoffs using
 at least two earlier purged walk-forward windows. Each direction must have
-minimum pivot-aligned completed trades in training and validation; if the
-history is insufficient, it keeps current cutoffs rather than reporting a
-best-looking small-sample result. A candidate must also retain at least three
-strategy trades and two pivot-aligned trades in each direction per selection
-window. The UI reports overall and per-direction
+minimum completed strategy trades in training and validation; pivot alignment
+is reported and informs candidate ranking, but is not a hard data gate. This
+lets the calculator tune on real closed strategy trades even when entries do
+not coincide exactly with labeled H1 pivots. A candidate must retain at least
+two strategy trades in each direction per selection window. If strategy trade
+history itself is insufficient, it keeps current cutoffs and reports the
+per-side counts. The UI reports overall and per-direction
 win rates, pivot alignment, coverage, and net price return after subtracting
 the current spread estimate. This is not a full broker-fill backtest: the
 current live spread is assumed constant throughout the history, and historical

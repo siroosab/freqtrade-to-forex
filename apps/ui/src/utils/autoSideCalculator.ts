@@ -205,6 +205,7 @@ const FINE_RADIUS_PERCENT = 4
 const FINE_SWEEPS = 1
 const MIN_TRAINING_OUTCOMES_PER_SIDE = 5
 const MIN_TRAINING_SIGNALS_PER_SIDE = 3
+const MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE = 2
 const MIN_VALIDATION_OUTCOMES_PER_SIDE = 2
 const LABEL_HORIZON_HOURS = 4
 const PIVOT_CONFIRMATION_BARS = 5
@@ -753,6 +754,14 @@ function strategyTradeCount(
   return observations.filter((trade) => trade.side === side).length
 }
 
+export function hasMinimumAutoSideStrategyTrades(
+  observations: AutoSideStrategyTradeObservation[],
+  side: 'LONG' | 'SHORT',
+  minimum: number,
+): boolean {
+  return strategyTradeCount(observations, side) >= minimum
+}
+
 function pivotTradeCount(
   observations: AutoSideStrategyTradeObservation[],
   side: 'LONG' | 'SHORT',
@@ -927,13 +936,17 @@ function compareStrategyTradeCandidates(
   const signalDeficit = (candidate: StrategyTradeCandidate) => candidate.foldMetrics.reduce(
     (total, metrics) => (
       total
-      + Math.max(0, MIN_TRAINING_SIGNALS_PER_SIDE - metrics.longSignals)
-      + Math.max(0, MIN_TRAINING_SIGNALS_PER_SIDE - metrics.shortSignals)
+      + Math.max(0, MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE - metrics.longSignals)
+      + Math.max(0, MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE - metrics.shortSignals)
     ),
     0,
   )
   const deficitDifference = signalDeficit(left) - signalDeficit(right)
   if (deficitDifference) return deficitDifference
+  const pivotPrecisionDifference = (
+    right.metrics.pivotPrecisionPercent ?? 0
+  ) - (left.metrics.pivotPrecisionPercent ?? 0)
+  if (Math.abs(pivotPrecisionDifference) > 1e-12) return pivotPrecisionDifference
   const pivotWinRateDifference = (
     right.metrics.pivotWinRatePercent ?? 0
   ) - (left.metrics.pivotWinRatePercent ?? 0)
@@ -952,10 +965,8 @@ function compareStrategyTradeCandidates(
 
 function strategyCandidateMeetsSignalMinimums(candidate: StrategyTradeCandidate): boolean {
   return candidate.foldMetrics.every((metrics) => (
-    metrics.longSignals >= MIN_TRAINING_SIGNALS_PER_SIDE
-    && metrics.shortSignals >= MIN_TRAINING_SIGNALS_PER_SIDE
-    && metrics.longPivotAlignedTrades >= MIN_VALIDATION_OUTCOMES_PER_SIDE
-    && metrics.shortPivotAlignedTrades >= MIN_VALIDATION_OUTCOMES_PER_SIDE
+    metrics.longSignals >= MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE
+    && metrics.shortSignals >= MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE
   ))
 }
 
@@ -993,33 +1004,24 @@ function optimizeStrategyPivotThresholds(
       trade.exitTimestamp <= validationStart
       && trade.labelEndTimestamp <= validationStart
     ))
-  const hasMinimumPivotSamples = (
-    trades: AutoSideStrategyTradeObservation[],
-    side: 'LONG' | 'SHORT',
-    minimum: number,
-  ) => (
-    strategyTradeCount(trades, side) >= minimum
-      && pivotTradeCount(trades, side) >= minimum
-  )
   if (
-    !hasMinimumPivotSamples(training, 'LONG', MIN_TRAINING_OUTCOMES_PER_SIDE)
-    || !hasMinimumPivotSamples(training, 'SHORT', MIN_TRAINING_OUTCOMES_PER_SIDE)
-    || !hasMinimumPivotSamples(validation, 'LONG', MIN_VALIDATION_OUTCOMES_PER_SIDE)
-    || !hasMinimumPivotSamples(validation, 'SHORT', MIN_VALIDATION_OUTCOMES_PER_SIDE)
+    !hasMinimumAutoSideStrategyTrades(training, 'LONG', MIN_TRAINING_OUTCOMES_PER_SIDE)
+    || !hasMinimumAutoSideStrategyTrades(training, 'SHORT', MIN_TRAINING_OUTCOMES_PER_SIDE)
+    || !hasMinimumAutoSideStrategyTrades(validation, 'LONG', MIN_VALIDATION_OUTCOMES_PER_SIDE)
+    || !hasMinimumAutoSideStrategyTrades(validation, 'SHORT', MIN_VALIDATION_OUTCOMES_PER_SIDE)
   ) {
-    onProgress({ stage: 'Insufficient closed strategy trades near confirmed pivots', percent: 100 })
+    onProgress({ stage: 'Insufficient closed strategy trades per direction', percent: 100 })
     return {
       ...currentThresholds,
       method: 'current-settings',
-      reason: `Need at least ${MIN_TRAINING_OUTCOMES_PER_SIDE} pivot-aligned closed LONG and SHORT strategy trades in training and ${MIN_VALIDATION_OUTCOMES_PER_SIDE} of each in the final holdout. Current usable trade counts: ${training.length} training and ${validation.length} validation. Inputs: ${hourlyChart.candles.length} H1 candles, ${dailyChart.candles.length} D1 candles; ${signalSummary}; ${observations.length} completed usable trades before splitting.`,
+      reason: `Need at least ${MIN_TRAINING_OUTCOMES_PER_SIDE} completed strategy trades per direction in training and ${MIN_VALIDATION_OUTCOMES_PER_SIDE} per direction in the final holdout. Current: training ${training.length} total (LONG ${strategyTradeCount(training, 'LONG')}, SHORT ${strategyTradeCount(training, 'SHORT')}; pivot-aligned LONG ${pivotTradeCount(training, 'LONG')}, SHORT ${pivotTradeCount(training, 'SHORT')}), validation ${validation.length} total (LONG ${strategyTradeCount(validation, 'LONG')}, SHORT ${strategyTradeCount(validation, 'SHORT')}; pivot-aligned LONG ${pivotTradeCount(validation, 'LONG')}, SHORT ${pivotTradeCount(validation, 'SHORT')}). Inputs: ${hourlyChart.candles.length} H1 candles, ${dailyChart.candles.length} D1 candles; ${signalSummary}; ${observations.length} completed usable trades before splitting.`,
     }
   }
 
   const selectionContexts: StrategyTradeSearchContext[] = []
   for (const [validationStartFraction, validationEndFraction] of [
-    [0.5, 0.6],
-    [0.6, 0.7],
-    [0.7, 0.8],
+    [0.4, 0.6],
+    [0.6, 0.8],
   ]) {
     const foldStart = Math.floor(training.length * validationStartFraction)
     const foldEnd = Math.floor(training.length * validationEndFraction)
@@ -1036,20 +1038,20 @@ function optimizeStrategyPivotThresholds(
       && trade.labelEndTimestamp <= foldStartTime
     ))
     if (
-      hasMinimumPivotSamples(foldTraining, 'LONG', MIN_TRAINING_OUTCOMES_PER_SIDE)
-      && hasMinimumPivotSamples(foldTraining, 'SHORT', MIN_TRAINING_OUTCOMES_PER_SIDE)
-      && hasMinimumPivotSamples(foldValidation, 'LONG', MIN_VALIDATION_OUTCOMES_PER_SIDE)
-      && hasMinimumPivotSamples(foldValidation, 'SHORT', MIN_VALIDATION_OUTCOMES_PER_SIDE)
+      hasMinimumAutoSideStrategyTrades(foldTraining, 'LONG', MIN_TRAINING_OUTCOMES_PER_SIDE)
+      && hasMinimumAutoSideStrategyTrades(foldTraining, 'SHORT', MIN_TRAINING_OUTCOMES_PER_SIDE)
+      && hasMinimumAutoSideStrategyTrades(foldValidation, 'LONG', MIN_VALIDATION_OUTCOMES_PER_SIDE)
+      && hasMinimumAutoSideStrategyTrades(foldValidation, 'SHORT', MIN_VALIDATION_OUTCOMES_PER_SIDE)
     ) {
       selectionContexts.push({ observations: foldValidation })
     }
   }
   if (selectionContexts.length < 2) {
-    onProgress({ stage: 'Insufficient purged pivot-selection windows', percent: 100 })
+    onProgress({ stage: 'Insufficient purged strategy-trade windows', percent: 100 })
     return {
       ...currentThresholds,
       method: 'current-settings',
-      reason: 'At least two purged chronological windows with pivot-aligned winning and losing signals in both directions are required to tune the filter.',
+      reason: `Only ${selectionContexts.length} of the required two purged chronological windows met the per-direction closed-trade minimums. Full training counts: LONG ${strategyTradeCount(training, 'LONG')}, SHORT ${strategyTradeCount(training, 'SHORT')}; final holdout: LONG ${strategyTradeCount(validation, 'LONG')}, SHORT ${strategyTradeCount(validation, 'SHORT')}.`,
     }
   }
 
@@ -1238,7 +1240,7 @@ function optimizeStrategyPivotThresholds(
     return {
       ...currentThresholds,
       method: 'current-settings',
-      reason: 'No cutoff combination retained enough LONG and SHORT strategy trades in every pivot-selection fold.',
+      reason: `No cutoff combination retained at least ${MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE} LONG and SHORT trades in each of ${selectionContexts.length} selection folds.`,
     }
   }
 
