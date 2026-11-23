@@ -141,6 +141,15 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         assert initial.json()["cancelCorrelatedOrdersOnFill"] is False
 
         headers = _auth_headers(client)
+        correlated_setting_saved = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            json={"cancelCorrelatedOrdersOnFill": True},
+            headers=headers,
+        )
+        assert correlated_setting_saved.status_code == 200, correlated_setting_saved.text
+        assert correlated_setting_saved.json()["cancelCorrelatedOrdersOnFill"] is True
+        assert correlated_setting_saved.json()["maxOpenTrades"] == initial.json()["maxOpenTrades"]
+
         saved = client.post(
             "/api/v1/account/risk/portfolio/config",
             json={

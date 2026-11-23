@@ -236,6 +236,17 @@ export function RiskPage() {
       await queryClient.invalidateQueries({ queryKey: ['portfolio-risk-summary'] })
     },
   })
+  const correlatedProtectionMutation = useMutation({
+    mutationFn: (enabled: boolean) => savePortfolioRiskConfig({
+      cancelCorrelatedOrdersOnFill: enabled,
+    }),
+    onSuccess: (saved) => {
+      queryClient.setQueryData(['portfolio-risk-config'], saved)
+      setPortfolioDraft((draft) => draft
+        ? { ...draft, cancelCorrelatedOrdersOnFill: saved.cancelCorrelatedOrdersOnFill }
+        : saved)
+    },
+  })
   const availablePairs = useUiStore((state) => state.selectedInstruments)
   const [pair, setPair] = useState(availablePairs[0] ?? '')
   const selectedPair = availablePairs.length && !availablePairs.includes(pair) ? availablePairs[0] : pair
@@ -1152,19 +1163,26 @@ export function RiskPage() {
                 <input
                   id="account-cancel-correlated-orders"
                   type="checkbox"
-                  checked={portfolioConfig.cancelCorrelatedOrdersOnFill}
-                  onChange={(event) => setPortfolioDraft({
-                    ...portfolioConfig,
-                    cancelCorrelatedOrdersOnFill: event.target.checked,
-                  })}
+                  checked={correlatedProtectionMutation.isPending
+                    ? correlatedProtectionMutation.variables
+                    : portfolioConfig.cancelCorrelatedOrdersOnFill}
+                  disabled={correlatedProtectionMutation.isPending || portfolioMutation.isPending}
+                  onChange={(event) => correlatedProtectionMutation.mutate(event.target.checked)}
                   aria-describedby="account-correlated-orders-help"
                 />
                 <span className="portfolio-risk-global-stop-switch" aria-hidden="true" />
                 <span className="portfolio-risk-global-stop-toggle-copy">
-                  <strong>{portfolioConfig.cancelCorrelatedOrdersOnFill ? 'Enabled' : 'Disabled'}</strong>
+                  <strong>{correlatedProtectionMutation.isPending
+                    ? 'Saving…'
+                    : portfolioConfig.cancelCorrelatedOrdersOnFill ? 'Enabled' : 'Disabled'}</strong>
                   <small id="account-correlated-orders-help">
                     While a trade is open, cancel pending entry orders sharing either currency—for example TRY/JPY and USD/JPY.
                   </small>
+                  {correlatedProtectionMutation.isError && <small className="portfolio-risk-feedback negative" role="alert">
+                    Could not save: {correlatedProtectionMutation.error instanceof Error
+                      ? correlatedProtectionMutation.error.message
+                      : 'Request failed'}
+                  </small>}
                 </span>
               </label>
             </section>
@@ -1329,8 +1347,8 @@ export function RiskPage() {
               </small>
             </div>
             <div className="portfolio-risk-actions">
-              <button className="secondary-action" type="button" disabled={portfolioMutation.isPending || !trailingSettingsValid} onClick={() => portfolioMutation.mutate(portfolioConfig)}>{portfolioMutation.isPending ? 'Saving…' : '💾 Save portfolio settings'}</button>
-              <button className={portfolioConfig.stopped ? 'primary-action' : 'risk-emergency-button'} type="button" disabled={portfolioMutation.isPending || !trailingSettingsValid} onClick={() => portfolioMutation.mutate({ ...portfolioConfig, stopped: !portfolioConfig.stopped, stopReason: !portfolioConfig.stopped ? 'Manually stopped from the portfolio risk panel' : null })}>{portfolioConfig.stopped ? '▶ Resume trading' : '⛔ Stop new trades'}</button>
+              <button className="secondary-action" type="button" disabled={portfolioMutation.isPending || correlatedProtectionMutation.isPending || !trailingSettingsValid} onClick={() => portfolioMutation.mutate(portfolioConfig)}>{portfolioMutation.isPending ? 'Saving…' : '💾 Save portfolio settings'}</button>
+              <button className={portfolioConfig.stopped ? 'primary-action' : 'risk-emergency-button'} type="button" disabled={portfolioMutation.isPending || correlatedProtectionMutation.isPending || !trailingSettingsValid} onClick={() => portfolioMutation.mutate({ ...portfolioConfig, stopped: !portfolioConfig.stopped, stopReason: !portfolioConfig.stopped ? 'Manually stopped from the portfolio risk panel' : null })}>{portfolioConfig.stopped ? '▶ Resume trading' : '⛔ Stop new trades'}</button>
             </div>
             {!trailingSettingsValid && <small className="portfolio-risk-feedback negative" role="alert">Use positive pip distances and a 15-minute cycle between 15 and 4320 minutes.</small>}
             {portfolioMutation.isSuccess && <small className="portfolio-risk-feedback positive">✅ Portfolio risk settings saved</small>}

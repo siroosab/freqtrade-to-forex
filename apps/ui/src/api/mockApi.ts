@@ -1383,7 +1383,7 @@ export async function getPortfolioRiskConfig(): Promise<PortfolioRiskConfig> {
   if (!response.ok) throw new Error('Portfolio risk configuration unavailable')
   return response.json() as Promise<PortfolioRiskConfig>
 }
-export async function savePortfolioRiskConfig(config: PortfolioRiskConfig): Promise<PortfolioRiskConfig> {
+export async function savePortfolioRiskConfig(config: Partial<PortfolioRiskConfig>): Promise<PortfolioRiskConfig> {
   const response = await fetch(buildApiUrl('/api/v1/account/risk/portfolio/config'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config) })
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail ?? 'Portfolio risk configuration rejected')
   return response.json() as Promise<PortfolioRiskConfig>
