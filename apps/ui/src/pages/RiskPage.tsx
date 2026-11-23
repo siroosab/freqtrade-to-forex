@@ -98,6 +98,7 @@ const AUTO_SIDE_INTERVAL_KEYS: Array<[AutoSideThresholdKey, AutoSideThresholdKey
   ['hourlyLongMin', 'hourlyLongMax'],
   ['hourlyShortMin', 'hourlyShortMax'],
 ]
+const AUTO_SIDE_CALCULATOR_HOURLY_CANDLES = 5000
 
 type ApprovedHyperopt = NonNullable<
   NonNullable<StrategyReview['approvedRevision']>['hyperopt']
@@ -159,21 +160,6 @@ function normalizeTimeframe(timeframe: string): string {
   const normalized = timeframe.trim().toUpperCase()
   const unitFirst = normalized.match(/^([MHDW])(\d+)$/)
   return unitFirst ? `${unitFirst[2]}${unitFirst[1]}` : normalized
-}
-
-function chartTimeframeDurationMs(timeframe: string): number {
-  const normalized = timeframe.trim().toUpperCase()
-  if (normalized === 'M') return 30 * 24 * 60 * 60 * 1000
-  const match = normalized.match(/^([SMHDW])(\d+)$/)
-  if (!match) throw new Error(`Unsupported chart timeframe: ${timeframe}`)
-  const unitDuration: Record<string, number> = {
-    S: 1000,
-    M: 60 * 1000,
-    H: 60 * 60 * 1000,
-    D: 24 * 60 * 60 * 1000,
-    W: 7 * 24 * 60 * 60 * 1000,
-  }
-  return unitDuration[match[1]] * Number(match[2])
 }
 
 function hyperoptStopLossSummary(hyperopt: ApprovedHyperopt | null): string {
@@ -687,21 +673,12 @@ export function RiskPage() {
       if (!Number.isFinite(roundTripCostFraction) || roundTripCostFraction < 0) {
         throw new Error('A valid live bid/ask quote is required to estimate round-trip spread costs.')
       }
-      const firstTime = Date.parse(chart.candles[0].time)
-      const lastTime = Date.parse(chart.candles[chart.candles.length - 1].time)
-      if (!Number.isFinite(firstTime) || !Number.isFinite(lastTime) || lastTime < firstTime) {
-        throw new Error('The selected chart has invalid candle timestamps.')
-      }
-      const spanMs = lastTime - firstTime + chartTimeframeDurationMs(chartTimeframe)
-      const dailyCount = Math.ceil(spanMs / (24 * 60 * 60 * 1000)) + 8
-      const hourlyCount = Math.ceil(spanMs / (60 * 60 * 1000)) + 31
-      if (hourlyCount > 5000) {
-        throw new Error('This chart range needs more than 5,000 hourly candles. Reduce the candle count or choose a more granular chart timeframe.')
-      }
+      const hourlyCount = AUTO_SIDE_CALCULATOR_HOURLY_CANDLES
+      const dailyCount = Math.ceil(hourlyCount / 24) + 31
       setAutoSideCalculatorProgress({
         pair,
         timeframe: chartTimeframe,
-        stage: 'Loading D1/H1 candle history',
+        stage: `Loading up to ${hourlyCount.toLocaleString()} H1 candles and D1 warm-up history`,
         percent: 5,
       })
       const [dailyChart, hourlyChart] = await Promise.all([

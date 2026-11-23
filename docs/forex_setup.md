@@ -120,7 +120,10 @@ timeframes, interval overlap, or exact cutoff equality blocks entry.
 
 The Risk page's **Calculator** searches the eight position cutoffs within their
 configured Hyperopt min/max bounds (0–100% by default), with each chosen
-minimum below its maximum. It uses the selected strategy's completed H1
+minimum below its maximum. It requests up to 5,000 H1 candles plus D1
+warm-up history independently of the visible chart range; the selected chart's
+short display window is not the optimizer's training window. It uses the
+selected strategy's completed H1
 entry/exit signals: matching exits close trades, entries alone are not treated
 as exits, and incomplete trades are excluded. Historical labels mark unique
 H1 swing highs/lows using five candles on each side and at least 0.5 ATR of
