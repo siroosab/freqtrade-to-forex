@@ -385,14 +385,14 @@ export function RiskPage() {
       autoSideHourlyLongMaxPercent: Math.max(0, Math.min(100, rawForm.autoSideHourlyLongMaxPercent ?? 100)),
       autoSideHourlyShortMinPercent: Math.max(0, Math.min(100, rawForm.autoSideHourlyShortMinPercent ?? 0)),
       autoSideHourlyShortMaxPercent: Math.max(0, Math.min(100, rawForm.autoSideHourlyShortMaxPercent ?? 100 - (rawForm.autoSideHourlyThresholdPercent ?? 100))),
-      autoSideDailyLongMinRangeMinPercent: rawForm.autoSideDailyLongMinRangeMinPercent ?? 80,
-      autoSideDailyLongMinRangeMaxPercent: rawForm.autoSideDailyLongMinRangeMaxPercent ?? 90,
-      autoSideDailyLongMaxRangeMinPercent: rawForm.autoSideDailyLongMaxRangeMinPercent ?? 90,
+      autoSideDailyLongMinRangeMinPercent: rawForm.autoSideDailyLongMinRangeMinPercent ?? 0,
+      autoSideDailyLongMinRangeMaxPercent: rawForm.autoSideDailyLongMinRangeMaxPercent ?? 100,
+      autoSideDailyLongMaxRangeMinPercent: rawForm.autoSideDailyLongMaxRangeMinPercent ?? 0,
       autoSideDailyLongMaxRangeMaxPercent: rawForm.autoSideDailyLongMaxRangeMaxPercent ?? 100,
       autoSideDailyShortMinRangeMinPercent: rawForm.autoSideDailyShortMinRangeMinPercent ?? 0,
-      autoSideDailyShortMinRangeMaxPercent: rawForm.autoSideDailyShortMinRangeMaxPercent ?? 10,
-      autoSideDailyShortMaxRangeMinPercent: rawForm.autoSideDailyShortMaxRangeMinPercent ?? 10,
-      autoSideDailyShortMaxRangeMaxPercent: rawForm.autoSideDailyShortMaxRangeMaxPercent ?? 20,
+      autoSideDailyShortMinRangeMaxPercent: rawForm.autoSideDailyShortMinRangeMaxPercent ?? 100,
+      autoSideDailyShortMaxRangeMinPercent: rawForm.autoSideDailyShortMaxRangeMinPercent ?? 0,
+      autoSideDailyShortMaxRangeMaxPercent: rawForm.autoSideDailyShortMaxRangeMaxPercent ?? 100,
       autoSideHourlyLongMinRangeMinPercent: rawForm.autoSideHourlyLongMinRangeMinPercent ?? 0,
       autoSideHourlyLongMinRangeMaxPercent: rawForm.autoSideHourlyLongMinRangeMaxPercent ?? 100,
       autoSideHourlyLongMaxRangeMinPercent: rawForm.autoSideHourlyLongMaxRangeMinPercent ?? 0,
@@ -424,20 +424,20 @@ export function RiskPage() {
   ])
   const autoSideThresholdBounds = useMemo<AutoSideThresholdBounds>(() => ({
     dailyLongMin: {
-      min: form?.autoSideDailyLongMinRangeMinPercent ?? 80,
-      max: form?.autoSideDailyLongMinRangeMaxPercent ?? 90,
+      min: form?.autoSideDailyLongMinRangeMinPercent ?? 0,
+      max: form?.autoSideDailyLongMinRangeMaxPercent ?? 100,
     },
     dailyLongMax: {
-      min: form?.autoSideDailyLongMaxRangeMinPercent ?? 90,
+      min: form?.autoSideDailyLongMaxRangeMinPercent ?? 0,
       max: form?.autoSideDailyLongMaxRangeMaxPercent ?? 100,
     },
     dailyShortMin: {
       min: form?.autoSideDailyShortMinRangeMinPercent ?? 0,
-      max: form?.autoSideDailyShortMinRangeMaxPercent ?? 10,
+      max: form?.autoSideDailyShortMinRangeMaxPercent ?? 100,
     },
     dailyShortMax: {
-      min: form?.autoSideDailyShortMaxRangeMinPercent ?? 10,
-      max: form?.autoSideDailyShortMaxRangeMaxPercent ?? 20,
+      min: form?.autoSideDailyShortMaxRangeMinPercent ?? 0,
+      max: form?.autoSideDailyShortMaxRangeMaxPercent ?? 100,
     },
     hourlyLongMin: {
       min: form?.autoSideHourlyLongMinRangeMinPercent ?? 0,
@@ -1559,7 +1559,7 @@ export function RiskPage() {
                 <div className="auto-side-settings-heading">
                   <div>
                     <strong>Daily + hourly volatility filter</strong>
-                    <small>Each side has its own active interval: position must be above its minimum and below its maximum. The same side must pass both Daily and Hourly intervals; overlap between LONG and SHORT is Neutral. Hyperopt min/max only limit the candidate values Calculator tests. Current cutoffs are the active manual rules.</small>
+                    <small>Each side has its own active interval: position must be above its minimum and below its maximum. The same side must pass both Daily and Hourly intervals; overlap between LONG and SHORT is Neutral. Hyperopt min/max limit the candidate values Calculator tests; defaults search 0–100% for every cutoff while keeping each selected minimum below its maximum. Current cutoffs are the active manual rules.</small>
                   </div>
                   <button
                     type="button"

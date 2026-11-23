@@ -108,14 +108,14 @@ def test_saved_legacy_cutoffs_migrate_to_complementary_independent_cutoffs() -> 
     }
 
 
-def test_search_bounds_default_to_daily_user_ranges_and_open_hourly_search() -> None:
+def test_search_bounds_default_to_full_daily_and_hourly_search() -> None:
     bounds = resolve_auto_side_threshold_search_bounds({})
 
     assert bounds == {
-        "dailyLongMin": {"minPercent": 80, "maxPercent": 90},
-        "dailyLongMax": {"minPercent": 90, "maxPercent": 100},
-        "dailyShortMin": {"minPercent": 0, "maxPercent": 10},
-        "dailyShortMax": {"minPercent": 10, "maxPercent": 20},
+        "dailyLongMin": {"minPercent": 0, "maxPercent": 100},
+        "dailyLongMax": {"minPercent": 0, "maxPercent": 100},
+        "dailyShortMin": {"minPercent": 0, "maxPercent": 100},
+        "dailyShortMax": {"minPercent": 0, "maxPercent": 100},
         "hourlyLongMin": {"minPercent": 0, "maxPercent": 100},
         "hourlyLongMax": {"minPercent": 0, "maxPercent": 100},
         "hourlyShortMin": {"minPercent": 0, "maxPercent": 100},

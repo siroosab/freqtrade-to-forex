@@ -1559,12 +1559,14 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
         restored_gbp = restarted.get("/api/v1/account/risk/config?pair=GBP%2FUSD")
 
     assert default.json()["trailingProfitBufferPips"] == "2"
-    assert default.json()["autoSideDailyLongMinRangeMinPercent"] == 80
-    assert default.json()["autoSideDailyLongMinRangeMaxPercent"] == 90
-    assert default.json()["autoSideDailyLongMaxRangeMinPercent"] == 90
+    assert default.json()["autoSideDailyLongMinRangeMinPercent"] == 0
+    assert default.json()["autoSideDailyLongMinRangeMaxPercent"] == 100
+    assert default.json()["autoSideDailyLongMaxRangeMinPercent"] == 0
     assert default.json()["autoSideDailyLongMaxRangeMaxPercent"] == 100
     assert default.json()["autoSideDailyShortMinRangeMinPercent"] == 0
-    assert default.json()["autoSideDailyShortMinRangeMaxPercent"] == 10
+    assert default.json()["autoSideDailyShortMinRangeMaxPercent"] == 100
+    assert default.json()["autoSideDailyShortMaxRangeMinPercent"] == 0
+    assert default.json()["autoSideDailyShortMaxRangeMaxPercent"] == 100
     assert default.json()["autoSideHourlyLongMinRangeMinPercent"] == 0
     assert default.json()["autoSideHourlyLongMinRangeMaxPercent"] == 100
     assert default.json()["autoSideHourlyLongMaxRangeMinPercent"] == 0

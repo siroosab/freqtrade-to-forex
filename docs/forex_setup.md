@@ -120,6 +120,10 @@ approved because the hourly position is always within 0–100%; adjust the
 thresholds in the per-pair Risk policy or below the chart to allow Auto side
 entries. Equality, unavailable prices, or settings where both directions
 qualify approve no side. Both controls stay synchronized.
+The Risk page's **Calculator** searches each Daily and Hourly cutoff across its
+configured Hyperopt min/max bounds (0–100% by default). It only returns ordered
+intervals where the selected minimum is below the selected maximum; for example,
+the inverse-looking Hourly pair 80%/20% is treated as the ordered 20%–80% range.
 The live preview refreshes automatically and the chart shades approved LONG and
 SHORT intervals without changing candle size or price scale. Saving the policy
 applies the same thresholds to automatic entries.

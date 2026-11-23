@@ -2701,6 +2701,14 @@ def test_default_policy_thresholds_migrate_without_changing_saved_pair_values(
                 "source": "default-policy",
                 "autoSideDailyThresholdPercent": 10,
                 "autoSideHourlyThresholdPercent": 90,
+                "autoSideDailyLongMinRangeMinPercent": 80,
+                "autoSideDailyLongMinRangeMaxPercent": 90,
+                "autoSideDailyLongMaxRangeMinPercent": 90,
+                "autoSideDailyLongMaxRangeMaxPercent": 100,
+                "autoSideDailyShortMinRangeMinPercent": 0,
+                "autoSideDailyShortMinRangeMaxPercent": 10,
+                "autoSideDailyShortMaxRangeMinPercent": 10,
+                "autoSideDailyShortMaxRangeMaxPercent": 20,
             },
             "GBP/USD": {
                 "pair": "GBP/USD",
@@ -2730,14 +2738,14 @@ def test_default_policy_thresholds_migrate_without_changing_saved_pair_values(
     assert migrated_defaults.json()["autoSideHourlyLongMaxPercent"] == 100
     assert migrated_defaults.json()["autoSideHourlyShortMinPercent"] == 0
     assert migrated_defaults.json()["autoSideHourlyShortMaxPercent"] == 0
-    assert migrated_defaults.json()["autoSideDailyLongMinRangeMinPercent"] == 80
-    assert migrated_defaults.json()["autoSideDailyLongMinRangeMaxPercent"] == 90
-    assert migrated_defaults.json()["autoSideDailyLongMaxRangeMinPercent"] == 90
+    assert migrated_defaults.json()["autoSideDailyLongMinRangeMinPercent"] == 0
+    assert migrated_defaults.json()["autoSideDailyLongMinRangeMaxPercent"] == 100
+    assert migrated_defaults.json()["autoSideDailyLongMaxRangeMinPercent"] == 0
     assert migrated_defaults.json()["autoSideDailyLongMaxRangeMaxPercent"] == 100
     assert migrated_defaults.json()["autoSideDailyShortMinRangeMinPercent"] == 0
-    assert migrated_defaults.json()["autoSideDailyShortMinRangeMaxPercent"] == 10
-    assert migrated_defaults.json()["autoSideDailyShortMaxRangeMinPercent"] == 10
-    assert migrated_defaults.json()["autoSideDailyShortMaxRangeMaxPercent"] == 20
+    assert migrated_defaults.json()["autoSideDailyShortMinRangeMaxPercent"] == 100
+    assert migrated_defaults.json()["autoSideDailyShortMaxRangeMinPercent"] == 0
+    assert migrated_defaults.json()["autoSideDailyShortMaxRangeMaxPercent"] == 100
     assert migrated_defaults.json()["autoSideHourlyLongMinRangeMinPercent"] == 0
     assert migrated_defaults.json()["autoSideHourlyLongMinRangeMaxPercent"] == 100
     assert migrated_defaults.json()["autoSideHourlyLongMaxRangeMinPercent"] == 0

@@ -1508,6 +1508,25 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         and str(saved_config.get("side", "")).upper() == "NONE"
                     ):
                         saved_config["side"] = "BOTH"
+                    legacy_daily_search_bounds = {
+                        "dailyLongMin": (80, 90),
+                        "dailyLongMax": (90, 100),
+                        "dailyShortMin": (0, 10),
+                        "dailyShortMax": (10, 20),
+                    }
+                    if all(
+                        saved_config.get(
+                            f"autoSide{key[0].upper()}{key[1:]}RangeMinPercent"
+                        ) == minimum
+                        and saved_config.get(
+                            f"autoSide{key[0].upper()}{key[1:]}RangeMaxPercent"
+                        ) == maximum
+                        for key, (minimum, maximum) in legacy_daily_search_bounds.items()
+                    ):
+                        for key in legacy_daily_search_bounds:
+                            config_key = f"autoSide{key[0].upper()}{key[1:]}Range"
+                            saved_config[f"{config_key}MinPercent"] = 0
+                            saved_config[f"{config_key}MaxPercent"] = 100
                     RISK_CONFIG_BY_PAIR[normalized_saved_pair] = saved_config
             risk_config_state_loaded = True
         normalized = pair.replace("_", "/").upper()
@@ -1527,14 +1546,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "autoSideHourlyLongMaxPercent": 100,
             "autoSideHourlyShortMinPercent": 0,
             "autoSideHourlyShortMaxPercent": 0,
-            "autoSideDailyLongMinRangeMinPercent": 80,
-            "autoSideDailyLongMinRangeMaxPercent": 90,
-            "autoSideDailyLongMaxRangeMinPercent": 90,
+            "autoSideDailyLongMinRangeMinPercent": 0,
+            "autoSideDailyLongMinRangeMaxPercent": 100,
+            "autoSideDailyLongMaxRangeMinPercent": 0,
             "autoSideDailyLongMaxRangeMaxPercent": 100,
             "autoSideDailyShortMinRangeMinPercent": 0,
-            "autoSideDailyShortMinRangeMaxPercent": 10,
-            "autoSideDailyShortMaxRangeMinPercent": 10,
-            "autoSideDailyShortMaxRangeMaxPercent": 20,
+            "autoSideDailyShortMinRangeMaxPercent": 100,
+            "autoSideDailyShortMaxRangeMinPercent": 0,
+            "autoSideDailyShortMaxRangeMaxPercent": 100,
             "autoSideHourlyLongMinRangeMinPercent": 0,
             "autoSideHourlyLongMinRangeMaxPercent": 100,
             "autoSideHourlyLongMaxRangeMinPercent": 0,

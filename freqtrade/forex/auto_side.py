@@ -150,10 +150,10 @@ def resolve_auto_side_threshold_search_bounds(
     config: Mapping[str, object],
 ) -> AutoSideThresholdSearchBounds:
     defaults = {
-        "dailyLongMin": (80, 90),
-        "dailyLongMax": (90, 100),
-        "dailyShortMin": (0, 10),
-        "dailyShortMax": (10, 20),
+        "dailyLongMin": (0, 100),
+        "dailyLongMax": (0, 100),
+        "dailyShortMin": (0, 100),
+        "dailyShortMax": (0, 100),
         "hourlyLongMin": (0, 100),
         "hourlyLongMax": (0, 100),
         "hourlyShortMin": (0, 100),
