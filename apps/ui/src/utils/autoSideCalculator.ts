@@ -205,7 +205,7 @@ const FINE_RADIUS_PERCENT = 4
 const FINE_SWEEPS = 1
 const MIN_TRAINING_OUTCOMES_PER_SIDE = 5
 const MIN_TRAINING_SIGNALS_PER_SIDE = 3
-const MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE = 2
+const MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE = 1
 const MIN_VALIDATION_OUTCOMES_PER_SIDE = 2
 const LABEL_HORIZON_HOURS = 4
 const PIVOT_CONFIRMATION_BARS = 5
@@ -762,6 +762,17 @@ export function hasMinimumAutoSideStrategyTrades(
   return strategyTradeCount(observations, side) >= minimum
 }
 
+export function hasMinimumAutoSideStrategySignalsAcrossFolds(
+  folds: Array<Pick<AutoSideStrategyTradeMetrics, 'longSignals' | 'shortSignals'>>,
+  minimum: number,
+): boolean {
+  return folds.length > 0
+    && Number.isInteger(minimum)
+    && minimum > 0
+    && folds.reduce((total, fold) => total + fold.longSignals, 0) >= minimum
+    && folds.reduce((total, fold) => total + fold.shortSignals, 0) >= minimum
+}
+
 function pivotTradeCount(
   observations: AutoSideStrategyTradeObservation[],
   side: 'LONG' | 'SHORT',
@@ -933,13 +944,15 @@ function compareStrategyTradeCandidates(
   left: StrategyTradeCandidate,
   right: StrategyTradeCandidate,
 ): number {
-  const signalDeficit = (candidate: StrategyTradeCandidate) => candidate.foldMetrics.reduce(
-    (total, metrics) => (
-      total
-      + Math.max(0, MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE - metrics.longSignals)
-      + Math.max(0, MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE - metrics.shortSignals)
-    ),
-    0,
+  const signalDeficit = (candidate: StrategyTradeCandidate) => (
+    Math.max(
+      0,
+      MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE - candidate.metrics.longSignals,
+    )
+    + Math.max(
+      0,
+      MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE - candidate.metrics.shortSignals,
+    )
   )
   const deficitDifference = signalDeficit(left) - signalDeficit(right)
   if (deficitDifference) return deficitDifference
@@ -964,10 +977,10 @@ function compareStrategyTradeCandidates(
 }
 
 function strategyCandidateMeetsSignalMinimums(candidate: StrategyTradeCandidate): boolean {
-  return candidate.foldMetrics.every((metrics) => (
-    metrics.longSignals >= MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE
-    && metrics.shortSignals >= MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE
-  ))
+  return hasMinimumAutoSideStrategySignalsAcrossFolds(
+    candidate.foldMetrics,
+    MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE,
+  )
 }
 
 function optimizeStrategyPivotThresholds(
@@ -1240,7 +1253,7 @@ function optimizeStrategyPivotThresholds(
     return {
       ...currentThresholds,
       method: 'current-settings',
-      reason: `No cutoff combination retained at least ${MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE} LONG and SHORT trades in each of ${selectionContexts.length} selection folds.`,
+      reason: `No cutoff combination retained at least ${MIN_STRATEGY_SELECTION_SIGNALS_PER_SIDE} LONG and SHORT trades across the ${selectionContexts.length} selection folds.`,
     }
   }
 

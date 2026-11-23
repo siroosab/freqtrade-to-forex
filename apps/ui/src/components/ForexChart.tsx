@@ -836,7 +836,7 @@ export function ForexChart({
                 <small>
                   Selection-fold win rates:{' '}
                   {autoSideCalculation.result.selection.map((fold, index) => (
-                    `${index + 1}: ${fold.winRatePercent === null ? 'n/a' : `${fold.winRatePercent.toFixed(1)}%`}`
+                    `${index + 1}: ${fold.winRatePercent === null ? 'n/a' : `${fold.winRatePercent.toFixed(1)}%`} (${fold.longSignals} LONG / ${fold.shortSignals} SHORT)`
                   )).join(' · ')}
                 </small>
               </div>

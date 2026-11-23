@@ -7,6 +7,7 @@ import {
   classifyAutoSidePosition,
   evaluateAutoSideThresholds,
   hasMinimumAutoSideStrategyTrades,
+  hasMinimumAutoSideStrategySignalsAcrossFolds,
   labelSwingPivot,
   optimizeAutoSideThresholds,
 } from './autoSideCalculator.ts'
@@ -101,6 +102,17 @@ test('requires completed trades by side without requiring every trade to be pivo
 
   assert.equal(hasMinimumAutoSideStrategyTrades(trades, 'LONG', 5), true)
   assert.equal(hasMinimumAutoSideStrategyTrades(trades, 'SHORT', 1), false)
+})
+
+test('requires a minimum of each direction across purged selection folds', () => {
+  const folds = [
+    { longSignals: 2, shortSignals: 0 },
+    { longSignals: 0, shortSignals: 2 },
+  ]
+
+  assert.equal(hasMinimumAutoSideStrategySignalsAcrossFolds(folds, 2), true)
+  assert.equal(hasMinimumAutoSideStrategySignalsAcrossFolds(folds, 3), false)
+  assert.equal(hasMinimumAutoSideStrategySignalsAcrossFolds([], 1), false)
 })
 
 test('overlapping side ranges and exact cutoff boundaries do not approve a direction', () => {

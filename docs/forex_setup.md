@@ -139,7 +139,8 @@ minimum completed strategy trades in training and validation; pivot alignment
 is reported and informs candidate ranking, but is not a hard data gate. This
 lets the calculator tune on real closed strategy trades even when entries do
 not coincide exactly with labeled H1 pivots. A candidate must retain at least
-two strategy trades in each direction per selection window. If strategy trade
+two strategy trades in each direction across the selection windows; fold-level
+trade counts are shown with the selection scores. If strategy trade
 history itself is insufficient, it keeps current cutoffs and reports the
 per-side counts. The UI reports overall and per-direction
 win rates, pivot alignment, coverage, and net price return after subtracting
