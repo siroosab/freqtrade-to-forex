@@ -785,12 +785,103 @@ export function ForexChart({
           <div className="auto-side-optimization-heading">
             <div>
               <strong>Hyperopt result</strong>
-              <small>Trend-gated three-state search · 4-H1 forward horizon · {autoSideCalculation.result.method === 'joint-three-state'
-                ? `${autoSideCalculation.result.selectionFolds} purged selection folds + untouched 20% holdout`
-                : 'insufficient history or signal samples; current cutoffs retained'}</small>
+              <small>{autoSideCalculation.result.method === 'strategy-pivot-trades'
+                ? `Strategy exits + future-confirmed H1 pivots · ${autoSideCalculation.result.pivotConfirmationBars}-bar confirmation · ${autoSideCalculation.result.selectionFolds} purged folds + untouched 20% holdout`
+                : autoSideCalculation.result.method === 'joint-three-state'
+                  ? `Trend-gated three-state search · 4-H1 forward horizon · ${autoSideCalculation.result.selectionFolds} purged selection folds + untouched 20% holdout`
+                  : 'insufficient history or signal samples; current cutoffs retained'}</small>
             </div>
           </div>
-          {autoSideCalculation.result.method === 'joint-three-state' ? <>
+          {autoSideCalculation.result.method === 'strategy-pivot-trades' ? <>
+            <div className="auto-side-optimization-cutoffs">
+              <div>
+                <strong>Daily position</strong>
+                <span>LONG: {autoSideCalculation.result.dailyLongMin}% &lt; position &lt; {autoSideCalculation.result.dailyLongMax}%</span>
+                <span>SHORT: {autoSideCalculation.result.dailyShortMin}% &lt; position &lt; {autoSideCalculation.result.dailyShortMax}%</span>
+              </div>
+              <div>
+                <strong>Hourly position</strong>
+                <span>LONG: {autoSideCalculation.result.hourlyLongMin}% &lt; position &lt; {autoSideCalculation.result.hourlyLongMax}%</span>
+                <span>SHORT: {autoSideCalculation.result.hourlyShortMin}% &lt; position &lt; {autoSideCalculation.result.hourlyShortMax}%</span>
+              </div>
+            </div>
+            <p className="auto-side-optimization-note">
+              Pivot labels use future OHLC only to retrospectively mark a unique H1 swing high/low confirmed by five bars on each side. Filter features use data available at the strategy entry. Performance uses completed strategy entry/exit signals and subtracts the current spread estimate; it is not a guarantee of live win rate.
+            </p>
+            <div className="auto-side-optimization-metrics">
+              <div>
+                <strong>Training · selected strategy trades</strong>
+                <span>{autoSideCalculation.result.training.winningTrades}/{autoSideCalculation.result.training.selectedTrades} wins · {autoSideCalculation.result.training.winRatePercent === null
+                  ? 'unavailable'
+                  : `${autoSideCalculation.result.training.winRatePercent.toFixed(1)}% win rate`}</span>
+                <small>
+                  {autoSideCalculation.result.training.samples} completed trades ·{' '}
+                  {autoSideCalculation.result.training.longSignals} LONG /{' '}
+                  {autoSideCalculation.result.training.shortSignals} SHORT retained ·{' '}
+                  {autoSideCalculation.result.training.longWinRatePercent === null
+                    ? 'LONG win rate unavailable'
+                    : `LONG ${autoSideCalculation.result.training.longWinRatePercent.toFixed(1)}% wins`} ·{' '}
+                  {autoSideCalculation.result.training.shortWinRatePercent === null
+                    ? 'SHORT win rate unavailable'
+                    : `SHORT ${autoSideCalculation.result.training.shortWinRatePercent.toFixed(1)}% wins`}
+                </small>
+                <small>
+                  Pivot alignment {autoSideCalculation.result.training.pivotPrecisionPercent === null
+                    ? 'unavailable'
+                    : `${autoSideCalculation.result.training.pivotPrecisionPercent.toFixed(1)}%`}
+                  {' '}· {autoSideCalculation.result.training.longPivotAlignedTrades} LONG /{' '}
+                  {autoSideCalculation.result.training.shortPivotAlignedTrades} SHORT pivots
+                </small>
+                <small>
+                  Selection-fold win rates:{' '}
+                  {autoSideCalculation.result.selection.map((fold, index) => (
+                    `${index + 1}: ${fold.winRatePercent === null ? 'n/a' : `${fold.winRatePercent.toFixed(1)}%`}`
+                  )).join(' · ')}
+                </small>
+              </div>
+              <div>
+                <strong>Untouched holdout · strategy trades</strong>
+                <span>{autoSideCalculation.result.validation.winningTrades}/{autoSideCalculation.result.validation.selectedTrades} wins · {autoSideCalculation.result.validation.winRatePercent === null
+                  ? 'unavailable'
+                  : `${autoSideCalculation.result.validation.winRatePercent.toFixed(1)}% win rate`}</span>
+                <small>
+                  {autoSideCalculation.result.validation.samples} completed trades ·{' '}
+                  {autoSideCalculation.result.validation.longSignals} LONG /{' '}
+                  {autoSideCalculation.result.validation.shortSignals} SHORT retained ·{' '}
+                  {autoSideCalculation.result.validation.longWinRatePercent === null
+                    ? 'LONG win rate unavailable'
+                    : `LONG ${autoSideCalculation.result.validation.longWinRatePercent.toFixed(1)}% wins`} ·{' '}
+                  {autoSideCalculation.result.validation.shortWinRatePercent === null
+                    ? 'SHORT win rate unavailable'
+                    : `SHORT ${autoSideCalculation.result.validation.shortWinRatePercent.toFixed(1)}% wins`}
+                </small>
+                <small>
+                  {autoSideCalculation.result.validation.pivotAlignedTrades} pivot-aligned (
+                  {autoSideCalculation.result.validation.longPivotAlignedTrades} LONG /{' '}
+                  {autoSideCalculation.result.validation.shortPivotAlignedTrades} SHORT) · pivot win rate{' '}
+                  {autoSideCalculation.result.validation.pivotWinRatePercent === null
+                    ? 'unavailable'
+                    : `${autoSideCalculation.result.validation.pivotWinRatePercent.toFixed(1)}%`} · net return{' '}
+                  {autoSideCalculation.result.validation.netReturnPercent.toFixed(2)}% · coverage{' '}
+                  {autoSideCalculation.result.validation.coveragePercent.toFixed(1)}%
+                </small>
+              </div>
+            </div>
+            <p className="auto-side-optimization-note">
+              Results exclude incomplete trades and assume the live spread was constant through history; slippage, financing and real fills are not simulated. A 100% historical rate is not a promise of future performance.
+            </p>
+            <div className="auto-side-optimization-actions">
+              {onAutoSideApplySuggestion && <button
+                type="button"
+                className="risk-action-button"
+                onClick={onAutoSideApplySuggestion}
+                disabled={autoSideSuggestionApplied}
+              >
+                {autoSideSuggestionApplied ? 'Suggestion applied' : 'Apply suggested cutoffs'}
+              </button>}
+              <small>Apply only after reviewing the holdout trade count and results.</small>
+            </div>
+          </> : autoSideCalculation.result.method === 'joint-three-state' ? <>
             <div className="auto-side-optimization-cutoffs">
               <div>
                 <strong>Daily position</strong>

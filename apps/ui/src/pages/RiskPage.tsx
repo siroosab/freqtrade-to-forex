@@ -726,6 +726,7 @@ export function RiskPage() {
           ...progress,
         }),
         roundTripCostFraction,
+        hourlyChart.signals,
       )
     },
   })
@@ -761,6 +762,7 @@ export function RiskPage() {
     }
     : { isPending: autoSideCalculatorMutation.isPending }
   const autoSideSuggestion = autoSideCalculation.result?.method === 'joint-three-state'
+    || autoSideCalculation.result?.method === 'strategy-pivot-trades'
     ? autoSideCalculation.result
     : null
   const autoSideSuggestionApplied = Boolean(autoSideSuggestion

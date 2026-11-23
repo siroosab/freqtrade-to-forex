@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  buildAutoSideStrategyTradeObservations,
   classifyAutoSideTrend,
   classifyAutoSidePosition,
   evaluateAutoSideThresholds,
+  labelSwingPivot,
   optimizeAutoSideThresholds,
 } from './autoSideCalculator.ts'
 
@@ -127,6 +129,120 @@ test('trend classifier separates rising, falling and sideways synthetic historie
   assert.equal(classifyAutoSideTrend(falling).state, 'DOWN')
   assert.equal(classifyAutoSideTrend(sideways).state, 'NEUTRAL')
   assert.equal(classifyAutoSideTrend(sideways.slice(0, 24)).score, null)
+})
+
+test('labels only prominent future-confirmed swing highs and lows', () => {
+  const trough = Array.from({ length: 31 }, (_, index) => {
+    const close = 1.1 + Math.abs(index - 15) * 0.001
+    return candle(start + index * HOUR_MS, close, close, 0.00005)
+  })
+  const peak = Array.from({ length: 31 }, (_, index) => {
+    const close = 1.2 - Math.abs(index - 15) * 0.001
+    return candle(start + index * HOUR_MS, close, close, 0.00005)
+  })
+
+  assert.equal(labelSwingPivot(trough, 15), 'LONG')
+  assert.equal(labelSwingPivot(peak, 15), 'SHORT')
+  assert.equal(labelSwingPivot(trough.slice(0, 20), 15), null)
+})
+
+test('pairs strategy entries with exits and marks the future-confirmed pivot outcome', async () => {
+  const dailyCandles = []
+  let dailyPrice = 1.1
+  for (let index = 0; index < 60; index += 1) {
+    const close = dailyPrice + 0.0005
+    dailyCandles.push(candle(start + index * DAY_MS, dailyPrice, close, 0.0001))
+    dailyPrice = close
+  }
+  const hourlyCandles = Array.from({ length: 220 }, (_, index) => {
+    const close = index >= 95 && index <= 105
+      ? 1.1 + Math.abs(index - 100) * 0.001
+      : 1.11 + index * 0.00001
+    return candle(start + (60 * 24 + index) * HOUR_MS, close, close, 0.00005)
+  })
+  const entryIndex = 100
+  const exitIndex = 120
+  const signals = [
+    {
+      signalType: 'entry_long',
+      signalTime: new Date(start + (60 * 24 + entryIndex + 1) * HOUR_MS).toISOString(),
+      time: new Date(start + (60 * 24 + entryIndex) * HOUR_MS).toISOString(),
+      price: hourlyCandles[entryIndex].close,
+    },
+    {
+      signalType: 'entry_short',
+      signalTime: new Date(start + (60 * 24 + 110 + 1) * HOUR_MS).toISOString(),
+      time: new Date(start + (60 * 24 + 110) * HOUR_MS).toISOString(),
+      price: hourlyCandles[110].close,
+    },
+    {
+      signalType: 'exit_long',
+      signalTime: new Date(start + (60 * 24 + exitIndex + 1) * HOUR_MS).toISOString(),
+      time: new Date(start + (60 * 24 + exitIndex) * HOUR_MS).toISOString(),
+      price: hourlyCandles[exitIndex].close,
+    },
+  ]
+  const dailyChart = history(dailyCandles)
+  const hourlyChart = history(hourlyCandles, signals)
+  const trades = buildAutoSideStrategyTradeObservations(
+    dailyChart,
+    hourlyChart,
+    signals,
+    0.0001,
+  )
+
+  assert.equal(trades.length, 1)
+  assert.equal(trades[0].side, 'LONG')
+  assert.equal(trades[0].pivotAligned, true)
+  assert.equal(
+    trades[0].exitTimestamp,
+    Date.parse(signals[2].signalTime),
+  )
+  const grossReturnPercent = (
+    hourlyCandles[exitIndex].close / hourlyCandles[entryIndex].close - 1
+  ) * 100
+  assert.ok(Math.abs(trades[0].netReturnPercent - (grossReturnPercent - 0.01)) < 1e-10)
+  assert.ok(trades[0].labelEndTimestamp > trades[0].timestamp)
+
+  const result = await optimizeAutoSideThresholds(
+    dailyChart,
+    hourlyChart,
+    thresholds,
+    searchBounds,
+    () => {},
+    0.0001,
+    signals,
+  )
+  assert.equal(result.method, 'current-settings')
+  assert.match(result.reason, /pivot-aligned closed LONG and SHORT/)
+})
+
+test('does not count an entry reversal as a strategy exit', () => {
+  const dailyCandles = Array.from({ length: 60 }, (_, index) => (
+    candle(start + index * DAY_MS, 1.1 + index * 0.0005, 1.1005 + index * 0.0005, 0.0001)
+  ))
+  const hourlyCandles = Array.from({ length: 220 }, (_, index) => {
+    const close = index >= 95 && index <= 105
+      ? 1.1 + Math.abs(index - 100) * 0.001
+      : 1.11 + index * 0.00001
+    return candle(start + (60 * 24 + index) * HOUR_MS, close, close, 0.00005)
+  })
+  const signals = [100, 110].map((index) => ({
+    signalType: index === 100 ? 'entry_long' : 'entry_short',
+    signalTime: new Date(start + (60 * 24 + index + 1) * HOUR_MS).toISOString(),
+    time: new Date(start + (60 * 24 + index) * HOUR_MS).toISOString(),
+    price: hourlyCandles[index].close,
+  }))
+
+  assert.deepEqual(
+    buildAutoSideStrategyTradeObservations(
+      history(dailyCandles),
+      history(hourlyCandles, signals),
+      signals,
+      0,
+    ),
+    [],
+  )
 })
 
 test('optimizer scores four-hour three-state labels, purges overlap and reports a chronological holdout', async () => {

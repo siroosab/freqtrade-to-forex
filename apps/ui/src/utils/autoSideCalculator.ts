@@ -49,6 +49,26 @@ export type AutoSideOptimizationMetrics = {
   balancedF1Percent: number
 }
 
+export type AutoSideStrategyTradeMetrics = {
+  samples: number
+  selectedTrades: number
+  longSignals: number
+  shortSignals: number
+  longPivotAlignedTrades: number
+  shortPivotAlignedTrades: number
+  neutralSignals: number
+  winningTrades: number
+  winRatePercent: number | null
+  longWinRatePercent: number | null
+  shortWinRatePercent: number | null
+  pivotAlignedTrades: number
+  pivotPrecisionPercent: number | null
+  pivotWinRatePercent: number | null
+  netReturnPercent: number
+  averageReturnPercent: number | null
+  coveragePercent: number
+}
+
 export type AutoSideOptimizationResult = AutoSideThresholds & (
   | {
     method: 'joint-three-state'
@@ -59,6 +79,15 @@ export type AutoSideOptimizationResult = AutoSideThresholds & (
     evaluatedCandidates: number
     coarseStepPercent: number
     fineStepPercent: number
+  }
+  | {
+    method: 'strategy-pivot-trades'
+    training: AutoSideStrategyTradeMetrics
+    selection: AutoSideStrategyTradeMetrics[]
+    validation: AutoSideStrategyTradeMetrics
+    selectionFolds: number
+    evaluatedCandidates: number
+    pivotConfirmationBars: number
   }
   | {
     method: 'current-settings'
@@ -91,11 +120,35 @@ type HourlyObservation = {
   outcome: AutoSideTrendState
 }
 
+export type AutoSideStrategyTradeObservation = {
+  timestamp: number
+  exitTimestamp: number
+  labelEndTimestamp: number
+  dailyPosition: number
+  hourlyPosition: number
+  dailyTrend: AutoSideTrendState
+  hourlyTrend: AutoSideTrendState
+  side: 'LONG' | 'SHORT'
+  netReturnPercent: number
+  pivotAligned: boolean
+}
+
+type StrategyTradeSearchContext = {
+  observations: AutoSideStrategyTradeObservation[]
+}
+
 type CandidateResult = {
   thresholds: AutoSideThresholds
   metrics: AutoSideOptimizationMetrics
   foldMetrics: AutoSideOptimizationMetrics[]
   signalCount: number
+  thresholdDistance: number
+}
+
+type StrategyTradeCandidate = {
+  thresholds: AutoSideThresholds
+  metrics: AutoSideStrategyTradeMetrics
+  foldMetrics: AutoSideStrategyTradeMetrics[]
   thresholdDistance: number
 }
 
@@ -134,6 +187,9 @@ const MIN_TRAINING_OUTCOMES_PER_SIDE = 5
 const MIN_TRAINING_SIGNALS_PER_SIDE = 3
 const MIN_VALIDATION_OUTCOMES_PER_SIDE = 2
 const LABEL_HORIZON_HOURS = 4
+const PIVOT_CONFIRMATION_BARS = 5
+const MIN_PIVOT_PROMINENCE_ATR = 0.5
+const MAX_PIVOT_ENTRY_DISTANCE_ATR = 0.75
 const NEUTRAL_VOLATILITY_MULTIPLIER = 0.25
 const TREND_SLOPE_THRESHOLD_ATR = 0.25
 const TOP_COARSE_CANDIDATES = 4
@@ -175,6 +231,43 @@ function atrLast(candles: AutoSideTrendCandle[], period = 14): number | null {
   return recent.every(Number.isFinite)
     ? recent.reduce((total, value) => total + value, 0) / period
     : null
+}
+
+export function labelSwingPivot(
+  candles: AutoSideTrendCandle[],
+  pivotIndex: number,
+): 'LONG' | 'SHORT' | null {
+  if (
+    pivotIndex < PIVOT_CONFIRMATION_BARS
+    || pivotIndex + PIVOT_CONFIRMATION_BARS >= candles.length
+  ) return null
+
+  const pivot = candles[pivotIndex]
+  const left = candles.slice(pivotIndex - PIVOT_CONFIRMATION_BARS, pivotIndex)
+  const right = candles.slice(pivotIndex + 1, pivotIndex + PIVOT_CONFIRMATION_BARS + 1)
+  const window = [...left, pivot, ...right]
+  const lowest = Math.min(...window.map((candle) => candle.low))
+  const highest = Math.max(...window.map((candle) => candle.high))
+  const isUniqueLow = pivot.low === lowest
+    && window.filter((candle) => candle.low === lowest).length === 1
+  const isUniqueHigh = pivot.high === highest
+    && window.filter((candle) => candle.high === highest).length === 1
+  if (isUniqueLow === isUniqueHigh) return null
+
+  const atr = atrLast(candles.slice(0, pivotIndex + 1))
+  if (atr === null || atr <= 0) return null
+  const leftMove = isUniqueLow
+    ? Math.max(...left.map((candle) => candle.high)) - pivot.low
+    : pivot.high - Math.min(...left.map((candle) => candle.low))
+  const rightMove = isUniqueLow
+    ? Math.max(...right.map((candle) => candle.high)) - pivot.low
+    : pivot.high - Math.min(...right.map((candle) => candle.low))
+  if (
+    leftMove < MIN_PIVOT_PROMINENCE_ATR * atr
+    || rightMove < MIN_PIVOT_PROMINENCE_ATR * atr
+  ) return null
+
+  return isUniqueLow ? 'LONG' : 'SHORT'
 }
 
 export function classifyAutoSideTrend(candles: AutoSideTrendCandle[]): {
@@ -369,6 +462,126 @@ async function hourlyObservations(
   return observations
 }
 
+function strategyTradeObservations(
+  signals: ForexChartData['signals'],
+  dailySeries: CompletedCandleSeries,
+  hourlyChart: ForexChartData,
+  roundTripCostFraction: number,
+): AutoSideStrategyTradeObservation[] {
+  const candles = completedCandles(hourlyChart.candles, 'hourly')
+  const hourlySeries = candleSeries(candles)
+  const orderedSignals = signals
+    .map((signal, index) => ({
+      signal,
+      index,
+      timestamp: Date.parse(signal.signalTime ?? signal.time),
+    }))
+    .filter(({ timestamp }) => Number.isFinite(timestamp))
+    .sort((left, right) => (
+      left.timestamp - right.timestamp
+      || Number(left.signal.signalType.startsWith('entry_'))
+        - Number(right.signal.signalType.startsWith('entry_'))
+      || left.index - right.index
+    ))
+  const observations: AutoSideStrategyTradeObservation[] = []
+  let openTrade: Omit<AutoSideStrategyTradeObservation, 'exitTimestamp' | 'netReturnPercent'> & {
+    entryPrice: number
+  } | null = null
+
+  const closeTrade = (exitPrice: number, exitTimestamp: number) => {
+    if (!openTrade || !Number.isFinite(exitPrice) || exitPrice <= 0) return
+    const grossReturnPercent = openTrade.side === 'LONG'
+      ? (exitPrice / openTrade.entryPrice - 1) * 100
+      : (openTrade.entryPrice - exitPrice) / openTrade.entryPrice * 100
+    const netReturnPercent = grossReturnPercent - roundTripCostFraction * 100
+    if (Number.isFinite(netReturnPercent) && exitTimestamp > openTrade.timestamp) {
+      observations.push({
+        timestamp: openTrade.timestamp,
+        labelEndTimestamp: openTrade.labelEndTimestamp,
+        dailyPosition: openTrade.dailyPosition,
+        hourlyPosition: openTrade.hourlyPosition,
+        dailyTrend: openTrade.dailyTrend,
+        hourlyTrend: openTrade.hourlyTrend,
+        side: openTrade.side,
+        pivotAligned: openTrade.pivotAligned,
+        exitTimestamp,
+        netReturnPercent,
+      })
+    }
+    openTrade = null
+  }
+
+  orderedSignals.forEach(({ signal, timestamp }) => {
+    const price = Number(signal.price)
+    if (!Number.isFinite(price) || price <= 0) return
+    if (signal.signalType === 'entry_long' || signal.signalType === 'entry_short') {
+      if (signal.repeat) return
+      if (openTrade) return
+
+      const dailyEnd = completedCandleCount(dailySeries, timestamp)
+      const hourlyEnd = completedCandleCount(hourlySeries, timestamp)
+      const dailyCandles = candlesAt(dailySeries, dailyEnd)
+      const hourlyCandles = candles.slice(0, hourlyEnd)
+      const dailyPosition = historicalPosition(price, timestamp, dailySeries, 'daily')
+      const hourlyPosition = historicalPosition(price, timestamp, hourlySeries, 'hourly')
+      const dailyTrend = classifyAutoSideTrend(dailyCandles)
+      const hourlyTrend = classifyAutoSideTrend(hourlyCandles)
+      const pivotIndex = hourlyEnd - 1
+      if (
+        dailyPosition === null
+        || hourlyPosition === null
+        || dailyTrend.score === null
+        || hourlyTrend.score === null
+        || pivotIndex < PIVOT_CONFIRMATION_BARS
+        || pivotIndex + PIVOT_CONFIRMATION_BARS >= candles.length
+      ) return
+
+      const side = signal.signalType === 'entry_long' ? 'LONG' : 'SHORT'
+      const pivotSide = labelSwingPivot(candles, pivotIndex)
+      const pivot = candles[pivotIndex]
+      const pivotAtr = atrLast(candles.slice(0, pivotIndex + 1))
+      const pivotPrice = side === 'LONG' ? pivot.low : pivot.high
+      const pivotAligned = pivotSide === side
+        && pivotAtr !== null
+        && Math.abs(price - pivotPrice) <= MAX_PIVOT_ENTRY_DISTANCE_ATR * pivotAtr
+      openTrade = {
+        timestamp,
+        labelEndTimestamp: timestamp + (PIVOT_CONFIRMATION_BARS + 1) * HOUR_MS,
+        dailyPosition,
+        hourlyPosition,
+        dailyTrend: dailyTrend.state,
+        hourlyTrend: hourlyTrend.state,
+        side,
+        pivotAligned,
+        entryPrice: price,
+      }
+      return
+    }
+
+    const exitSide = signal.signalType === 'exit_long' ? 'LONG' : 'SHORT'
+    if (openTrade?.side === exitSide) closeTrade(price, timestamp)
+  })
+
+  return observations
+}
+
+export function buildAutoSideStrategyTradeObservations(
+  dailyChart: ForexChartData,
+  hourlyChart: ForexChartData,
+  strategySignals: ForexChartData['signals'],
+  roundTripCostFraction = 0,
+): AutoSideStrategyTradeObservation[] {
+  if (!Number.isFinite(roundTripCostFraction) || roundTripCostFraction < 0) {
+    throw new RangeError('Estimated round-trip cost must be a non-negative finite fraction.')
+  }
+  return strategyTradeObservations(
+    strategySignals,
+    candleSeries(completedCandles(dailyChart.candles, 'daily')),
+    hourlyChart,
+    roundTripCostFraction,
+  )
+}
+
 export function evaluateAutoSideThresholds(
   observations: HourlyObservation[],
   thresholds: AutoSideThresholds,
@@ -512,8 +725,528 @@ function outcomeCount(observations: HourlyObservation[], outcome: 'LONG' | 'SHOR
   return observations.filter((item) => item.outcome === mappedOutcome).length
 }
 
+function strategyTradeCount(
+  observations: AutoSideStrategyTradeObservation[],
+  side: 'LONG' | 'SHORT',
+): number {
+  return observations.filter((trade) => trade.side === side).length
+}
+
+function pivotTradeCount(
+  observations: AutoSideStrategyTradeObservation[],
+  side: 'LONG' | 'SHORT',
+): number {
+  return observations.filter((trade) => trade.side === side && trade.pivotAligned).length
+}
+
 function neutralOutcomeCount(observations: HourlyObservation[]): number {
   return observations.filter((item) => item.outcome === 'NEUTRAL').length
+}
+
+function scoreStrategyTrades(
+  context: StrategyTradeSearchContext,
+  thresholds: AutoSideThresholds,
+): AutoSideStrategyTradeMetrics {
+  let longSignals = 0
+  let shortSignals = 0
+  let longPivotAlignedTrades = 0
+  let shortPivotAlignedTrades = 0
+  let winningTrades = 0
+  let pivotAlignedTrades = 0
+  let pivotWinningTrades = 0
+  let netReturnPercent = 0
+  let longWins = 0
+  let shortWins = 0
+  for (const trade of context.observations) {
+    const trend = trade.side === 'LONG' ? 'UP' : 'DOWN'
+    if (
+      trade.dailyTrend !== trend
+      || trade.hourlyTrend !== trend
+      || classifyAutoSidePosition(
+        trade.dailyPosition,
+        trade.hourlyPosition,
+        thresholds,
+      ) !== trade.side
+    ) continue
+
+    if (trade.side === 'LONG') longSignals += 1
+    else shortSignals += 1
+    netReturnPercent += trade.netReturnPercent
+    if (trade.netReturnPercent > 0) {
+      winningTrades += 1
+      if (trade.side === 'LONG') longWins += 1
+      else shortWins += 1
+    }
+    if (trade.pivotAligned) {
+      pivotAlignedTrades += 1
+      if (trade.side === 'LONG') longPivotAlignedTrades += 1
+      else shortPivotAlignedTrades += 1
+      if (trade.netReturnPercent > 0) pivotWinningTrades += 1
+    }
+  }
+  const selectedTrades = longSignals + shortSignals
+  return {
+    samples: context.observations.length,
+    selectedTrades,
+    longSignals,
+    shortSignals,
+    longPivotAlignedTrades,
+    shortPivotAlignedTrades,
+    neutralSignals: context.observations.length - selectedTrades,
+    winningTrades,
+    winRatePercent: selectedTrades ? winningTrades / selectedTrades * 100 : null,
+    longWinRatePercent: longSignals ? longWins / longSignals * 100 : null,
+    shortWinRatePercent: shortSignals ? shortWins / shortSignals * 100 : null,
+    pivotAlignedTrades,
+    pivotPrecisionPercent: selectedTrades
+      ? pivotAlignedTrades / selectedTrades * 100
+      : null,
+    pivotWinRatePercent: selectedTrades
+      ? pivotWinningTrades / selectedTrades * 100
+      : null,
+    netReturnPercent,
+    averageReturnPercent: selectedTrades ? netReturnPercent / selectedTrades : null,
+    coveragePercent: context.observations.length
+      ? selectedTrades / context.observations.length * 100
+      : 0,
+  }
+}
+
+function aggregateStrategyTradeMetrics(
+  folds: AutoSideStrategyTradeMetrics[],
+): AutoSideStrategyTradeMetrics {
+  const sums = folds.reduce((total, fold) => ({
+    samples: total.samples + fold.samples,
+    selectedTrades: total.selectedTrades + fold.selectedTrades,
+    longSignals: total.longSignals + fold.longSignals,
+    shortSignals: total.shortSignals + fold.shortSignals,
+    longPivotAlignedTrades: total.longPivotAlignedTrades + fold.longPivotAlignedTrades,
+    shortPivotAlignedTrades: total.shortPivotAlignedTrades + fold.shortPivotAlignedTrades,
+    neutralSignals: total.neutralSignals + fold.neutralSignals,
+    winningTrades: total.winningTrades + fold.winningTrades,
+    pivotAlignedTrades: total.pivotAlignedTrades + fold.pivotAlignedTrades,
+    pivotWinningTrades: total.pivotWinningTrades
+      + (fold.pivotWinRatePercent === null
+        ? 0
+        : fold.pivotWinRatePercent * fold.pivotAlignedTrades / 100),
+    netReturnPercent: total.netReturnPercent + fold.netReturnPercent,
+    longWins: total.longWins
+      + (fold.longWinRatePercent === null ? 0 : fold.longWinRatePercent * fold.longSignals / 100),
+    shortWins: total.shortWins
+      + (fold.shortWinRatePercent === null ? 0 : fold.shortWinRatePercent * fold.shortSignals / 100),
+  }), {
+    samples: 0,
+    selectedTrades: 0,
+    longSignals: 0,
+    shortSignals: 0,
+    longPivotAlignedTrades: 0,
+    shortPivotAlignedTrades: 0,
+    neutralSignals: 0,
+    winningTrades: 0,
+    pivotAlignedTrades: 0,
+    pivotWinningTrades: 0,
+    netReturnPercent: 0,
+    longWins: 0,
+    shortWins: 0,
+  })
+  return {
+    samples: sums.samples,
+    selectedTrades: sums.selectedTrades,
+    longSignals: sums.longSignals,
+    shortSignals: sums.shortSignals,
+    longPivotAlignedTrades: sums.longPivotAlignedTrades,
+    shortPivotAlignedTrades: sums.shortPivotAlignedTrades,
+    neutralSignals: sums.neutralSignals,
+    winningTrades: sums.winningTrades,
+    winRatePercent: sums.selectedTrades
+      ? sums.winningTrades / sums.selectedTrades * 100
+      : null,
+    longWinRatePercent: sums.longSignals
+      ? sums.longWins / sums.longSignals * 100
+      : null,
+    shortWinRatePercent: sums.shortSignals
+      ? sums.shortWins / sums.shortSignals * 100
+      : null,
+    pivotAlignedTrades: sums.pivotAlignedTrades,
+    pivotPrecisionPercent: sums.selectedTrades
+      ? sums.pivotAlignedTrades / sums.selectedTrades * 100
+      : null,
+    pivotWinRatePercent: sums.pivotAlignedTrades
+      ? sums.pivotWinningTrades / sums.pivotAlignedTrades * 100
+      : null,
+    netReturnPercent: sums.netReturnPercent,
+    averageReturnPercent: sums.selectedTrades
+      ? sums.netReturnPercent / sums.selectedTrades
+      : null,
+    coveragePercent: sums.samples ? sums.selectedTrades / sums.samples * 100 : 0,
+  }
+}
+
+function makeStrategyTradeCandidate(
+  contexts: StrategyTradeSearchContext[],
+  thresholds: AutoSideThresholds,
+  currentThresholds: AutoSideThresholds,
+): StrategyTradeCandidate {
+  const foldMetrics = contexts.map((context) => scoreStrategyTrades(context, thresholds))
+  return {
+    thresholds,
+    metrics: aggregateStrategyTradeMetrics(foldMetrics),
+    foldMetrics,
+    thresholdDistance: AUTO_SIDE_THRESHOLD_KEYS.reduce(
+      (total, key) => total + Math.abs(thresholds[key] - currentThresholds[key]),
+      0,
+    ),
+  }
+}
+
+function compareStrategyTradeCandidates(
+  left: StrategyTradeCandidate,
+  right: StrategyTradeCandidate,
+): number {
+  const signalDeficit = (candidate: StrategyTradeCandidate) => candidate.foldMetrics.reduce(
+    (total, metrics) => (
+      total
+      + Math.max(0, MIN_TRAINING_SIGNALS_PER_SIDE - metrics.longSignals)
+      + Math.max(0, MIN_TRAINING_SIGNALS_PER_SIDE - metrics.shortSignals)
+    ),
+    0,
+  )
+  const deficitDifference = signalDeficit(left) - signalDeficit(right)
+  if (deficitDifference) return deficitDifference
+  const pivotWinRateDifference = (
+    right.metrics.pivotWinRatePercent ?? 0
+  ) - (left.metrics.pivotWinRatePercent ?? 0)
+  if (Math.abs(pivotWinRateDifference) > 1e-12) return pivotWinRateDifference
+  const winRateDifference = (right.metrics.winRatePercent ?? 0)
+    - (left.metrics.winRatePercent ?? 0)
+  if (Math.abs(winRateDifference) > 1e-12) return winRateDifference
+  if (left.metrics.netReturnPercent !== right.metrics.netReturnPercent) {
+    return right.metrics.netReturnPercent - left.metrics.netReturnPercent
+  }
+  if (left.metrics.selectedTrades !== right.metrics.selectedTrades) {
+    return right.metrics.selectedTrades - left.metrics.selectedTrades
+  }
+  return left.thresholdDistance - right.thresholdDistance
+}
+
+function strategyCandidateMeetsSignalMinimums(candidate: StrategyTradeCandidate): boolean {
+  return candidate.foldMetrics.every((metrics) => (
+    metrics.longSignals >= MIN_TRAINING_SIGNALS_PER_SIDE
+    && metrics.shortSignals >= MIN_TRAINING_SIGNALS_PER_SIDE
+    && metrics.longPivotAlignedTrades >= MIN_VALIDATION_OUTCOMES_PER_SIDE
+    && metrics.shortPivotAlignedTrades >= MIN_VALIDATION_OUTCOMES_PER_SIDE
+  ))
+}
+
+function optimizeStrategyPivotThresholds(
+  dailyChart: ForexChartData,
+  hourlyChart: ForexChartData,
+  strategySignals: ForexChartData['signals'],
+  currentThresholds: AutoSideThresholds,
+  searchBounds: AutoSideThresholdBounds,
+  onProgress: (progress: AutoSideOptimizationProgress) => void,
+  roundTripCostFraction: number,
+): AutoSideOptimizationResult {
+  const observations = buildAutoSideStrategyTradeObservations(
+    dailyChart,
+    hourlyChart,
+    strategySignals,
+    roundTripCostFraction,
+  )
+  const splitIndex = Math.floor(observations.length * 0.8)
+  const validation = observations.slice(splitIndex)
+  const validationStart = validation[0]?.timestamp
+  const training = validationStart === undefined
+    ? []
+    : observations.slice(0, splitIndex).filter((trade) => (
+      trade.exitTimestamp <= validationStart
+      && trade.labelEndTimestamp <= validationStart
+    ))
+  const hasMinimumPivotSamples = (
+    trades: AutoSideStrategyTradeObservation[],
+    side: 'LONG' | 'SHORT',
+    minimum: number,
+  ) => (
+    strategyTradeCount(trades, side) >= minimum
+      && pivotTradeCount(trades, side) >= minimum
+  )
+  if (
+    !hasMinimumPivotSamples(training, 'LONG', MIN_TRAINING_OUTCOMES_PER_SIDE)
+    || !hasMinimumPivotSamples(training, 'SHORT', MIN_TRAINING_OUTCOMES_PER_SIDE)
+    || !hasMinimumPivotSamples(validation, 'LONG', MIN_VALIDATION_OUTCOMES_PER_SIDE)
+    || !hasMinimumPivotSamples(validation, 'SHORT', MIN_VALIDATION_OUTCOMES_PER_SIDE)
+  ) {
+    onProgress({ stage: 'Insufficient closed strategy trades near confirmed pivots', percent: 100 })
+    return {
+      ...currentThresholds,
+      method: 'current-settings',
+      reason: `Need at least ${MIN_TRAINING_OUTCOMES_PER_SIDE} pivot-aligned closed LONG and SHORT strategy trades in training and ${MIN_VALIDATION_OUTCOMES_PER_SIDE} of each in the final holdout. Current usable trade counts: ${training.length} training and ${validation.length} validation.`,
+    }
+  }
+
+  const selectionContexts: StrategyTradeSearchContext[] = []
+  for (const [validationStartFraction, validationEndFraction] of [
+    [0.5, 0.6],
+    [0.6, 0.7],
+    [0.7, 0.8],
+  ]) {
+    const foldStart = Math.floor(training.length * validationStartFraction)
+    const foldEnd = Math.floor(training.length * validationEndFraction)
+    const foldEndTime = training[foldEnd]?.timestamp
+    const foldValidation = training.slice(foldStart, foldEnd).filter((trade) => (
+      foldEndTime !== undefined
+      && trade.exitTimestamp <= foldEndTime
+      && trade.labelEndTimestamp <= foldEndTime
+    ))
+    const foldStartTime = foldValidation[0]?.timestamp
+    if (foldStartTime === undefined) continue
+    const foldTraining = training.slice(0, foldStart).filter((trade) => (
+      trade.exitTimestamp <= foldStartTime
+      && trade.labelEndTimestamp <= foldStartTime
+    ))
+    if (
+      hasMinimumPivotSamples(foldTraining, 'LONG', MIN_TRAINING_OUTCOMES_PER_SIDE)
+      && hasMinimumPivotSamples(foldTraining, 'SHORT', MIN_TRAINING_OUTCOMES_PER_SIDE)
+      && hasMinimumPivotSamples(foldValidation, 'LONG', MIN_VALIDATION_OUTCOMES_PER_SIDE)
+      && hasMinimumPivotSamples(foldValidation, 'SHORT', MIN_VALIDATION_OUTCOMES_PER_SIDE)
+    ) {
+      selectionContexts.push({ observations: foldValidation })
+    }
+  }
+  if (selectionContexts.length < 2) {
+    onProgress({ stage: 'Insufficient purged pivot-selection windows', percent: 100 })
+    return {
+      ...currentThresholds,
+      method: 'current-settings',
+      reason: 'At least two purged chronological windows with pivot-aligned winning and losing signals in both directions are required to tune the filter.',
+    }
+  }
+
+  const intervalCandidates = THRESHOLD_INTERVALS.map(([minimumKey, maximumKey]) => (
+    thresholdIntervals(
+      searchBounds[minimumKey],
+      searchBounds[maximumKey],
+      COARSE_STEP_PERCENT,
+    )
+  ))
+  if (intervalCandidates.some((intervals) => intervals.length === 0)) {
+    onProgress({ stage: 'A cutoff search range cannot form a valid interval', percent: 100 })
+    return {
+      ...currentThresholds,
+      method: 'current-settings',
+      reason: 'Adjust each LONG and SHORT search range so its minimum can be lower than its maximum.',
+    }
+  }
+
+  const seeds = new Map<string, AutoSideThresholds>()
+  const currentSeed = { ...currentThresholds }
+  THRESHOLD_INTERVALS.forEach(([minimumKey, maximumKey], index) => {
+    const [minimum, maximum] = closestInterval(
+      intervalCandidates[index],
+      currentThresholds[minimumKey],
+      currentThresholds[maximumKey],
+    )
+    currentSeed[minimumKey] = minimum
+    currentSeed[maximumKey] = maximum
+  })
+  seeds.set(thresholdKey(currentSeed), currentSeed)
+  for (const selectInterval of [
+    (intervals: Array<[number, number]>) => intervals.reduce((widest, current) => (
+      current[1] - current[0] > widest[1] - widest[0] ? current : widest
+    )),
+    (intervals: Array<[number, number]>) => intervals.reduce((narrowest, current) => (
+      current[1] - current[0] < narrowest[1] - narrowest[0] ? current : narrowest
+    )),
+  ]) {
+    const seed = { ...currentSeed }
+    THRESHOLD_INTERVALS.forEach(([minimumKey, maximumKey], index) => {
+      const interval = selectInterval(intervalCandidates[index])
+      seed[minimumKey] = interval[0]
+      seed[maximumKey] = interval[1]
+    })
+    seeds.set(thresholdKey(seed), seed)
+  }
+  const longTargets: Array<[number, number]> = [[0, 25], [0, 30], [10, 40], [20, 50]]
+  const shortTargets: Array<[number, number]> = [[75, 100], [70, 100], [60, 100], [50, 90]]
+  for (let targetIndex = 0; targetIndex < longTargets.length; targetIndex += 1) {
+    const seed = { ...currentSeed }
+    THRESHOLD_INTERVALS.forEach(([minimumKey, maximumKey], intervalIndex) => {
+      const target = minimumKey.toLowerCase().includes('long')
+        ? longTargets[targetIndex]
+        : shortTargets[targetIndex]
+      const interval = closestInterval(
+        intervalCandidates[intervalIndex],
+        target[0],
+        target[1],
+      )
+      seed[minimumKey] = interval[0]
+      seed[maximumKey] = interval[1]
+    })
+    seeds.set(thresholdKey(seed), seed)
+  }
+
+  let randomState = 0x6d2b79f5
+  const randomIndex = (length: number) => {
+    randomState = (Math.imul(randomState, 1664525) + 1013904223) >>> 0
+    return randomState % length
+  }
+  for (let index = 0; index < COARSE_SEED_COUNT; index += 1) {
+    const seed = { ...currentSeed }
+    THRESHOLD_INTERVALS.forEach(([minimumKey, maximumKey], intervalIndex) => {
+      const interval = intervalCandidates[intervalIndex][randomIndex(
+        intervalCandidates[intervalIndex].length,
+      )]
+      seed[minimumKey] = interval[0]
+      seed[maximumKey] = interval[1]
+    })
+    seeds.set(thresholdKey(seed), seed)
+  }
+
+  let evaluatedCandidates = 0
+  let coarseWork = 0
+  let fineWork = 0
+  const coarseValues = new Map<AutoSideThresholdKey, number[]>()
+  for (const key of AUTO_SIDE_THRESHOLD_KEYS) {
+    coarseValues.set(key, thresholdValues(searchBounds[key], COARSE_STEP_PERCENT))
+  }
+  const coarseEvaluationsPerSeed = AUTO_SIDE_THRESHOLD_KEYS.reduce(
+    (total, key) => total + (coarseValues.get(key)?.length ?? 0),
+    0,
+  ) * COARSE_SWEEPS
+  const coarseBudget = seeds.size * coarseEvaluationsPerSeed
+  const coarseTop: StrategyTradeCandidate[] = []
+  const rememberCandidate = (
+    candidate: StrategyTradeCandidate,
+  ) => {
+    const key = thresholdKey(candidate.thresholds)
+    if (coarseTop.some((item) => thresholdKey(item.thresholds) === key)) return
+    coarseTop.push(candidate)
+    coarseTop.sort(compareStrategyTradeCandidates)
+    if (coarseTop.length > TOP_COARSE_CANDIDATES) coarseTop.pop()
+  }
+  const coordinateSearch = (
+    startingThresholds: AutoSideThresholds,
+    candidateValues: (
+      key: AutoSideThresholdKey,
+      currentValue: number,
+    ) => number[],
+    sweeps: number,
+    phase: 'coarse' | 'fine',
+    phaseBudget: number,
+  ): StrategyTradeCandidate => {
+    let best = makeStrategyTradeCandidate(
+      selectionContexts,
+      startingThresholds,
+      currentThresholds,
+    )
+    for (let sweep = 0; sweep < sweeps; sweep += 1) {
+      let changed = false
+      for (const key of AUTO_SIDE_THRESHOLD_KEYS) {
+        let coordinateBest = best
+        for (const value of candidateValues(key, best.thresholds[key])) {
+          const thresholds = { ...best.thresholds, [key]: value }
+          if (!validIntervals(thresholds)) continue
+          const candidate = makeStrategyTradeCandidate(
+            selectionContexts,
+            thresholds,
+            currentThresholds,
+          )
+          evaluatedCandidates += 1
+          if (phase === 'coarse' && strategyCandidateMeetsSignalMinimums(candidate)) {
+            rememberCandidate(candidate)
+          }
+          if (compareStrategyTradeCandidates(candidate, coordinateBest) < 0) {
+            coordinateBest = candidate
+          }
+          if (phase === 'coarse') coarseWork += 1
+          else fineWork += 1
+          if (evaluatedCandidates % 256 === 0) {
+            const work = phase === 'coarse' ? coarseWork : fineWork
+            const progress = Math.min(1, work / Math.max(1, phaseBudget))
+            onProgress({
+              stage: phase === 'coarse'
+                ? `Joint pivot-label coarse search · ${evaluatedCandidates.toLocaleString()} candidates`
+                : `Joint pivot-label fine search · ${evaluatedCandidates.toLocaleString()} candidates`,
+              percent: phase === 'coarse' ? 20 + progress * 52 : 72 + progress * 23,
+            })
+          }
+        }
+        if (coordinateBest !== best) {
+          best = coordinateBest
+          changed = true
+        }
+      }
+      if (!changed) break
+    }
+    return best
+  }
+
+  onProgress({ stage: 'Optimizing on purged strategy-trade folds', percent: 20 })
+  for (const seed of seeds.values()) {
+    const seedCandidate = makeStrategyTradeCandidate(
+      selectionContexts,
+      seed,
+      currentThresholds,
+    )
+    evaluatedCandidates += 1
+    if (strategyCandidateMeetsSignalMinimums(seedCandidate)) {
+      rememberCandidate(seedCandidate)
+    }
+    const candidate = coordinateSearch(
+      seed,
+      (key) => coarseValues.get(key) ?? [],
+      COARSE_SWEEPS,
+      'coarse',
+      coarseBudget,
+    )
+    if (strategyCandidateMeetsSignalMinimums(candidate)) rememberCandidate(candidate)
+  }
+
+  if (!coarseTop.length) {
+    onProgress({ stage: 'No pivot filter met per-fold trade minimums', percent: 100 })
+    return {
+      ...currentThresholds,
+      method: 'current-settings',
+      reason: 'No cutoff combination retained enough LONG and SHORT strategy trades in every pivot-selection fold.',
+    }
+  }
+
+  const fineBudget = coarseTop.length * FINE_SWEEPS
+    * AUTO_SIDE_THRESHOLD_KEYS.length * (FINE_RADIUS_PERCENT * 2 + 1)
+  let bestCandidate = coarseTop[0]
+  for (const coarse of coarseTop) {
+    const candidate = coordinateSearch(
+      coarse.thresholds,
+      (key, value) => fineValues(value, searchBounds[key]),
+      FINE_SWEEPS,
+      'fine',
+      fineBudget,
+    )
+    if (
+      strategyCandidateMeetsSignalMinimums(candidate)
+      && compareStrategyTradeCandidates(candidate, bestCandidate) < 0
+    ) bestCandidate = candidate
+  }
+
+  const trainingMetrics = scoreStrategyTrades(
+    { observations: training },
+    bestCandidate.thresholds,
+  )
+  const validationMetrics = scoreStrategyTrades(
+    { observations: validation },
+    bestCandidate.thresholds,
+  )
+  onProgress({ stage: 'Strategy pivot-label Hyperopt complete', percent: 100 })
+  return {
+    ...bestCandidate.thresholds,
+    method: 'strategy-pivot-trades',
+    training: trainingMetrics,
+    selection: bestCandidate.foldMetrics,
+    validation: validationMetrics,
+    selectionFolds: selectionContexts.length,
+    evaluatedCandidates,
+    pivotConfirmationBars: PIVOT_CONFIRMATION_BARS,
+  }
 }
 
 function fineValues(
@@ -698,9 +1431,21 @@ export async function optimizeAutoSideThresholds(
   searchBounds: AutoSideThresholdBounds,
   onProgress: (progress: AutoSideOptimizationProgress) => void = () => {},
   roundTripCostFraction = 0,
+  strategySignals?: ForexChartData['signals'],
 ): Promise<AutoSideOptimizationResult> {
   if (!Number.isFinite(roundTripCostFraction) || roundTripCostFraction < 0) {
     throw new RangeError('Estimated round-trip cost must be a non-negative finite fraction.')
+  }
+  if (strategySignals !== undefined) {
+    return optimizeStrategyPivotThresholds(
+      dailyChart,
+      hourlyChart,
+      strategySignals,
+      currentThresholds,
+      searchBounds,
+      onProgress,
+      roundTripCostFraction,
+    )
   }
   onProgress({ stage: 'Preparing four-hour trend labels', percent: 2 })
   const dailySeries = candleSeries(completedCandles(dailyChart.candles, 'daily'))

@@ -120,20 +120,35 @@ timeframes, interval overlap, or exact cutoff equality blocks entry.
 
 The Risk page's **Calculator** searches the eight position cutoffs within their
 configured Hyperopt min/max bounds (0–100% by default), with each chosen
-minimum below its maximum. It labels the next four contiguous H1 candles as
-UP/DOWN/NEUTRAL using the forward return, a volatility band, and the current
-round-trip spread. It reserves the last 20% as an untouched chronological
-holdout, purges labels crossing split boundaries, and selects cutoffs by mean
-three-class macro F1 over at least two earlier, forward-chaining validation
-windows. Each window must produce a minimum number of LONG and SHORT signals.
-The current live spread is assumed constant over the entire chart history;
-historical spread changes, slippage, financing, fills and strategy exits are
-not simulated. The score is a three-class classification check, not a strategy
-backtest or profitability estimate. The live preview refreshes automatically;
-saving a suggestion changes only the position intervals, while the trend gate
-remains active for automatic entries. Repeatedly choosing settings based on the
-displayed holdout score turns that period into tuning data; reserve a separate
-later period for any final performance claim.
+minimum below its maximum. It uses the selected strategy's completed H1
+entry/exit signals: matching exits close trades, entries alone are not treated
+as exits, and incomplete trades are excluded. Historical labels mark unique
+H1 swing highs/lows using five candles on each side and at least 0.5 ATR of
+movement on both sides; a strategy entry must be within 0.75 ATR of that
+extreme to count as pivot-aligned. Future candles are used only to label
+historical pivots, never as live filter inputs. The filter inputs are the
+Daily/H1 trend and position values available at entry.
+
+The calculator reserves the last 20% as a chronological holdout, purges trades
+and pivot-label windows crossing split boundaries, and chooses cutoffs using
+at least two earlier purged walk-forward windows. Each direction must have
+minimum pivot-aligned completed trades in training and validation; if the
+history is insufficient, it keeps current cutoffs rather than reporting a
+best-looking small-sample result. A candidate must also retain at least three
+strategy trades and two pivot-aligned trades in each direction per selection
+window. The UI reports overall and per-direction
+win rates, pivot alignment, coverage, and net price return after subtracting
+the current spread estimate. This is not a full broker-fill backtest: the
+current live spread is assumed constant throughout the history, and historical
+spread changes, slippage, financing, commissions, and execution quality are
+not simulated. Even a 100% historical win rate is not a guarantee of future
+performance. Repeatedly choosing settings based on the displayed holdout score
+turns that period into tuning data; reserve a separate later period for any
+final performance claim.
+
+The live preview refreshes automatically; saving a suggestion changes only
+the position intervals, while the Daily/H1 trend gate remains active for
+automatic entries.
 Enable **Auto side rejected a signal** in Settings → Email delivery settings
 to receive an email when this policy blocks an entry.
 Automatic order sizing uses OANDA's account pricing endpoint with
