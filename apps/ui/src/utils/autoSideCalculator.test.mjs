@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   buildAutoSideStrategyTradeObservations,
+  autoSideCalculatorScopeMatches,
   classifyAutoSideTrend,
   classifyAutoSidePosition,
   evaluateAutoSideThresholds,
@@ -64,6 +65,31 @@ test('classifies independently configured Daily and Hourly LONG/SHORT cutoffs', 
   assert.equal(classifyAutoSidePosition(96, 95, thresholds), 'LONG')
   assert.equal(classifyAutoSidePosition(90, 5, thresholds), null)
   assert.equal(classifyAutoSidePosition(80, 50, thresholds), null)
+})
+
+test('keeps completed results visible across quote refreshes but invalidates changed search scopes', () => {
+  const completedScope = {
+    pair: 'EUR/USD',
+    timeframe: 'H1',
+    searchBounds,
+    roundTripCostFraction: 0.0001,
+  }
+
+  assert.equal(autoSideCalculatorScopeMatches(completedScope, {
+    ...completedScope,
+    roundTripCostFraction: 0.0002,
+  }), true)
+  assert.equal(autoSideCalculatorScopeMatches(completedScope, {
+    ...completedScope,
+    pair: 'GBP/USD',
+  }), false)
+  assert.equal(autoSideCalculatorScopeMatches(completedScope, {
+    ...completedScope,
+    searchBounds: {
+      ...searchBounds,
+      dailyLongMin: { min: 81, max: 90 },
+    },
+  }), false)
 })
 
 test('overlapping side ranges and exact cutoff boundaries do not approve a direction', () => {

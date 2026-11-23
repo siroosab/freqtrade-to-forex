@@ -27,6 +27,7 @@ import { useUiStore } from '../store/useUiStore'
 import { convertTrailingStopPipsToDistance } from '../utils/trailingStopLoss'
 import {
   AUTO_SIDE_THRESHOLD_KEYS,
+  autoSideCalculatorScopeMatches,
   optimizeAutoSideThresholds,
   type AutoSideThresholdBounds,
   type AutoSideThresholdKey,
@@ -98,14 +99,6 @@ const AUTO_SIDE_INTERVAL_KEYS: Array<[AutoSideThresholdKey, AutoSideThresholdKey
   ['hourlyShortMin', 'hourlyShortMax'],
 ]
 
-function autoSideThresholdBoundsMatch(
-  left: AutoSideThresholdBounds | undefined,
-  right: AutoSideThresholdBounds,
-): boolean {
-  return Boolean(left && AUTO_SIDE_THRESHOLD_KEYS.every((key) => (
-    left[key].min === right[key].min && left[key].max === right[key].max
-  )))
-}
 type ApprovedHyperopt = NonNullable<
   NonNullable<StrategyReview['approvedRevision']>['hyperopt']
 >
@@ -740,17 +733,28 @@ export function RiskPage() {
     && liveMid > 0
     ? (liveAsk - liveBid) / liveMid
     : null
-  const calculatorScopeMatches = autoSideCalculatorMutation.variables?.pair === selectedPair
-    && autoSideCalculatorMutation.variables?.chartTimeframe === timeframe
-    && autoSideCalculatorMutation.variables?.roundTripCostFraction === roundTripCostFraction
-  const calculatorResultBoundsMatch = autoSideThresholdBoundsMatch(
-    autoSideCalculatorMutation.variables?.searchBounds,
-    autoSideThresholdBounds,
+  const calculatorScopeMatches = autoSideCalculatorScopeMatches(
+    autoSideCalculatorMutation.variables
+      ? {
+        pair: autoSideCalculatorMutation.variables.pair,
+        timeframe: autoSideCalculatorMutation.variables.chartTimeframe,
+        searchBounds: autoSideCalculatorMutation.variables.searchBounds,
+        roundTripCostFraction: autoSideCalculatorMutation.variables.roundTripCostFraction,
+      }
+      : undefined,
+    {
+      pair: selectedPair,
+      timeframe,
+      searchBounds: autoSideThresholdBounds,
+      roundTripCostFraction,
+    },
   )
-  const autoSideCalculation = calculatorScopeMatches && calculatorResultBoundsMatch
+  const autoSideCalculation = calculatorScopeMatches
     ? {
       isPending: autoSideCalculatorMutation.isPending,
       result: autoSideCalculatorMutation.data,
+      roundTripSpreadPercent:
+        (autoSideCalculatorMutation.variables?.roundTripCostFraction ?? 0) * 100,
       error: autoSideCalculatorMutation.error instanceof Error
         ? autoSideCalculatorMutation.error.message
         : undefined,

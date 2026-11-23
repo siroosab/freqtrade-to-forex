@@ -35,6 +35,26 @@ export type AutoSideThresholdBounds = Record<AutoSideThresholdKey, {
   max: number
 }>
 
+export type AutoSideCalculatorScope = {
+  pair: string
+  timeframe: string
+  searchBounds: AutoSideThresholdBounds
+  roundTripCostFraction?: number | null
+}
+
+export function autoSideCalculatorScopeMatches(
+  calculation: AutoSideCalculatorScope | undefined,
+  current: AutoSideCalculatorScope,
+): boolean {
+  return Boolean(calculation
+    && calculation.pair === current.pair
+    && calculation.timeframe === current.timeframe
+    && AUTO_SIDE_THRESHOLD_KEYS.every((key) => (
+      calculation.searchBounds[key].min === current.searchBounds[key].min
+      && calculation.searchBounds[key].max === current.searchBounds[key].max
+    )))
+}
+
 export type AutoSideOptimizationMetrics = {
   samples: number
   longSignals: number

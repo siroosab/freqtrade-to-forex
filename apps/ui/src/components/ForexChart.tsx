@@ -133,6 +133,7 @@ export function ForexChart({
   autoSideCalculation?: {
     isPending: boolean
     result?: AutoSideOptimizationResult
+    roundTripSpreadPercent?: number
     error?: string
     progress?: AutoSideOptimizationProgress
   }
@@ -806,7 +807,7 @@ export function ForexChart({
               </div>
             </div>
             <p className="auto-side-optimization-note">
-              Pivot labels use future OHLC only to retrospectively mark a unique H1 swing high/low confirmed by five bars on each side. Filter features use data available at the strategy entry. Performance uses completed strategy entry/exit signals and subtracts the current spread estimate; it is not a guarantee of live win rate.
+              Pivot labels use future OHLC only to retrospectively mark a unique H1 swing high/low confirmed by five bars on each side. Filter features use data available at the strategy entry. Performance uses completed strategy entry/exit signals and subtracts the round-trip spread estimate captured when this calculation started ({autoSideCalculation.roundTripSpreadPercent?.toFixed(4)}% of midpoint); it is not a guarantee of live win rate.
             </p>
             <div className="auto-side-optimization-metrics">
               <div>
