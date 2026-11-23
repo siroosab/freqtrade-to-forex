@@ -62,8 +62,12 @@ export type VolatilitySideAnalysis = {
   pair: string
   checkedAt: string
   approvedSide: 'LONG' | 'SHORT' | null
+  dailyTrendState: 'UP' | 'DOWN' | 'NEUTRAL'
+  dailyTrendScore: number | null
   dailyPositionPercent: number | null
   dailyIsNeutral: boolean
+  hourlyTrendState: 'UP' | 'DOWN' | 'NEUTRAL'
+  hourlyTrendScore: number | null
   hourlyPositionPercent: number | null
   hourlyIsNeutral: boolean
   dailyThresholdPercent: number
@@ -95,6 +99,10 @@ export type VolatilitySideAnalysis = {
     time: string
     dailyPositionPercent: number | null
     hourlyPositionPercent: number | null
+    dailyTrendState: 'UP' | 'DOWN' | 'NEUTRAL'
+    dailyTrendScore: number | null
+    hourlyTrendState: 'UP' | 'DOWN' | 'NEUTRAL'
+    hourlyTrendScore: number | null
   }>
   permissionZones: Array<{
     side: 'LONG' | 'SHORT'

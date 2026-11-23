@@ -36,6 +36,10 @@ export type VolatilityPosition = {
   time: string
   dailyPositionPercent: number | null
   hourlyPositionPercent: number | null
+  dailyTrendState: 'UP' | 'DOWN' | 'NEUTRAL'
+  dailyTrendScore: number | null
+  hourlyTrendState: 'UP' | 'DOWN' | 'NEUTRAL'
+  hourlyTrendScore: number | null
 }
 
 export type ForexChartData = {
@@ -396,7 +400,7 @@ export function ForexChart({
         </div>
       </div>
       <div className="forex-chart-stage">
-        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${approvalZones.length ? ` and ${approvalZones.length} approved Auto side regions` : ''}${dailyPermissionZones.length || dailyNeutralZones.length || hourlyPermissionZones.length ? '. Green bands indicate LONG, red bands indicate SHORT, and amber Daily bands indicate neutral overlap.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
+        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${approvalZones.length ? ` and ${approvalZones.length} approved Auto side regions` : ''}${dailyPermissionZones.length || dailyNeutralZones.length || hourlyPermissionZones.length ? '. Green bands indicate LONG, red bands indicate SHORT, and amber Daily bands indicate neutral or no-trend conditions.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
           if (event.button !== 0 || isReferenceDragging.current) return
           suppressClick.current = false
           const position = pointerPosition(event.currentTarget, event.clientX, event.clientY)
@@ -579,7 +583,9 @@ export function ForexChart({
             <span>L {formatValue(hoveredCandle.low)} · C {formatValue(hoveredCandle.close)}</span>
             {volatilityPositionHistory && <>
               <span>Daily filter position · {formatPercent(hoveredVolatilityPosition?.dailyPositionPercent, 1)}</span>
+              <span>Daily trend · {hoveredVolatilityPosition?.dailyTrendState ?? 'NEUTRAL'} · slope/ATR {hoveredVolatilityPosition?.dailyTrendScore?.toFixed(3) ?? 'unavailable'}</span>
               <span>Hourly filter position · {formatPercent(hoveredVolatilityPosition?.hourlyPositionPercent, 1)}</span>
+              <span>Hourly trend · {hoveredVolatilityPosition?.hourlyTrendState ?? 'NEUTRAL'} · slope/ATR {hoveredVolatilityPosition?.hourlyTrendScore?.toFixed(3) ?? 'unavailable'}</span>
             </>}
             {visible.ema20 && <span><i className="tooltip-color" style={{ background: '#fbbf24' }} />EMA 20 {formatValue(chart.ema20[hoveredIndex])}</span>}
             {visible.ema50 && <span><i className="tooltip-color" style={{ background: '#c084fc' }} />EMA 50 {formatValue(chart.ema50[hoveredIndex])}</span>}
@@ -779,10 +785,12 @@ export function ForexChart({
           <div className="auto-side-optimization-heading">
             <div>
               <strong>Hyperopt result</strong>
-              <small>Joint eight-cutoff search · next-H1 direction · chronological 80/20 split</small>
+              <small>Trend-gated three-state search · 4-H1 forward horizon · {autoSideCalculation.result.method === 'joint-three-state'
+                ? `${autoSideCalculation.result.selectionFolds} purged selection folds + untouched 20% holdout`
+                : 'insufficient history or signal samples; current cutoffs retained'}</small>
             </div>
           </div>
-          {autoSideCalculation.result.method === 'joint-next-hour' ? <>
+          {autoSideCalculation.result.method === 'joint-three-state' ? <>
             <div className="auto-side-optimization-cutoffs">
               <div>
                 <strong>Daily position</strong>
@@ -795,25 +803,38 @@ export function ForexChart({
                 <span>SHORT: {autoSideCalculation.result.hourlyShortMin}% &lt; position &lt; {autoSideCalculation.result.hourlyShortMax}%</span>
               </div>
             </div>
-            <p className="auto-side-optimization-note">Position % is the price location inside each timeframe's volatility band. A side passes only when the position falls inside its interval on both Daily and Hourly; LONG/SHORT overlap is Neutral.</p>
+            <p className="auto-side-optimization-note">Directional entries require the same EMA(20) slope/ATR trend state on Daily and Hourly plus matching position intervals. Mixed or NEUTRAL trend states predict no trade. Labels use a four-hour forward return and a volatility/spread deadband.</p>
             <div className="auto-side-optimization-metrics">
               <div>
-                <strong>Training</strong>
-                <span>Balanced F1 {autoSideCalculation.result.training.balancedF1Percent.toFixed(1)}%</span>
-                <small>{autoSideCalculation.result.training.samples} H1 candles · {autoSideCalculation.result.training.longSignals} LONG / {autoSideCalculation.result.training.shortSignals} SHORT signals</small>
+                <strong>Training period · selection data</strong>
+                <span>3-class macro F1 {autoSideCalculation.result.training.balancedF1Percent.toFixed(1)}%</span>
+                <small>
+                  {autoSideCalculation.result.training.samples} samples ·{' '}
+                  {autoSideCalculation.result.training.longSignals} LONG /{' '}
+                  {autoSideCalculation.result.training.shortSignals} SHORT /{' '}
+                  {autoSideCalculation.result.training.neutralSignals} NEUTRAL predictions
+                </small>
+                <small>
+                  Walk-forward selection F1:{' '}
+                  {autoSideCalculation.result.selection.map((fold, index) => (
+                    `${index + 1}: ${fold.balancedF1Percent.toFixed(1)}%`
+                  )).join(' · ')}
+                </small>
               </div>
               <div>
                 <strong>Held-out validation</strong>
-                <span>Balanced F1 {autoSideCalculation.result.validation.balancedF1Percent.toFixed(1)}%</span>
+                <span>3-class macro F1 {autoSideCalculation.result.validation.balancedF1Percent.toFixed(1)}%</span>
                 <small>
-                  {autoSideCalculation.result.validation.samples} H1 candles · false-signal rate{' '}
+                  {autoSideCalculation.result.validation.samples} samples · NEUTRAL recall{' '}
+                  {autoSideCalculation.result.validation.neutralRecallPercent.toFixed(1)}% · coverage{' '}
+                  {autoSideCalculation.result.validation.coveragePercent.toFixed(1)}% · false-direction rate{' '}
                   {autoSideCalculation.result.validation.falseSignalPercent === null
                     ? 'unavailable'
                     : `${autoSideCalculation.result.validation.falseSignalPercent.toFixed(1)}%`}
                 </small>
               </div>
             </div>
-            <p className="auto-side-optimization-note">Candle-direction classification only; this is not a strategy backtest and excludes spread, slippage, and other trading costs.</p>
+            <p className="auto-side-optimization-note">Validation is a historical classification check, not a strategy backtest. The current live spread is held constant across history; historical spread variation, slippage, financing, fills and exits are not simulated. Do not treat the score as evidence of profitability.</p>
             <div className="auto-side-optimization-actions">
               {onAutoSideApplySuggestion && <button
                 type="button"

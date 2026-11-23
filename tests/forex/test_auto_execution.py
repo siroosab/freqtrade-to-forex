@@ -1689,31 +1689,39 @@ async def test_auto_side_submits_entry_when_daily_and_hourly_positions_approve_s
     client = FakeOandaClient(_candles("long"))
     executor = _executor(client)
     executor.risk_configs["EUR/USD"]["side"] = "AUTO"
-    executor.risk_configs["EUR/USD"]["autoSideDailyThresholdPercent"] = 80
-    executor.risk_configs["EUR/USD"]["autoSideHourlyThresholdPercent"] = 90
+    executor.risk_configs["EUR/USD"].update({
+        "autoSideDailyLongMinPercent": 0,
+        "autoSideDailyLongMaxPercent": 100,
+        "autoSideDailyShortMinPercent": 0,
+        "autoSideDailyShortMaxPercent": 0,
+        "autoSideHourlyLongMinPercent": 0,
+        "autoSideHourlyLongMaxPercent": 100,
+        "autoSideHourlyShortMinPercent": 0,
+        "autoSideHourlyShortMaxPercent": 0,
+    })
     daily_candles = [
         OandaCandle(
             time=(datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
             complete=True,
-            open=Decimal("1.5"),
-            high=Decimal("1.11"),
-            low=Decimal(1),
-            close=Decimal("1.5"),
+            open=Decimal(str(1.04 + index * 0.001)),
+            high=Decimal(str(1.04 + index * 0.001 + 0.0015)),
+            low=Decimal(str(1.04 + index * 0.001 - 0.0005)),
+            close=Decimal(str(1.04 + (index + 1) * 0.001)),
             volume=0,
         )
-        for index in range(10)
+        for index in range(60)
     ]
     hourly_candles = [
         OandaCandle(
-            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
+            time=(datetime(2026, 3, 2, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
             complete=True,
-            open=Decimal("1.05"),
-            high=Decimal("1.101"),
-            low=Decimal(1),
-            close=Decimal("1.05"),
+            open=Decimal(str(1.0885 + index * 0.0002)),
+            high=Decimal(str(1.0885 + index * 0.0002 + 0.0007)),
+            low=Decimal(str(1.0885 + index * 0.0002 - 0.0005)),
+            close=Decimal(str(1.0885 + (index + 1) * 0.0002)),
             volume=0,
         )
-        for index in range(8)
+        for index in range(60)
     ]
     strategy_candles = client.candles
 
@@ -1739,7 +1747,7 @@ async def test_auto_side_submits_entry_when_daily_and_hourly_positions_approve_s
 
 
 @pytest.mark.asyncio
-async def test_auto_side_reports_daily_overlap_as_neutral_even_when_hourly_passes(
+async def test_auto_side_reports_missing_trend_history_as_neutral(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1800,8 +1808,9 @@ async def test_auto_side_reports_daily_overlap_as_neutral_even_when_hourly_passe
     assert result is not None
     assert result["status"] == "blocked"
     assert result["approvedSide"] is None
-    assert "Daily overlap is neutral" in str(result["reason"])
-    assert "Daily 50.0%" in str(result["reason"])
+    assert result["autoSideDailyTrendState"] == "NEUTRAL"
+    assert result["autoSideHourlyTrendState"] == "NEUTRAL"
+    assert "Daily trend is NEUTRAL" in str(result["reason"])
 
 
 @pytest.mark.asyncio

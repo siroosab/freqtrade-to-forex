@@ -35,7 +35,40 @@ def _candles(
     })
 
 
-def test_daily_and_hourly_high_positions_approve_long() -> None:
+def _trend_history(direction: int) -> tuple[pd.DataFrame, pd.DataFrame, float]:
+    daily = []
+    daily_price = 1.1
+    for timestamp in pd.date_range("2026-01-01", periods=60, freq="D", tz="UTC"):
+        next_price = daily_price + direction * 0.001
+        daily.append({
+            "date": timestamp,
+            "open": daily_price,
+            "high": max(daily_price, next_price) + 0.0005,
+            "low": min(daily_price, next_price) - 0.0005,
+            "close": next_price,
+        })
+        daily_price = next_price
+
+    hourly = []
+    hourly_price = daily_price - direction * 0.014
+    for timestamp in pd.date_range(
+        pd.Timestamp("2026-01-01", tz="UTC") + pd.Timedelta(days=60),
+        periods=60,
+        freq="h",
+    ):
+        next_price = hourly_price + direction * 0.0002
+        hourly.append({
+            "date": timestamp,
+            "open": hourly_price,
+            "high": max(hourly_price, next_price) + 0.0005,
+            "low": min(hourly_price, next_price) - 0.0005,
+            "close": next_price,
+        })
+        hourly_price = next_price
+    return pd.DataFrame(daily), pd.DataFrame(hourly), hourly_price - direction * 0.0003
+
+
+def test_insufficient_trend_history_blocks_high_positions() -> None:
     daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
     hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
 
@@ -43,10 +76,12 @@ def test_daily_and_hourly_high_positions_approve_long() -> None:
 
     assert analysis["dailyPositionPercent"] == pytest.approx(98)
     assert analysis["hourlyPositionPercent"] == pytest.approx(98)
-    assert analysis["approvedSide"] == "LONG"
+    assert analysis["dailyTrendState"] == "NEUTRAL"
+    assert analysis["hourlyTrendState"] == "NEUTRAL"
+    assert analysis["approvedSide"] is None
 
 
-def test_daily_and_hourly_low_positions_approve_short() -> None:
+def test_insufficient_trend_history_blocks_low_positions() -> None:
     daily = _candles("2026-01-01", "D", 10, high=22.5, low=1, close=10)
     hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
 
@@ -54,10 +89,74 @@ def test_daily_and_hourly_low_positions_approve_short() -> None:
 
     assert analysis["dailyPositionPercent"] == pytest.approx(2)
     assert analysis["hourlyPositionPercent"] == pytest.approx(43)
-    assert analysis["approvedSide"] == "SHORT"
+    assert analysis["approvedSide"] is None
 
 
-def test_independent_daily_and_hourly_cutoffs_approve_a_low_hourly_short() -> None:
+@pytest.mark.parametrize(
+    ("direction", "expected_state", "expected_side"),
+    [(1, "UP", "LONG"), (-1, "DOWN", "SHORT")],
+)
+def test_matching_daily_and_hourly_trends_approve_only_their_direction(
+    direction: int,
+    expected_state: str,
+    expected_side: str,
+) -> None:
+    daily, hourly, latest_price = _trend_history(direction)
+    if expected_side == "LONG":
+        side_thresholds = {
+            "daily_long_min": 0,
+            "daily_long_max": 100,
+            "daily_short_min": 0,
+            "daily_short_max": 0,
+            "hourly_long_min": 0,
+            "hourly_long_max": 100,
+            "hourly_short_min": 0,
+            "hourly_short_max": 0,
+        }
+    else:
+        side_thresholds = {
+            "daily_long_min": 100,
+            "daily_long_max": 100,
+            "daily_short_min": 0,
+            "daily_short_max": 100,
+            "hourly_long_min": 100,
+            "hourly_long_max": 100,
+            "hourly_short_min": 0,
+            "hourly_short_max": 100,
+        }
+
+    analysis = analyze_volatility_side(daily, hourly, latest_price, **side_thresholds)
+
+    assert analysis["dailyTrendState"] == expected_state
+    assert analysis["hourlyTrendState"] == expected_state
+    assert analysis["approvedSide"] == expected_side
+
+
+def test_daily_and_hourly_trend_disagreement_blocks_entry() -> None:
+    daily, hourly, latest_price = _trend_history(1)
+    hourly.loc[:, "close"] = hourly["close"].iloc[::-1].to_numpy()
+    hourly.loc[:, "open"] = hourly["open"].iloc[::-1].to_numpy()
+
+    analysis = analyze_volatility_side(
+        daily,
+        hourly,
+        latest_price,
+        daily_long_min=0,
+        daily_long_max=100,
+        daily_short_min=0,
+        daily_short_max=0,
+        hourly_long_min=0,
+        hourly_long_max=100,
+        hourly_short_min=0,
+        hourly_short_max=0,
+    )
+
+    assert analysis["dailyTrendState"] == "UP"
+    assert analysis["hourlyTrendState"] != "UP"
+    assert analysis["approvedSide"] is None
+
+
+def test_position_cutoffs_do_not_override_missing_hourly_trend_history() -> None:
     daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
     hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
 
@@ -87,7 +186,8 @@ def test_independent_daily_and_hourly_cutoffs_approve_a_low_hourly_short() -> No
         hourly_short_max=10,
     )
     assert analysis["hourlyPositionPercent"] == pytest.approx(4.2, abs=0.1)
-    assert analysis["approvedSide"] == "SHORT"
+    assert analysis["hourlyTrendState"] == "NEUTRAL"
+    assert analysis["approvedSide"] is None
 
 
 def test_saved_legacy_cutoffs_migrate_to_complementary_independent_cutoffs() -> None:
@@ -143,7 +243,9 @@ def test_each_side_requires_position_inside_its_minimum_and_maximum() -> None:
 
     assert analysis["dailyPositionPercent"] == pytest.approx(80)
     assert analysis["hourlyPositionPercent"] == pytest.approx(80)
-    assert analysis["approvedSide"] == "LONG"
+    assert analysis["dailyTrendState"] == "NEUTRAL"
+    assert analysis["hourlyTrendState"] == "NEUTRAL"
+    assert analysis["approvedSide"] is None
     assert analysis["dailyLongMinPercent"] == 60
     assert analysis["dailyLongMaxPercent"] == 90
     assert analysis["dailyShortMinPercent"] == 10
@@ -219,7 +321,7 @@ def test_daily_overlap_blocks_calculator_even_when_hourly_only_allows_long() -> 
     assert _calculator_trade_approved("SHORT", 20, 10, 30, 70)
 
 
-def test_daily_overlap_is_neutral_even_when_hourly_only_allows_long() -> None:
+def test_missing_trend_history_marks_daily_and_hourly_neutral() -> None:
     daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
     hourly = _candles("2026-01-11", "h", 8, high=1.51, low=1.4, close=1.5)
 
@@ -231,18 +333,19 @@ def test_daily_overlap_is_neutral_even_when_hourly_only_allows_long() -> None:
     assert analysis["approvedSide"] is None
     assert analysis["dailyPermissionZones"] == []
     assert [zone["side"] for zone in analysis["dailyNeutralZones"]] == ["NEUTRAL"]
-    assert [zone["side"] for zone in analysis["hourlyPermissionZones"]] == ["LONG"]
+    assert analysis["hourlyIsNeutral"] is True
+    assert analysis["hourlyPermissionZones"] == []
 
 
-def test_hourly_overlap_is_neutral_without_marking_daily_as_neutral() -> None:
+def test_missing_history_does_not_allow_position_only_chart_zones() -> None:
     daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
     hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.5)
 
     analysis = analyze_volatility_side(daily, hourly, 1.5, 80, 30)
 
     assert analysis["dailyPermissionZones"] == []
-    assert analysis["dailyNeutralZones"] == []
-    assert analysis["dailyIsNeutral"] is False
+    assert [zone["side"] for zone in analysis["dailyNeutralZones"]] == ["NEUTRAL"]
+    assert analysis["dailyIsNeutral"] is True
     assert analysis["hourlyIsNeutral"] is True
     assert analysis["hourlyPermissionZones"] == []
 
@@ -322,26 +425,63 @@ def test_fallback_threshold_calculator_uses_historical_winning_and_losing_signal
 
 
 def test_chart_permission_zones_follow_volatility_approval_times() -> None:
-    daily = _candles("2026-01-01", "D", 14, high=1.1, low=1, close=1.05)
-    hourly = _candles("2026-01-15", "h", 8, high=1.1, low=1, close=1.095)
-
-    analysis = analyze_volatility_side(daily, hourly, 1.095, 10, 90)
+    daily, hourly, latest_price = _trend_history(1)
+    analysis = analyze_volatility_side(
+        daily,
+        hourly,
+        latest_price,
+        daily_long_min=0,
+        daily_long_max=100,
+        daily_short_min=0,
+        daily_short_max=0,
+        hourly_long_min=0,
+        hourly_long_max=100,
+        hourly_short_min=0,
+        hourly_short_max=0,
+    )
 
     assert analysis["permissionZones"][-1]["side"] == "LONG"
-    assert analysis["permissionZones"][-1]["startTime"] == (
-        hourly.iloc[3]["date"] + pd.Timedelta(hours=1)
-    ).isoformat()
+    first_approved = next(
+        position for position in analysis["positionHistory"]
+        if position["dailyTrendState"] == "UP"
+        and position["hourlyTrendState"] == "UP"
+        and 0 < position["dailyPositionPercent"] < 100
+        and 0 < position["hourlyPositionPercent"] < 100
+    )
+    assert analysis["permissionZones"][-1]["startTime"] == first_approved["time"]
     assert pd.Timestamp(analysis["permissionZones"][-1]["endTime"]) > pd.Timestamp(
         analysis["permissionZones"][-1]["startTime"]
     )
 
 
 def test_daily_and_hourly_conditions_have_independent_chart_zones() -> None:
-    daily = _candles("2026-01-01", "D", 10, high=2, low=1, close=1.5)
-    hourly = _candles("2026-01-11", "h", 8, high=2, low=1, close=1.9)
-
-    daily_only = analyze_volatility_side(daily, hourly, 1.9, 80, 95)
-    hourly_only = analyze_volatility_side(daily, hourly, 1.9, 95, 80)
+    daily, hourly, latest_price = _trend_history(1)
+    daily_only = analyze_volatility_side(
+        daily,
+        hourly,
+        latest_price,
+        daily_long_min=0,
+        daily_long_max=100,
+        daily_short_min=0,
+        daily_short_max=0,
+        hourly_long_min=100,
+        hourly_long_max=100,
+        hourly_short_min=0,
+        hourly_short_max=0,
+    )
+    hourly_only = analyze_volatility_side(
+        daily,
+        hourly,
+        latest_price,
+        daily_long_min=100,
+        daily_long_max=100,
+        daily_short_min=0,
+        daily_short_max=0,
+        hourly_long_min=0,
+        hourly_long_max=100,
+        hourly_short_min=0,
+        hourly_short_max=0,
+    )
 
     assert [zone["side"] for zone in daily_only["dailyPermissionZones"]] == ["LONG"]
     assert daily_only["hourlyPermissionZones"] == []
@@ -364,6 +504,10 @@ def test_position_history_contains_values_for_each_hourly_candle() -> None:
         "time": (hourly.iloc[0]["date"] + pd.Timedelta(hours=1)).isoformat(),
         "dailyPositionPercent": pytest.approx(20),
         "hourlyPositionPercent": None,
+        "dailyTrendState": "NEUTRAL",
+        "dailyTrendScore": None,
+        "hourlyTrendState": "NEUTRAL",
+        "hourlyTrendScore": None,
     }
     assert history[3]["dailyPositionPercent"] == pytest.approx(80)
     assert history[3]["hourlyPositionPercent"] == pytest.approx(80)
@@ -465,8 +609,10 @@ def test_auto_side_preview_uses_saved_thresholds_and_live_quote(
     assert result["dailyThresholdPercent"] == 12
     assert result["hourlyThresholdPercent"] == 88
     assert result["approvedSide"] is None
-    assert result["dailyIsNeutral"] is False
-    assert result["hourlyIsNeutral"] is False
+    assert result["dailyTrendState"] == "NEUTRAL"
+    assert result["hourlyTrendState"] == "NEUTRAL"
+    assert result["dailyIsNeutral"] is True
+    assert result["hourlyIsNeutral"] is True
     assert isinstance(result["dailyPermissionZones"], list)
     assert isinstance(result["dailyNeutralZones"], list)
     assert isinstance(result["hourlyPermissionZones"], list)

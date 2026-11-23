@@ -20,6 +20,10 @@ class VolatilityPosition(TypedDict):
     time: str
     dailyPositionPercent: float | None
     hourlyPositionPercent: float | None
+    dailyTrendState: str
+    dailyTrendScore: float | None
+    hourlyTrendState: str
+    hourlyTrendScore: float | None
 
 
 class HistoricalPermissionZones(TypedDict):
@@ -59,8 +63,12 @@ class AutoSideThresholdSearchBounds(TypedDict):
 
 class VolatilitySideAnalysis(TypedDict):
     approvedSide: str | None
+    dailyTrendState: str
+    dailyTrendScore: float | None
     dailyPositionPercent: float | None
     dailyIsNeutral: bool
+    hourlyTrendState: str
+    hourlyTrendScore: float | None
     hourlyPositionPercent: float | None
     hourlyIsNeutral: bool
     dailyThresholdPercent: float
@@ -78,6 +86,11 @@ class VolatilitySideAnalysis(TypedDict):
     hourlyPermissionZones: list[PermissionZone]
     permissionZones: list[PermissionZone]
     positionHistory: list[VolatilityPosition]
+
+_TREND_EMA_PERIOD = 20
+_TREND_SLOPE_LOOKBACK = 5
+_TREND_ATR_PERIOD = 14
+_TREND_SLOPE_THRESHOLD_ATR = 0.25
 
 
 def validate_volatility_threshold(value: object, name: str) -> float:
@@ -202,6 +215,61 @@ def _position_percent(price: float, low: float, high: float) -> float | None:
     if not all(math.isfinite(value) for value in (price, low, high)) or low <= 0 or high <= low:
         return None
     return min(100.0, max(0.0, (price - low) / (high - low) * 100))
+
+
+def _trend_state(candles: pd.DataFrame) -> tuple[str, float | None]:
+    if candles.empty:
+        return "NEUTRAL", None
+    ordered = candles.sort_values("date")
+    closes = pd.to_numeric(ordered["close"], errors="coerce").tolist()
+    highs = pd.to_numeric(ordered["high"], errors="coerce").tolist()
+    lows = pd.to_numeric(ordered["low"], errors="coerce").tolist()
+    if any(pd.isna(value) for value in (*closes, *highs, *lows)):
+        raise ValueError("Trend candles contain invalid prices")
+    if len(closes) < _TREND_EMA_PERIOD + _TREND_SLOPE_LOOKBACK:
+        return "NEUTRAL", None
+    float_closes = [float(value) for value in closes]
+    current_ema = _ema_last(float_closes, _TREND_EMA_PERIOD)
+    previous_ema = _ema_last(
+        float_closes[:-_TREND_SLOPE_LOOKBACK],
+        _TREND_EMA_PERIOD,
+    )
+    true_ranges = [
+        max(
+            float(highs[index]) - float(lows[index]),
+            abs(float(highs[index]) - float(closes[index - 1])),
+            abs(float(lows[index]) - float(closes[index - 1])),
+        )
+        for index in range(1, len(closes))
+    ]
+    recent_true_ranges = true_ranges[-_TREND_ATR_PERIOD:]
+    if (
+        current_ema is None
+        or previous_ema is None
+        or len(recent_true_ranges) < _TREND_ATR_PERIOD
+    ):
+        return "NEUTRAL", None
+    atr = sum(recent_true_ranges) / _TREND_ATR_PERIOD
+    if not math.isfinite(atr) or atr <= 0:
+        if current_ema == previous_ema:
+            return "NEUTRAL", 0.0
+        return "NEUTRAL", None
+    score = (current_ema - previous_ema) / atr
+    if not math.isfinite(score):
+        return "NEUTRAL", None
+    if score > _TREND_SLOPE_THRESHOLD_ATR:
+        return "UP", score
+    if score < -_TREND_SLOPE_THRESHOLD_ATR:
+        return "DOWN", score
+    return "NEUTRAL", score
+
+
+def _side_for_trend(state: str) -> str | None:
+    if state == "UP":
+        return "LONG"
+    if state == "DOWN":
+        return "SHORT"
+    return None
 
 
 def _approved_side(
@@ -395,8 +463,10 @@ def _historical_permission_zones(
     ] = []
     position_history: list[VolatilityPosition] = []
     for index, timestamp in enumerate(hourly_dates):
-        completed_daily = daily_dates + pd.Timedelta(days=1) <= timestamp
-        daily_indices = daily.index[completed_daily][-7:]
+        candle_close = timestamp + pd.Timedelta(hours=1)
+        completed_daily = daily_dates + pd.Timedelta(days=1) <= candle_close
+        daily_frame = daily.loc[completed_daily]
+        daily_indices = daily_frame.index[-7:]
         if not len(daily_indices):
             continue
         daily_position = _position_percent(
@@ -418,46 +488,62 @@ def _historical_permission_zones(
             if ema_high is not None and ema_low is not None
             else None
         )
+        daily_trend_state, daily_trend_score = _trend_state(daily_frame)
+        hourly_trend_state, hourly_trend_score = _trend_state(hourly.iloc[:index + 1])
+        daily_trend_side = _side_for_trend(daily_trend_state)
+        hourly_trend_side = _side_for_trend(hourly_trend_state)
+        daily_position_sides = _daily_condition_sides(
+            daily_position,
+            daily_long_min,
+            daily_short_max,
+            long_max=daily_long_max,
+            short_min=daily_short_min,
+        )
+        hourly_position_sides = _condition_sides(
+            hourly_position,
+            hourly_long_min,
+            hourly_short_max,
+            long_max=hourly_long_max,
+            short_min=hourly_short_min,
+        )
+        position_approved = _approved_side(
+            daily_position,
+            hourly_position,
+            daily_long_min,
+            daily_short_max,
+            hourly_long_min,
+            hourly_short_max,
+            daily_long_max=daily_long_max,
+            daily_short_min=daily_short_min,
+            hourly_long_max=hourly_long_max,
+            hourly_short_min=hourly_short_min,
+        )
+        approved_side = (
+            position_approved
+            if position_approved == daily_trend_side == hourly_trend_side
+            else None
+        )
         positions.append((
-            timestamp + pd.Timedelta(hours=1),
-            _daily_condition_sides(
+            candle_close,
+            tuple(side for side in daily_position_sides if side == daily_trend_side),
+            daily_trend_state == "NEUTRAL" or _position_is_neutral(
                 daily_position,
                 daily_long_min,
                 daily_short_max,
                 long_max=daily_long_max,
                 short_min=daily_short_min,
             ),
-            _position_is_neutral(
-                daily_position,
-                daily_long_min,
-                daily_short_max,
-                long_max=daily_long_max,
-                short_min=daily_short_min,
-            ),
-            _condition_sides(
-                hourly_position,
-                hourly_long_min,
-                hourly_short_max,
-                long_max=hourly_long_max,
-                short_min=hourly_short_min,
-            ),
-            _approved_side(
-                daily_position,
-                hourly_position,
-                daily_long_min,
-                daily_short_max,
-                hourly_long_min,
-                hourly_short_max,
-                daily_long_max=daily_long_max,
-                daily_short_min=daily_short_min,
-                hourly_long_max=hourly_long_max,
-                hourly_short_min=hourly_short_min,
-            ),
+            tuple(side for side in hourly_position_sides if side == hourly_trend_side),
+            approved_side,
         ))
         position_history.append({
-            "time": (timestamp + pd.Timedelta(hours=1)).isoformat(),
+            "time": candle_close.isoformat(),
             "dailyPositionPercent": daily_position,
             "hourlyPositionPercent": hourly_position,
+            "dailyTrendState": daily_trend_state,
+            "dailyTrendScore": daily_trend_score,
+            "hourlyTrendState": hourly_trend_state,
+            "hourlyTrendScore": hourly_trend_score,
         })
 
     end_time = hourly_dates.iloc[-1] + pd.Timedelta(hours=1)
@@ -564,21 +650,31 @@ def analyze_volatility_side(
 
     daily_position = _daily_position(daily_candles, latest_price)
     hourly_position = _hourly_position(hourly_candles, latest_price)
-    hourly_is_neutral = _position_is_neutral(
-        hourly_position,
-        thresholds["hourlyLongMinPercent"],
-        thresholds["hourlyShortMaxPercent"],
-        long_max=thresholds["hourlyLongMaxPercent"],
-        short_min=thresholds["hourlyShortMinPercent"],
+    daily_trend_state, daily_trend_score = _trend_state(daily_candles)
+    hourly_trend_state, hourly_trend_score = _trend_state(hourly_candles)
+    daily_trend_side = _side_for_trend(daily_trend_state)
+    hourly_trend_side = _side_for_trend(hourly_trend_state)
+    hourly_is_neutral = bool(
+        hourly_trend_state == "NEUTRAL"
+        or _position_is_neutral(
+            hourly_position,
+            thresholds["hourlyLongMinPercent"],
+            thresholds["hourlyShortMaxPercent"],
+            long_max=thresholds["hourlyLongMaxPercent"],
+            short_min=thresholds["hourlyShortMinPercent"],
+        )
     )
-    daily_is_neutral = _position_is_neutral(
-        daily_position,
-        thresholds["dailyLongMinPercent"],
-        thresholds["dailyShortMaxPercent"],
-        long_max=thresholds["dailyLongMaxPercent"],
-        short_min=thresholds["dailyShortMinPercent"],
+    daily_is_neutral = bool(
+        daily_trend_state == "NEUTRAL"
+        or _position_is_neutral(
+            daily_position,
+            thresholds["dailyLongMinPercent"],
+            thresholds["dailyShortMaxPercent"],
+            long_max=thresholds["dailyLongMaxPercent"],
+            short_min=thresholds["dailyShortMinPercent"],
+        )
     )
-    approved_side = _approved_side(
+    position_approved = _approved_side(
         daily_position,
         hourly_position,
         thresholds["dailyLongMinPercent"],
@@ -589,6 +685,11 @@ def analyze_volatility_side(
         daily_short_min=thresholds["dailyShortMinPercent"],
         hourly_long_max=thresholds["hourlyLongMaxPercent"],
         hourly_short_min=thresholds["hourlyShortMinPercent"],
+    )
+    approved_side = (
+        position_approved
+        if position_approved == daily_trend_side == hourly_trend_side
+        else None
     )
     historical_zones = _historical_permission_zones(
         daily_candles,
@@ -616,6 +717,10 @@ def analyze_volatility_side(
             "time": live_start.isoformat(),
             "dailyPositionPercent": daily_position,
             "hourlyPositionPercent": hourly_position,
+            "dailyTrendState": daily_trend_state,
+            "dailyTrendScore": daily_trend_score,
+            "hourlyTrendState": hourly_trend_state,
+            "hourlyTrendScore": hourly_trend_score,
         }
         position_history = historical_zones["positionHistory"]
         if position_history and position_history[-1]["time"] == live_position["time"]:
@@ -624,13 +729,13 @@ def analyze_volatility_side(
             position_history.append(live_position)
         _extend_live_zones(
             historical_zones["daily"],
-            _daily_condition_sides(
+            tuple(side for side in _daily_condition_sides(
                 daily_position,
                 thresholds["dailyLongMinPercent"],
                 thresholds["dailyShortMaxPercent"],
                 long_max=thresholds["dailyLongMaxPercent"],
                 short_min=thresholds["dailyShortMinPercent"],
-            ),
+            ) if side == daily_trend_side),
             live_start,
             live_end,
         )
@@ -642,13 +747,13 @@ def analyze_volatility_side(
         )
         _extend_live_zones(
             historical_zones["hourly"],
-            _condition_sides(
+            tuple(side for side in _condition_sides(
                 hourly_position,
                 thresholds["hourlyLongMinPercent"],
                 thresholds["hourlyShortMaxPercent"],
                 long_max=thresholds["hourlyLongMaxPercent"],
                 short_min=thresholds["hourlyShortMinPercent"],
-            ),
+            ) if side == hourly_trend_side),
             live_start,
             live_end,
         )
@@ -660,8 +765,12 @@ def analyze_volatility_side(
         )
     return {
         "approvedSide": approved_side,
+        "dailyTrendState": daily_trend_state,
+        "dailyTrendScore": daily_trend_score,
         "dailyPositionPercent": daily_position,
         "dailyIsNeutral": daily_is_neutral,
+        "hourlyTrendState": hourly_trend_state,
+        "hourlyTrendScore": hourly_trend_score,
         "hourlyPositionPercent": hourly_position,
         "hourlyIsNeutral": hourly_is_neutral,
         "dailyThresholdPercent": daily_limit,

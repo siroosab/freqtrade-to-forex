@@ -843,6 +843,10 @@ class OandaAutoStrategyExecutor:
                 return None
             daily_position = analysis["dailyPositionPercent"]
             hourly_position = analysis["hourlyPositionPercent"]
+            daily_trend_state = analysis["dailyTrendState"]
+            hourly_trend_state = analysis["hourlyTrendState"]
+            daily_trend_score = analysis["dailyTrendScore"]
+            hourly_trend_score = analysis["hourlyTrendScore"]
             daily_is_neutral = analysis["dailyIsNeutral"]
             hourly_is_neutral = analysis["hourlyIsNeutral"]
             daily_min = thresholds[
@@ -857,7 +861,25 @@ class OandaAutoStrategyExecutor:
             hourly_max = thresholds[
                 "hourlyLongMaxPercent" if side == "long" else "hourlyShortMaxPercent"
             ]
-            if daily_is_neutral and daily_position is not None:
+            if daily_trend_state == "NEUTRAL":
+                details = (
+                    "Daily trend is NEUTRAL"
+                    if daily_trend_score is None
+                    else f"Daily EMA(20) slope/ATR is neutral ({daily_trend_score:.3f})"
+                )
+            elif hourly_trend_state == "NEUTRAL":
+                details = (
+                    "Hourly trend is NEUTRAL"
+                    if hourly_trend_score is None
+                    else f"Hourly EMA(20) slope/ATR is neutral ({hourly_trend_score:.3f})"
+                )
+            elif daily_trend_state != hourly_trend_state:
+                details = (
+                    f"Daily trend is {daily_trend_state} "
+                    f"({daily_trend_score:.3f}) but hourly trend is "
+                    f"{hourly_trend_state} ({hourly_trend_score:.3f})"
+                )
+            elif daily_is_neutral and daily_position is not None:
                 details = (
                     f"Daily {daily_position:.1f}% is neutral because "
                     "LONG and SHORT conditions overlap"
@@ -885,6 +907,10 @@ class OandaAutoStrategyExecutor:
                 "status": "blocked",
                 "autoSideRejected": True,
                 "approvedSide": approved_side,
+                "autoSideDailyTrendState": daily_trend_state,
+                "autoSideDailyTrendScore": daily_trend_score,
+                "autoSideHourlyTrendState": hourly_trend_state,
+                "autoSideHourlyTrendScore": hourly_trend_score,
                 "autoSideDailyPositionPercent": daily_position,
                 "autoSideHourlyPositionPercent": hourly_position,
                 "autoSideDailyThresholdPercent": risk.get("autoSideDailyThresholdPercent", 0),

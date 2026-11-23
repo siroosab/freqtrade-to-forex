@@ -108,25 +108,32 @@ in unsupported modes, including money, must be replaced with a pips or percent
 value in Risk controls before execution can start. The start check reports all
 pair-level blockers together, and keeps the last failed-start reason visible
 in Setup until the next start attempt or a later execution error replaces it.
-The Risk page's **Auto side** policy compares the live OANDA midpoint with two
-0–100% range positions: its location inside the latest seven completed D1
-candles' high-low range, and its location inside the H1 EMA(4) high-low band.
-Each pair has one daily threshold (default 0%) and one hourly threshold
-(default 100%). A LONG is approved only when the daily position is above its
-threshold and the hourly position is above its threshold. SHORT uses the
-complementary levels: daily position below `100% - daily threshold`, and hourly
-position below `100% - hourly threshold`. At the defaults, neither side can be
-approved because the hourly position is always within 0–100%; adjust the
-thresholds in the per-pair Risk policy or below the chart to allow Auto side
-entries. Equality, unavailable prices, or settings where both directions
-qualify approve no side. Both controls stay synchronized.
-The Risk page's **Calculator** searches each Daily and Hourly cutoff across its
-configured Hyperopt min/max bounds (0–100% by default). It only returns ordered
-intervals where the selected minimum is below the selected maximum; for example,
-the inverse-looking Hourly pair 80%/20% is treated as the ordered 20%–80% range.
-The live preview refreshes automatically and the chart shades approved LONG and
-SHORT intervals without changing candle size or price scale. Saving the policy
-applies the same thresholds to automatic entries.
+The Risk page's **Auto side** policy uses two confirmations on both completed
+timeframes. First, it classifies the normalized five-candle EMA(20) slope as UP
+above +0.25 ATR, DOWN below -0.25 ATR, and NEUTRAL between those levels; history
+shorter than 25 candles or unusable ATR is NEUTRAL. Second, the live midpoint
+must pass the saved 0–100% position intervals inside the latest seven D1
+high-low candles and H1 EMA(4) high-low band. A LONG is approved only when both
+trend states are UP and both position rules allow LONG; SHORT requires the
+matching DOWN states and position rules. Neutral, unavailable history, mixed
+timeframes, interval overlap, or exact cutoff equality blocks entry.
+
+The Risk page's **Calculator** searches the eight position cutoffs within their
+configured Hyperopt min/max bounds (0–100% by default), with each chosen
+minimum below its maximum. It labels the next four contiguous H1 candles as
+UP/DOWN/NEUTRAL using the forward return, a volatility band, and the current
+round-trip spread. It reserves the last 20% as an untouched chronological
+holdout, purges labels crossing split boundaries, and selects cutoffs by mean
+three-class macro F1 over at least two earlier, forward-chaining validation
+windows. Each window must produce a minimum number of LONG and SHORT signals.
+The current live spread is assumed constant over the entire chart history;
+historical spread changes, slippage, financing, fills and strategy exits are
+not simulated. The score is a three-class classification check, not a strategy
+backtest or profitability estimate. The live preview refreshes automatically;
+saving a suggestion changes only the position intervals, while the trend gate
+remains active for automatic entries. Repeatedly choosing settings based on the
+displayed holdout score turns that period into tuning data; reserve a separate
+later period for any final performance claim.
 Enable **Auto side rejected a signal** in Settings → Email delivery settings
 to receive an email when this policy blocks an entry.
 Automatic order sizing uses OANDA's account pricing endpoint with
@@ -188,9 +195,9 @@ cycle ends; only then may it be market-closed, and only while it is still
 profitable and near its best favorable price. Before cycle end, the existing
 stop remains in place.
 
-Trailing activation is gated by the `/risk` **Daily + hourly volatility
-filter**. When **Allowed side** is `AUTO`, the saved daily/hourly thresholds
-are used. Otherwise, the manager calculates thresholds once, using the
+Trailing activation is gated by the `/risk` **Daily + hourly trend and
+volatility filter**. When **Allowed side** is `AUTO`, matching Daily/H1 trend
+states and saved position intervals are required. Otherwise, the manager calculates thresholds once, using the
 approved strategy's most recent 1200 completed candles plus the D1/H1 history
 needed by the Risk Calculator. The result is stored with that strategy
 revision and never changes **Allowed side**. If an approved strategy, history,

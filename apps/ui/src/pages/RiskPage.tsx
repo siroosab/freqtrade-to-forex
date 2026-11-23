@@ -682,14 +682,18 @@ export function RiskPage() {
     percent: number
   } | null>(null)
   const autoSideCalculatorMutation = useMutation({
-    mutationFn: async ({ chart, pair, chartTimeframe, currentThresholds, searchBounds }: {
+    mutationFn: async ({ chart, pair, chartTimeframe, currentThresholds, searchBounds, roundTripCostFraction }: {
       chart: ForexChartData
       pair: string
       chartTimeframe: string
       currentThresholds: AutoSideThresholds
       searchBounds: AutoSideThresholdBounds
+      roundTripCostFraction: number
     }) => {
       if (!chart.candles.length) throw new Error('The selected chart has no candles to analyze.')
+      if (!Number.isFinite(roundTripCostFraction) || roundTripCostFraction < 0) {
+        throw new Error('A valid live bid/ask quote is required to estimate round-trip spread costs.')
+      }
       const firstTime = Date.parse(chart.candles[0].time)
       const lastTime = Date.parse(chart.candles[chart.candles.length - 1].time)
       if (!Number.isFinite(firstTime) || !Number.isFinite(lastTime) || lastTime < firstTime) {
@@ -721,11 +725,23 @@ export function RiskPage() {
           timeframe: chartTimeframe,
           ...progress,
         }),
+        roundTripCostFraction,
       )
     },
   })
+  const liveBid = Number(quoteQuery.data?.bid)
+  const liveAsk = Number(quoteQuery.data?.ask)
+  const liveMid = (liveBid + liveAsk) / 2
+  const roundTripCostFraction = Number.isFinite(liveBid)
+    && Number.isFinite(liveAsk)
+    && liveBid > 0
+    && liveAsk >= liveBid
+    && liveMid > 0
+    ? (liveAsk - liveBid) / liveMid
+    : null
   const calculatorScopeMatches = autoSideCalculatorMutation.variables?.pair === selectedPair
     && autoSideCalculatorMutation.variables?.chartTimeframe === timeframe
+    && autoSideCalculatorMutation.variables?.roundTripCostFraction === roundTripCostFraction
   const calculatorResultBoundsMatch = autoSideThresholdBoundsMatch(
     autoSideCalculatorMutation.variables?.searchBounds,
     autoSideThresholdBounds,
@@ -744,7 +760,7 @@ export function RiskPage() {
         : undefined,
     }
     : { isPending: autoSideCalculatorMutation.isPending }
-  const autoSideSuggestion = autoSideCalculation.result?.method === 'joint-next-hour'
+  const autoSideSuggestion = autoSideCalculation.result?.method === 'joint-three-state'
     ? autoSideCalculation.result
     : null
   const autoSideSuggestionApplied = Boolean(autoSideSuggestion
@@ -759,6 +775,7 @@ export function RiskPage() {
       chartTimeframe: timeframe,
       currentThresholds: autoSideThresholds,
       searchBounds: autoSideThresholdBounds,
+      roundTripCostFraction: roundTripCostFraction ?? Number.NaN,
     })
   }
   const trades = useMemo(
@@ -1391,9 +1408,9 @@ export function RiskPage() {
         {form?.side === 'AUTO' && autoSideAnalysisMatchesDraft && autoSideQuery.data && <div className="auto-side-chart-legend" aria-label="Auto side chart legend">
           <span><i className="auto-side-chart-swatch hourly" aria-hidden="true" /> Hourly condition</span>
           <span><i className="auto-side-chart-swatch daily" aria-hidden="true" /> Daily condition</span>
-          <span><i className="auto-side-chart-swatch daily-neutral" aria-hidden="true" /> Daily neutral overlap</span>
+          <span><i className="auto-side-chart-swatch daily-neutral" aria-hidden="true" /> Daily no-trend / neutral</span>
           <span><i className="auto-side-chart-swatch approved" aria-hidden="true" /> Both conditions met</span>
-          <small>Daily or Hourly overlap of LONG and SHORT is neutral (amber).</small>
+          <small>Amber marks a NEUTRAL trend or overlapping position intervals; mixed Daily/Hourly trends block entries.</small>
         </div>}
         {chartQuery.data && <ForexChart
           data={chartQuery.data}
@@ -1538,7 +1555,7 @@ export function RiskPage() {
                     { value: 'LONG', label: 'Long only', icon: '🟢', detail: 'Buy / LONG' },
                     { value: 'SHORT', label: 'Short only', icon: '🔴', detail: 'Sell / SHORT' },
                     { value: 'NONE', label: 'Pause entries', icon: '⏸️', detail: 'No new trades' },
-                    { value: 'AUTO', label: 'Auto side', icon: '🧭', detail: 'Daily + hourly volatility' },
+                    { value: 'AUTO', label: 'Auto side', icon: '🧭', detail: 'Daily + hourly trend' },
                   ] as const).map((option) => (
                     <button
                       key={option.value}
@@ -1558,8 +1575,8 @@ export function RiskPage() {
               {form.side === 'AUTO' && <section className="auto-side-settings" aria-label="Auto side confirmation settings">
                 <div className="auto-side-settings-heading">
                   <div>
-                    <strong>Daily + hourly volatility filter</strong>
-                    <small>Each side has its own active interval: position must be above its minimum and below its maximum. The same side must pass both Daily and Hourly intervals; overlap between LONG and SHORT is Neutral. Hyperopt min/max limit the candidate values Calculator tests; defaults search 0–100% for every cutoff while keeping each selected minimum below its maximum. Current cutoffs are the active manual rules.</small>
+                    <strong>Daily + hourly trend and volatility filter</strong>
+                    <small>Entries require matching non-neutral Daily and Hourly EMA(20) slope/ATR states and matching position intervals. The trend state is UP above +0.25 ATR, DOWN below -0.25 ATR, otherwise NEUTRAL; unavailable history also blocks entry. Hyperopt min/max limit the position cutoffs tested by Calculator.</small>
                   </div>
                   <button
                     type="button"
@@ -1630,33 +1647,35 @@ export function RiskPage() {
                 {autoSideQuery.isError && autoSideRequestMatchesDraft && <p className="auto-side-status error" role="alert">{autoSideQuery.error instanceof Error ? autoSideQuery.error.message : 'Auto side analysis is unavailable.'}</p>}
                 {autoSideQuery.data && autoSideAnalysisMatchesDraft && <div className="auto-side-metrics" aria-live="polite">
                   <div>
-                    <strong>Daily position</strong>
+                    <strong>Daily trend · position</strong>
                     <span>{autoSideQuery.data.dailyPositionPercent === null
                       ? 'Unavailable'
-                      : `${autoSideQuery.data.dailyPositionPercent.toFixed(1)}% · ${autoSideQuery.data.dailyIsNeutral
-                        ? 'NEUTRAL · LONG and SHORT conditions overlap'
+                      : `${autoSideQuery.data.dailyPositionPercent.toFixed(1)}% · ${autoSideQuery.data.dailyTrendState} trend · ${autoSideQuery.data.dailyIsNeutral
+                        ? 'NEUTRAL · trend or overlapping position intervals'
                         : `LONG > ${autoSideThresholds.dailyLongMin}% and < ${autoSideThresholds.dailyLongMax}% / SHORT > ${autoSideThresholds.dailyShortMin}% and < ${autoSideThresholds.dailyShortMax}%`}`}</span>
-                    <small>Live midpoint inside the latest 7-day D1 range.</small>
+                    <small>EMA(20) five-bar slope / ATR(14): {autoSideQuery.data.dailyTrendScore === null ? 'unavailable' : autoSideQuery.data.dailyTrendScore.toFixed(3)} · 7 completed D1 candles for position.</small>
                   </div>
                   <div>
-                    <strong>Hourly position</strong>
+                    <strong>Hourly trend · position</strong>
                     <span>{autoSideQuery.data.hourlyPositionPercent === null
                       ? 'Unavailable'
-                      : `${autoSideQuery.data.hourlyPositionPercent.toFixed(1)}% · ${autoSideQuery.data.hourlyIsNeutral
-                        ? 'NEUTRAL · LONG and SHORT conditions overlap'
+                      : `${autoSideQuery.data.hourlyPositionPercent.toFixed(1)}% · ${autoSideQuery.data.hourlyTrendState} trend · ${autoSideQuery.data.hourlyIsNeutral
+                        ? 'NEUTRAL · trend or overlapping position intervals'
                         : `LONG > ${autoSideThresholds.hourlyLongMin}% and < ${autoSideThresholds.hourlyLongMax}% / SHORT > ${autoSideThresholds.hourlyShortMin}% and < ${autoSideThresholds.hourlyShortMax}%`}`}</span>
-                    <small>Live midpoint inside the H1 EMA(4) high-low band.</small>
+                    <small>EMA(20) five-bar slope / ATR(14): {autoSideQuery.data.hourlyTrendScore === null ? 'unavailable' : autoSideQuery.data.hourlyTrendScore.toFixed(3)} · position in the H1 EMA(4) high-low band.</small>
                   </div>
                   <p className={`auto-side-consensus${autoSideQuery.data.dailyIsNeutral || autoSideQuery.data.hourlyIsNeutral
                     ? ' neutral'
                     : autoSideQuery.data.approvedSide ? ` ${autoSideQuery.data.approvedSide.toLowerCase()}` : ''}`}>
                     {autoSideQuery.data.dailyIsNeutral
-                      ? 'NEUTRAL · Daily LONG and SHORT conditions overlap'
+                      ? `NEUTRAL · Daily trend is ${autoSideQuery.data.dailyTrendState}`
                       : autoSideQuery.data.hourlyIsNeutral
-                        ? 'NEUTRAL · Hourly LONG and SHORT conditions overlap'
+                        ? `NEUTRAL · Hourly trend is ${autoSideQuery.data.hourlyTrendState}`
+                        : autoSideQuery.data.dailyTrendState !== autoSideQuery.data.hourlyTrendState
+                          ? `NO TRADE · Daily ${autoSideQuery.data.dailyTrendState} and Hourly ${autoSideQuery.data.hourlyTrendState} disagree`
                         : autoSideQuery.data.approvedSide
                           ? `${autoSideQuery.data.approvedSide} entries approved`
-                          : 'No unique direction currently meets both thresholds'}
+                          : 'No unique direction passes both trend and position filters'}
                   </p>
                 </div>}
               </section>}

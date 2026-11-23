@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  classifyAutoSideTrend,
   classifyAutoSidePosition,
   evaluateAutoSideThresholds,
   optimizeAutoSideThresholds,
@@ -83,10 +84,12 @@ test('overlapping side ranges and exact cutoff boundaries do not approve a direc
 
 test('scores wrong-direction and flat next-hour signals as false positives', () => {
   const observations = [
-    { dailyPosition: 80, hourlyPosition: 95, outcome: 'LONG' },
-    { dailyPosition: 80, hourlyPosition: 95, outcome: 'SHORT' },
-    { dailyPosition: 20, hourlyPosition: 5, outcome: 'FLAT' },
-    { dailyPosition: 20, hourlyPosition: 5, outcome: 'SHORT' },
+    { dailyPosition: 80, hourlyPosition: 95, dailyTrend: 'UP', hourlyTrend: 'UP', outcome: 'UP' },
+    { dailyPosition: 80, hourlyPosition: 95, dailyTrend: 'UP', hourlyTrend: 'UP', outcome: 'DOWN' },
+    { dailyPosition: 20, hourlyPosition: 5, dailyTrend: 'DOWN', hourlyTrend: 'DOWN', outcome: 'NEUTRAL' },
+    { dailyPosition: 20, hourlyPosition: 5, dailyTrend: 'DOWN', hourlyTrend: 'DOWN', outcome: 'DOWN' },
+    { dailyPosition: 50, hourlyPosition: 50, dailyTrend: 'NEUTRAL', hourlyTrend: 'NEUTRAL', outcome: 'NEUTRAL' },
+    { dailyPosition: 50, hourlyPosition: 50, dailyTrend: 'NEUTRAL', hourlyTrend: 'NEUTRAL', outcome: 'UP' },
   ]
   const metrics = evaluateAutoSideThresholds(observations, {
     dailyLongMin: 70,
@@ -99,24 +102,60 @@ test('scores wrong-direction and flat next-hour signals as false positives', () 
     hourlyShortMax: 30,
   })
 
-  assert.equal(metrics.samples, 4)
+  assert.equal(metrics.samples, 6)
   assert.equal(metrics.longSignals, 2)
   assert.equal(metrics.shortSignals, 2)
+  assert.equal(metrics.neutralSignals, 2)
   assert.equal(metrics.falseSignalPercent, 50)
-  assert.ok(Math.abs(metrics.balancedF1Percent - (200 / 3 + 50) / 2) < 1e-10)
+  assert.equal(metrics.neutralRecallPercent, 50)
+  assert.ok(Math.abs(metrics.coveragePercent - (4 / 6 * 100)) < 1e-10)
+  assert.equal(metrics.balancedF1Percent, 50)
 })
 
-test('joint optimizer scores next-H1 candles, searches eight cutoffs and reports a chronological holdout', async () => {
-  const dailyCandles = Array.from({ length: 30 }, (_, index) => {
-    return candle(start + index * DAY_MS, 1.1, 1.1, 0.1)
-  })
-  const hourlyCandles = Array.from({ length: 400 }, (_, index) => {
-    const time = start + (8 * 24 + index) * HOUR_MS
-    const open = 1.1 + Math.sin((index - 1) / 8) * 0.09
-    const close = 1.1 + Math.sin(index / 8) * 0.09
-    return candle(time, open, close, 0.002)
-  })
+test('trend classifier separates rising, falling and sideways synthetic histories', () => {
+  const rising = Array.from({ length: 60 }, (_, index) => (
+    candle(start + index * HOUR_MS, 1.1 + index * 0.001, 1.101 + index * 0.001, 0.0002)
+  ))
+  const falling = Array.from({ length: 60 }, (_, index) => (
+    candle(start + index * HOUR_MS, 1.16 - index * 0.001, 1.159 - index * 0.001, 0.0002)
+  ))
+  const sideways = Array.from({ length: 60 }, (_, index) => (
+    candle(start + index * HOUR_MS, 1.1, 1.1, 0.001)
+  ))
+
+  assert.equal(classifyAutoSideTrend(rising).state, 'UP')
+  assert.equal(classifyAutoSideTrend(falling).state, 'DOWN')
+  assert.equal(classifyAutoSideTrend(sideways).state, 'NEUTRAL')
+  assert.equal(classifyAutoSideTrend(sideways.slice(0, 24)).score, null)
+})
+
+test('optimizer scores four-hour three-state labels, purges overlap and reports a chronological holdout', async () => {
+  const dailyCandles = []
+  let dailyPrice = 1.1
+  for (let index = 0; index < 300; index += 1) {
+    const change = Math.floor(index / 5) % 2 === 0 ? 0.003 : -0.003
+    const close = dailyPrice + change
+    dailyCandles.push(candle(start + index * DAY_MS, dailyPrice, close, 0.0005))
+    dailyPrice = close
+  }
+  const hourlyCandles = []
+  let hourlyPrice = 1.1
+  for (let index = 0; index < 5000; index += 1) {
+    const phase = index % 48
+    const change = phase < 12 ? 0.0008 : phase < 24 ? 0 : phase < 36 ? -0.0008 : 0
+    const close = hourlyPrice + change
+    hourlyCandles.push(candle(
+      start + (30 * 24 + index) * HOUR_MS,
+      hourlyPrice,
+      close,
+      0.0001,
+    ))
+    hourlyPrice = close
+  }
   const progress = []
+  const trendSearchBounds = Object.fromEntries(
+    Object.keys(thresholds).map((key) => [key, { min: 0, max: 100 }]),
+  )
   const result = await optimizeAutoSideThresholds(
     history(dailyCandles, [
       { signalType: 'entry_long', time: '2025-01-01T00:00:00Z', price: 999 },
@@ -125,15 +164,16 @@ test('joint optimizer scores next-H1 candles, searches eight cutoffs and reports
       { signalType: 'entry_short', time: '2025-01-01T00:00:00Z', price: 0.001 },
     ]),
     thresholds,
-    searchBounds,
+    trendSearchBounds,
     (update) => progress.push(update),
+    0.0002,
   )
 
-  assert.equal(result.method, 'joint-next-hour', result.method === 'current-settings' ? result.reason : undefined)
-  assert.ok(result.dailyLongMin >= 80 && result.dailyLongMin <= 90)
-  assert.ok(result.dailyLongMax >= 90 && result.dailyLongMax <= 100)
-  assert.ok(result.dailyShortMin >= 0 && result.dailyShortMin <= 10)
-  assert.ok(result.dailyShortMax >= 10 && result.dailyShortMax <= 20)
+  assert.equal(result.method, 'joint-three-state', result.method === 'current-settings' ? result.reason : undefined)
+  assert.ok(result.dailyLongMin >= 0 && result.dailyLongMin <= 100)
+  assert.ok(result.dailyLongMax >= 0 && result.dailyLongMax <= 100)
+  assert.ok(result.dailyShortMin >= 0 && result.dailyShortMin <= 100)
+  assert.ok(result.dailyShortMax >= 0 && result.dailyShortMax <= 100)
   assert.ok(result.hourlyLongMin >= 0 && result.hourlyLongMin <= 100)
   assert.ok(result.hourlyLongMax >= 0 && result.hourlyLongMax <= 100)
   assert.ok(result.hourlyShortMin >= 0 && result.hourlyShortMin <= 100)
@@ -143,6 +183,9 @@ test('joint optimizer scores next-H1 candles, searches eight cutoffs and reports
   assert.ok(result.hourlyLongMin < result.hourlyLongMax)
   assert.ok(result.hourlyShortMin < result.hourlyShortMax)
   assert.ok(result.evaluatedCandidates > 0)
+  assert.ok(result.selectionFolds >= 2)
+  assert.equal(result.selection.length, result.selectionFolds)
+  assert.ok(result.selection.every((fold) => fold.samples > 0))
   assert.ok(result.training.samples > result.validation.samples)
   assert.ok(Number.isFinite(result.validation.balancedF1Percent))
   assert.ok(progress.some(({ stage }) => stage.includes('holdout')))
@@ -160,6 +203,6 @@ test('keeps current independent cutoffs when the history is insufficient', async
   assert.deepEqual(result, {
     ...thresholds,
     method: 'current-settings',
-    reason: 'More completed H1 data with at least five moves each way in training and two each way in validation is required.',
+    reason: 'More contiguous H1 data with at least five UP, DOWN and NEUTRAL training outcomes and two of each in validation is required.',
   })
 })
