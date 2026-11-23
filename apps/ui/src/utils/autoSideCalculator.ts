@@ -536,7 +536,9 @@ function strategyTradeObservations(
     if (!Number.isFinite(price) || price <= 0) return
     if (signal.signalType === 'entry_long' || signal.signalType === 'entry_short') {
       if (signal.repeat) return
-      if (openTrade) return
+      const side = signal.signalType === 'entry_long' ? 'LONG' : 'SHORT'
+      if (openTrade?.side === side) return
+      if (openTrade) closeTrade(price, timestamp)
 
       const dailyEnd = completedCandleCount(dailySeries, timestamp)
       const hourlyEnd = completedCandleCount(hourlySeries, timestamp)
@@ -556,7 +558,6 @@ function strategyTradeObservations(
         || pivotIndex + PIVOT_CONFIRMATION_BARS >= candles.length
       ) return
 
-      const side = signal.signalType === 'entry_long' ? 'LONG' : 'SHORT'
       const pivotSide = labelSwingPivot(candles, pivotIndex)
       const pivot = candles[pivotIndex]
       const pivotAtr = atrLast(candles.slice(0, pivotIndex + 1))
@@ -967,6 +968,16 @@ function optimizeStrategyPivotThresholds(
   onProgress: (progress: AutoSideOptimizationProgress) => void,
   roundTripCostFraction: number,
 ): AutoSideOptimizationResult {
+  const countSignals = (signalType: string) => strategySignals.filter(
+    (signal) => signal.signalType === signalType,
+  ).length
+  const signalSummary = [
+    `${countSignals('entry_long')} LONG entries`,
+    `${countSignals('entry_short')} SHORT entries`,
+    `${countSignals('exit_long')} LONG exits`,
+    `${countSignals('exit_short')} SHORT exits`,
+    `${strategySignals.filter((signal) => signal.repeat).length} repeated entries`,
+  ].join(', ')
   const observations = buildAutoSideStrategyTradeObservations(
     dailyChart,
     hourlyChart,
@@ -1000,7 +1011,7 @@ function optimizeStrategyPivotThresholds(
     return {
       ...currentThresholds,
       method: 'current-settings',
-      reason: `Need at least ${MIN_TRAINING_OUTCOMES_PER_SIDE} pivot-aligned closed LONG and SHORT strategy trades in training and ${MIN_VALIDATION_OUTCOMES_PER_SIDE} of each in the final holdout. Current usable trade counts: ${training.length} training and ${validation.length} validation.`,
+      reason: `Need at least ${MIN_TRAINING_OUTCOMES_PER_SIDE} pivot-aligned closed LONG and SHORT strategy trades in training and ${MIN_VALIDATION_OUTCOMES_PER_SIDE} of each in the final holdout. Current usable trade counts: ${training.length} training and ${validation.length} validation. Inputs: ${hourlyChart.candles.length} H1 candles, ${dailyChart.candles.length} D1 candles; ${signalSummary}; ${observations.length} completed usable trades before splitting.`,
     }
   }
 

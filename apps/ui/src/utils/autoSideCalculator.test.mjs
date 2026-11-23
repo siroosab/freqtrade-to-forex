@@ -172,7 +172,7 @@ test('labels only prominent future-confirmed swing highs and lows', () => {
   assert.equal(labelSwingPivot(trough.slice(0, 20), 15), null)
 })
 
-test('pairs strategy entries with exits and marks the future-confirmed pivot outcome', async () => {
+test('pairs strategy exits and reversals, marks pivot outcomes, and uses the spread cost', async () => {
   const dailyCandles = []
   let dailyPrice = 1.1
   for (let index = 0; index < 60; index += 1) {
@@ -202,7 +202,7 @@ test('pairs strategy entries with exits and marks the future-confirmed pivot out
       price: hourlyCandles[110].close,
     },
     {
-      signalType: 'exit_long',
+      signalType: 'exit_short',
       signalTime: new Date(start + (60 * 24 + exitIndex + 1) * HOUR_MS).toISOString(),
       time: new Date(start + (60 * 24 + exitIndex) * HOUR_MS).toISOString(),
       price: hourlyCandles[exitIndex].close,
@@ -217,15 +217,17 @@ test('pairs strategy entries with exits and marks the future-confirmed pivot out
     0.0001,
   )
 
-  assert.equal(trades.length, 1)
+  assert.equal(trades.length, 2)
   assert.equal(trades[0].side, 'LONG')
   assert.equal(trades[0].pivotAligned, true)
   assert.equal(
     trades[0].exitTimestamp,
-    Date.parse(signals[2].signalTime),
+    Date.parse(signals[1].signalTime),
   )
+  assert.equal(trades[1].side, 'SHORT')
+  assert.equal(trades[1].exitTimestamp, Date.parse(signals[2].signalTime))
   const grossReturnPercent = (
-    hourlyCandles[exitIndex].close / hourlyCandles[entryIndex].close - 1
+    hourlyCandles[110].close / hourlyCandles[entryIndex].close - 1
   ) * 100
   assert.ok(Math.abs(trades[0].netReturnPercent - (grossReturnPercent - 0.01)) < 1e-10)
   assert.ok(trades[0].labelEndTimestamp > trades[0].timestamp)
@@ -241,9 +243,11 @@ test('pairs strategy entries with exits and marks the future-confirmed pivot out
   )
   assert.equal(result.method, 'current-settings')
   assert.match(result.reason, /pivot-aligned closed LONG and SHORT/)
+  assert.match(result.reason, /1 LONG entries, 1 SHORT entries/)
+  assert.match(result.reason, /2 completed usable trades before splitting/)
 })
 
-test('does not count an entry reversal as a strategy exit', () => {
+test('closes a strategy trade at an opposite-direction reversal entry', () => {
   const dailyCandles = Array.from({ length: 60 }, (_, index) => (
     candle(start + index * DAY_MS, 1.1 + index * 0.0005, 1.1005 + index * 0.0005, 0.0001)
   ))
@@ -253,22 +257,26 @@ test('does not count an entry reversal as a strategy exit', () => {
       : 1.11 + index * 0.00001
     return candle(start + (60 * 24 + index) * HOUR_MS, close, close, 0.00005)
   })
-  const signals = [100, 110].map((index) => ({
+  const signals = [100, 110, 120].map((index) => ({
     signalType: index === 100 ? 'entry_long' : 'entry_short',
     signalTime: new Date(start + (60 * 24 + index + 1) * HOUR_MS).toISOString(),
     time: new Date(start + (60 * 24 + index) * HOUR_MS).toISOString(),
     price: hourlyCandles[index].close,
   }))
+  signals[2].signalType = 'exit_short'
 
-  assert.deepEqual(
-    buildAutoSideStrategyTradeObservations(
-      history(dailyCandles),
-      history(hourlyCandles, signals),
-      signals,
-      0,
-    ),
-    [],
+  const trades = buildAutoSideStrategyTradeObservations(
+    history(dailyCandles),
+    history(hourlyCandles, signals),
+    signals,
+    0,
   )
+
+  assert.equal(trades.length, 2)
+  assert.equal(trades[0].side, 'LONG')
+  assert.equal(trades[0].exitTimestamp, Date.parse(signals[1].signalTime))
+  assert.equal(trades[1].side, 'SHORT')
+  assert.equal(trades[1].exitTimestamp, Date.parse(signals[2].signalTime))
 })
 
 test('optimizer scores four-hour three-state labels, purges overlap and reports a chronological holdout', async () => {
