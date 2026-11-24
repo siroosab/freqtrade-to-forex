@@ -5,7 +5,7 @@ RUN npm ci
 COPY apps/ui/ ./
 RUN npm run build
 
-FROM python:3.14.7-slim-trixie AS base
+FROM python:3.15.1-slim-trixie AS base
 
 # Setup env
 ENV LANG=C.UTF-8
