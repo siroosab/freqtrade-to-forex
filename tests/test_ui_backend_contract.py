@@ -1678,6 +1678,7 @@ def test_sma_filter_endpoint_returns_chart_regions_for_selected_timeframe(
 
     assert response.status_code == 200, response.text
     assert requests == [("EUR_USD", "M15", 1), ("EUR_USD", "H1", 4)]
+    assert response.json()["timeframe"] == "15m"
     assert response.json()["filterTimeframe"] == "H1"
     assert response.json()["smaPeriod"] == 1
     assert response.json()["currentSide"] == "LONG"

@@ -622,7 +622,7 @@ export function ForexChart({
         {smaFilter && onSmaFilterTimeframeChange && onSmaFilterPeriodChange && <section className="sma-filter-chart-controls" aria-label="SMA filter settings">
           <div className="sma-filter-chart-heading">
             <strong>Higher-timeframe SMA filter</strong>
-            <small>LONG when SMA is below the primary candle low; SHORT when it is above the high.</small>
+            <small>LONG when SMA is below the primary candle low; SHORT when it is above the high. Automatic entries use this filter when Allowed side is SMA-filtered.</small>
           </div>
           <label className="field-block">
             <span>Filter timeframe</span>

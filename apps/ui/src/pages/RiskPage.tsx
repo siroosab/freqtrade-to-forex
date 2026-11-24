@@ -302,12 +302,13 @@ export function RiskPage() {
       smaFilterTimeframe,
       smaFilterPeriod,
     ),
-    enabled: Boolean(selectedPair && form?.side === 'AUTO'),
+    enabled: Boolean(selectedPair && form),
     refetchInterval: 60000,
     staleTime: 15000,
     retry: false,
   })
-  const smaFilterAnalysisMatchesDraft = smaFilterQuery.data?.timeframe === timeframe
+  const smaFilterAnalysisMatchesDraft = smaFilterQuery.data !== undefined
+    && normalizeTimeframe(smaFilterQuery.data.timeframe) === normalizeTimeframe(timeframe)
     && smaFilterQuery.data.filterTimeframe === smaFilterTimeframe
     && smaFilterQuery.data.smaPeriod === smaFilterPeriod
   const smaFilterSettingsUnsaved = Boolean(pairConfig && form
@@ -940,13 +941,13 @@ export function RiskPage() {
         <div className="chart-controls risk-click-controls"><button type="button" className={`risk-guide-stop${selection === 'stopLoss' ? ' selected' : ''}`} onClick={() => setSelection('stopLoss')}>🛑 Set stop loss</button><button type="button" className={`risk-guide-target${selection === 'takeProfit' ? ' selected' : ''}`} onClick={() => setSelection('takeProfit')}>🎯 Set take profit</button><button type="button" className={`risk-guide-average${selection === 'averageEntry' ? ' selected' : ''}`} onClick={() => setSelection('averageEntry')}>⚖️ Set average entry</button></div>
         {chartQuery.isLoading && <p>Loading OANDA chart…</p>}
         {chartQuery.isError && <p role="alert">{chartQuery.error instanceof Error ? chartQuery.error.message : 'Risk chart data unavailable from OANDA.'}</p>}
-        {form?.side === 'AUTO' && smaFilterQuery.isLoading && <p className="risk-helper" role="status">Loading completed candles for the SMA filter…</p>}
-        {form?.side === 'AUTO' && smaFilterQuery.isError && <p className="risk-helper risk-trade-status--error" role="alert">{smaFilterQuery.error instanceof Error ? smaFilterQuery.error.message : 'SMA filter analysis is unavailable.'}</p>}
+        {form && smaFilterQuery.isLoading && <p className="risk-helper" role="status">Loading completed candles for the SMA filter…</p>}
+        {form && smaFilterQuery.isError && <p className="risk-helper risk-trade-status--error" role="alert">{smaFilterQuery.error instanceof Error ? smaFilterQuery.error.message : 'SMA filter analysis is unavailable.'}</p>}
         {chartQuery.data && <ForexChart
           data={chartQuery.data}
           activePriceGuide={selection ?? undefined}
           priceGuides={priceGuides}
-          smaFilter={form?.side === 'AUTO'
+          smaFilter={form
             ? {
               timeframe: smaFilterTimeframe,
               period: smaFilterPeriod,
@@ -956,15 +957,16 @@ export function RiskPage() {
               zones: smaFilterAnalysisMatchesDraft ? smaFilterQuery.data?.zones ?? [] : [],
             }
             : undefined}
-          onSmaFilterTimeframeChange={form?.side === 'AUTO'
+          onSmaFilterTimeframeChange={form
             ? (value) => update('smaFilterTimeframe', value)
             : undefined}
-          onSmaFilterPeriodChange={form?.side === 'AUTO'
+          onSmaFilterPeriodChange={form
             ? (value) => update('smaFilterPeriod', value)
             : undefined}
           height={546}
           onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)}
         />}
+        {smaFilterSettingsUnsaved && <small className="sma-filter-unsaved" role="status">SMA settings are not saved yet. Save the Risk policy to persist them; they gate automatic entries when Allowed side is SMA-filtered.</small>}
         </>}
       </section>
 
