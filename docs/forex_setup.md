@@ -108,55 +108,16 @@ in unsupported modes, including money, must be replaced with a pips or percent
 value in Risk controls before execution can start. The start check reports all
 pair-level blockers together, and keeps the last failed-start reason visible
 in Setup until the next start attempt or a later execution error replaces it.
-The Risk page's **Auto side** policy uses two confirmations on both completed
-timeframes. First, it classifies the normalized five-candle EMA(20) slope as UP
-above +0.25 ATR, DOWN below -0.25 ATR, and NEUTRAL between those levels; history
-shorter than 25 candles or unusable ATR is NEUTRAL. Second, the live midpoint
-must pass the saved 0–100% position intervals inside the latest seven D1
-high-low candles and H1 EMA(4) high-low band. A LONG is approved only when both
-trend states are UP and both position rules allow LONG; SHORT requires the
-matching DOWN states and position rules. Neutral, unavailable history, mixed
-timeframes, interval overlap, or exact cutoff equality blocks entry.
-
-The Risk page's **Calculator** searches the eight position cutoffs within their
-configured Hyperopt min/max bounds (0–100% by default), with each chosen
-minimum below its maximum. It requests up to 5,000 H1 candles plus D1
-warm-up history independently of the visible chart range; the selected chart's
-short display window is not the optimizer's training window. It uses the
-selected strategy's completed H1 trades: matching exit signals close trades,
-and an opposite-direction entry closes the open side as a reversal; incomplete
-trades are excluded. Historical labels mark unique
-H1 swing highs/lows using five candles on each side and at least 0.5 ATR of
-movement on both sides; a strategy entry must be within 0.75 ATR of that
-extreme to count as pivot-aligned. Future candles are used only to label
-historical pivots, never as live filter inputs. The filter inputs are the
-Daily/H1 trend and position values available at entry.
-
-The calculator reserves the last 20% as a chronological holdout, purges trades
-and pivot-label windows crossing split boundaries, and chooses cutoffs using
-at least two earlier purged walk-forward windows. Each direction must have
-minimum completed strategy trades in training and validation; pivot alignment
-is reported and informs candidate ranking, but is not a hard data gate. This
-lets the calculator tune on real closed strategy trades even when entries do
-not coincide exactly with labeled H1 pivots. A candidate must retain at least
-two strategy trades in each direction across the selection windows; fold-level
-trade counts are shown with the selection scores. If strategy trade
-history itself is insufficient, it keeps current cutoffs and reports the
-per-side counts. The UI reports overall and per-direction
-win rates, pivot alignment, coverage, and net price return after subtracting
-the current spread estimate. This is not a full broker-fill backtest: the
-current live spread is assumed constant throughout the history, and historical
-spread changes, slippage, financing, commissions, and execution quality are
-not simulated. Even a 100% historical win rate is not a guarantee of future
-performance. Repeatedly choosing settings based on the displayed holdout score
-turns that period into tuning data; reserve a separate later period for any
-final performance claim.
-
-The live preview refreshes automatically; saving a suggestion changes only
-the position intervals, while the Daily/H1 trend gate remains active for
-automatic entries.
-Enable **Auto side rejected a signal** in Settings → Email delivery settings
-to receive an email when this policy blocks an entry.
+When **Allowed side** is **SMA-filtered**, choose a completed-candle timeframe
+(1 hour, 4 hours, or 1 day) and an SMA period (default 9). For each completed
+primary strategy candle, LONG is approved only when the selected-timeframe SMA
+is below the candle's low; SHORT is approved only when it is above the candle's
+high. A SMA within the primary candle range, exact equality, or unavailable
+warm-up history is NEUTRAL and blocks automatic entries. The chart shades LONG,
+SHORT, and NEUTRAL regions and plots the SMA; timeframe and period controls are
+available below the chart and in the per-pair Risk policy. Save the Risk policy
+to apply the settings to automatic entries. The **SMA filter rejected a
+signal** email event is enabled by default.
 Automatic order sizing uses OANDA's account pricing endpoint with
 `includeHomeConversions=true` for account-home currency conversion factors;
 it does not infer conversions from inverse instrument names. If OANDA does not
@@ -216,14 +177,16 @@ cycle ends; only then may it be market-closed, and only while it is still
 profitable and near its best favorable price. Before cycle end, the existing
 stop remains in place.
 
-Trailing activation is gated by the `/risk` **Daily + hourly trend and
-volatility filter**. When **Allowed side** is `AUTO`, matching Daily/H1 trend
-states and saved position intervals are required. Otherwise, the manager calculates thresholds once, using the
-approved strategy's most recent 1200 completed candles plus the D1/H1 history
-needed by the Risk Calculator. The result is stored with that strategy
-revision and never changes **Allowed side**. If an approved strategy, history,
-or winning/losing validation signals are unavailable, the fixed stop remains
-in place and an email event reports the issue.
+The `/risk` page's **Higher-timeframe SMA filter** uses the selected 1H, 4H,
+or 1D timeframe (default 1H) and SMA period (default 9). The SMA uses completed
+candles from the selected timeframe.
+For each completed strategy-timeframe candle, LONG is approved only when the
+SMA is below that candle's low; SHORT is approved only when it is above that
+candle's high. A value within the candle range, including equality, is
+NEUTRAL. The chart shows these regions, and the same filter gates automatic
+entries and trailing direction when **Allowed side** is `AUTO`. Missing SMA
+history is neutral, so automatic entries are blocked until enough candles are
+available.
 
 The first observed direction establishes a baseline. A transition from a
 direction matching the position to the opposite direction starts OANDA's
@@ -237,8 +200,8 @@ adverse reversal may resume trailing, but only if it tightens that fixed
 level. This avoids closing simply because a timer expired and prevents a
 temporary favorable reversal from leaving an actively moving trailing order.
 The worker checks about every 15 seconds and emits the
-**Trailing volatility direction changed** email event for threshold
-calculation, activation, pause, and resume.
+**Trailing SMA direction changed** email event when the filter changes
+direction, activates, pauses, or resumes trailing.
 
 An existing fixed stop remains in place until an adverse reversal qualifies.
 A trade with no fixed stop receives an emergency fixed stop while waiting.
@@ -246,9 +209,9 @@ If the quote is not tradeable, no protection change is submitted. The
 account-wide **Global Stop Loss** distance defaults to 50 pips; its
 enabled/disabled setting is unchanged. For trades protected by this fixed
 global stop, when executable price comes within 10 pips of the original stop
-and the Daily + hourly filter approves the trade's direction or reports a
-neutral daily position, the stop is moved 15 pips farther from entry once per
-trade. The **Global stop loss extended** email event can be enabled in Email
+and the SMA filter approves the trade's direction or is neutral, the stop is
+moved 15 pips farther from entry once per trade. The **Global stop loss
+extended** email event can be enabled in Email
 delivery settings, and the dashboard marks the updated stop as **Fixed SL ·
 Updated (+15 pips)**.
 

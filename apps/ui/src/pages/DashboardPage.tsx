@@ -1,6 +1,6 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getRiskConfig, getSetupStatus, getTradePriceHistory, getVolatilitySideAnalysis, modifyManualPosition, modifyPendingOrder, setAutoExecution, setFastTrade, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade, type TradePriceHistory } from '../api/mockApi'
+import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getRiskConfig, getSetupStatus, getTradePriceHistory, getSmaFilterAnalysis, modifyManualPosition, modifyPendingOrder, setAutoExecution, setFastTrade, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade, type TradePriceHistory } from '../api/mockApi'
 import type { AccountPerformancePoint } from '../types'
 import { convertTrailingStopPipsToDistance, validateTrailingStopInput } from '../utils/trailingStopLoss'
 import { useForexSocket } from '../hooks/useForexSocket'
@@ -587,15 +587,15 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
         ? `⏳ Waiting for the configured profit buffer (${activationOffset}); current favorable move: ${profit}. Historical peak data is unavailable, so the near-high rule has not been applied.`
         : `⏳ Waiting for the configured profit buffer (${activationOffset}); current favorable move: ${profit}.`
     case 'loss_trailing_active':
-      return `🛡️ Daily + hourly filter approves ${approvedSide ?? oppositeSide}, opposite this ${tradeSide} trade. Broker trailing is active (${gap}); still open until its stop is reached.${stopText}`
+      return `🛡️ SMA filter approves ${approvedSide ?? oppositeSide}, opposite this ${tradeSide} trade. Broker trailing is active (${gap}); still open until its stop is reached.${stopText}`
     case 'existing_trailing_active':
       return `🛡️ Broker trailing is active (${gap}); this trade remains open until price reaches its stop.${stopText}`
     case 'loss_filter_disabled':
-      return '⚠️ Loss trailing is waiting because this pair is not using the AUTO Daily + hourly filter.'
+      return '⚠️ Loss trailing is waiting because this pair is not using the AUTO SMA filter.'
     case 'loss_filter_unavailable':
-      return '⚠️ Loss trailing is waiting because the Pair Daily + hourly filter is unavailable.'
+      return '⚠️ Loss trailing is waiting because the Pair SMA filter is unavailable.'
     case 'loss_waiting_approval':
-      return `⏳ No unique Daily + hourly direction is approved; waiting for ${oppositeSide} approval before trailing this losing trade.`
+      return `⏳ The SMA filter is NEUTRAL; waiting for ${oppositeSide} approval before trailing this losing trade.`
     case 'loss_waiting_reversal':
       return `⏳ ${approvedSide ?? tradeSide} entries are still approved; waiting for the filter to switch to ${oppositeSide} before trailing this losing trade.`
     case 'loss_limit_exceeded':
@@ -775,26 +775,23 @@ export function DashboardPage() {
   })
   const fastTradeEnabled = fastTradeSelected ?? autoExecution?.fastTradeEnabled ?? false
   const pairStatuses = autoExecution?.pairStatuses ?? []
-  const pairAutoSideQueries = useQueries({
+  const pairSmaFilterQueries = useQueries({
     queries: pairStatuses.map(({ pair }) => ({
-      queryKey: ['dashboard-pair-auto-side', pair],
+      queryKey: ['dashboard-pair-sma-filter', pair],
       queryFn: async () => {
         const riskConfig = await getRiskConfig(pair)
         if (riskConfig.side !== 'AUTO') return null
-        return getVolatilitySideAnalysis(
+        const pairKey = pair.replace(/\//g, '_').toUpperCase()
+        const timeframe = setupQuery.data?.pairTimeframes[pairKey] ?? '15m'
+        return getSmaFilterAnalysis(
           pair,
-          {
-            dailyLongMin: riskConfig.autoSideDailyLongMinPercent,
-            dailyLongMax: riskConfig.autoSideDailyLongMaxPercent,
-            dailyShortMin: riskConfig.autoSideDailyShortMinPercent,
-            dailyShortMax: riskConfig.autoSideDailyShortMaxPercent,
-            hourlyLongMin: riskConfig.autoSideHourlyLongMinPercent,
-            hourlyLongMax: riskConfig.autoSideHourlyLongMaxPercent,
-            hourlyShortMin: riskConfig.autoSideHourlyShortMinPercent,
-            hourlyShortMax: riskConfig.autoSideHourlyShortMaxPercent,
-          },
+          timeframe,
+          100,
+          riskConfig.smaFilterTimeframe,
+          riskConfig.smaFilterPeriod,
         )
       },
+      enabled: Boolean(setupQuery.data),
       refetchInterval: 15000,
       staleTime: 0,
       refetchOnWindowFocus: false,
@@ -1904,7 +1901,7 @@ export function DashboardPage() {
               </div>
               <div className="strategy-pair-status-list" aria-live="polite">
                 {pairStatuses.map((pair, index) => {
-                  const pairAutoSideQuery = pairAutoSideQueries[index]
+                  const pairSmaFilterQuery = pairSmaFilterQueries[index]
                   const openSides = [...new Set(
                     (positionsQuery.data?.open ?? [])
                       .filter((position) => (
@@ -1924,7 +1921,7 @@ export function DashboardPage() {
                           {pair.status === 'running' ? 'Running' : 'Stopped'}
                         </span>
                       </div>
-                      {(openSides.length > 0 || pairAutoSideQuery?.data || pairAutoSideQuery?.isError) && (
+                      {(openSides.length > 0 || pairSmaFilterQuery?.data || pairSmaFilterQuery?.isError) && (
                         <div className="strategy-pair-live-details">
                           {openSides.length > 0 && (
                             <div className="strategy-pair-live-detail">
@@ -1934,20 +1931,20 @@ export function DashboardPage() {
                               </strong>
                             </div>
                           )}
-                          {pairAutoSideQuery?.data && (
+                          {pairSmaFilterQuery?.data && (
                             <div className="strategy-pair-live-detail">
-                              <span>Daily + hourly filter</span>
-                              <strong className={`strategy-pair-approval${pairAutoSideQuery.data.approvedSide ? ` ${pairAutoSideQuery.data.approvedSide.toLowerCase()}` : ' no-direction'}`}>
-                                {pairAutoSideQuery.data.approvedSide
-                                  ? `${pairAutoSideQuery.data.approvedSide} entries approved`
-                                  : 'No unique direction currently meets both thresholds'}
+                              <span>SMA filter · {pairSmaFilterQuery.data.filterTimeframe}({pairSmaFilterQuery.data.smaPeriod})</span>
+                              <strong className={`strategy-pair-approval${pairSmaFilterQuery.data.currentSide !== 'NEUTRAL' ? ` ${pairSmaFilterQuery.data.currentSide.toLowerCase()}` : ' no-direction'}`}>
+                                {pairSmaFilterQuery.data.currentSide === 'NEUTRAL'
+                                  ? 'NEUTRAL · no direction approved'
+                                  : `${pairSmaFilterQuery.data.currentSide} entries approved`}
                               </strong>
                             </div>
                           )}
-                          {pairAutoSideQuery?.isError && (
+                          {pairSmaFilterQuery?.isError && (
                             <small className="strategy-pair-live-error" role="alert">
-                              Side/filter status unavailable: {pairAutoSideQuery.error instanceof Error
-                                ? pairAutoSideQuery.error.message
+                              SMA filter status unavailable: {pairSmaFilterQuery.error instanceof Error
+                                ? pairSmaFilterQuery.error.message
                                 : 'Unknown error'}
                             </small>
                           )}
@@ -2389,10 +2386,10 @@ export function DashboardPage() {
             <h3>Close {closeTarget.symbol} {closeTarget.side}?</h3>
             {Number(closeTarget.pnl) < 0 && (
               <>
-                <p>This position is currently losing ({closeTarget.pnl}). Keep it open to wait for the Pair Daily + hourly filter to approve the opposite direction and activate trailing protection, or close it at the broker’s current market price.</p>
+                <p>This position is currently losing ({closeTarget.pnl}). Keep it open to wait for the Pair SMA filter to approve the opposite direction and activate trailing protection, or close it at the broker’s current market price.</p>
                 <label className="trailing-recovery-option">
                   <input type="checkbox" checked={closeFollowEnabled} onChange={(event) => setCloseFollowEnabled(event.target.checked)} />
-                  <span>Wait for Pair Daily + hourly reversal and trail <small>(enabled by default)</small></span>
+                  <span>Wait for Pair SMA reversal and trail <small>(enabled by default)</small></span>
                 </label>
               </>
             )}

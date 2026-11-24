@@ -10,16 +10,17 @@ from typing import Any
 
 import pandas as pd
 
-from freqtrade.forex.auto_side import (
-    analyze_volatility_side,
-    resolve_auto_side_thresholds,
-)
 from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.market_calendar import instrument_schedule
 from freqtrade.forex.market_hours import market_schedule
 from freqtrade.forex.models import OandaHomeConversion, OandaInstrument, OandaPrice
 from freqtrade.forex.oanda import OandaAPIError, OandaClient, OandaMarketNotTradeableError
 from freqtrade.forex.risk import units_for_fixed_risk
+from freqtrade.forex.sma_filter import (
+    analyze_sma_filter,
+    required_filter_candle_count,
+    sma_filter_settings,
+)
 from freqtrade.forex.strategy_execution import (
     FreqtradeStrategyAdapter,
     approved_stop_distance_pips,
@@ -670,7 +671,7 @@ class OandaAutoStrategyExecutor:
             side,
             risk,
             str(last_candle["close"]),
-            price.midpoint,
+            candles.tail(1),
         )
         if side_rejection is not None:
             self._mark_processed(instrument, candle_time)
@@ -812,92 +813,47 @@ class OandaAutoStrategyExecutor:
         side: str,
         risk: dict[str, Any],
         signal_price: str,
-        live_price: Decimal,
+        primary_candles: pd.DataFrame,
     ) -> dict[str, object] | None:
         allowed_side = str(risk.get("side", "NONE")).upper()
         if allowed_side == "AUTO":
-            thresholds = resolve_auto_side_thresholds(risk)
-            daily_candles = _candle_frame(
-                await self.client.get_candles(instrument, "D", count=30)
+            filter_timeframe, period = sma_filter_settings(risk)
+            filter_count = required_filter_candle_count(
+                timeframe,
+                filter_timeframe,
+                period,
+                1,
             )
-            hourly_candles = _candle_frame(
-                await self.client.get_candles(instrument, "H1", count=500)
+            filter_raw = await self.client.get_candles(
+                instrument,
+                filter_timeframe,
+                count=filter_count,
             )
-            analysis = analyze_volatility_side(
-                daily_candles,
-                hourly_candles,
-                float(live_price),
-                risk.get("autoSideDailyThresholdPercent", 0),
-                risk.get("autoSideHourlyThresholdPercent", 100),
-                daily_long_min=thresholds["dailyLongMinPercent"],
-                daily_long_max=thresholds["dailyLongMaxPercent"],
-                daily_short_min=thresholds["dailyShortMinPercent"],
-                daily_short_max=thresholds["dailyShortMaxPercent"],
-                hourly_long_min=thresholds["hourlyLongMinPercent"],
-                hourly_long_max=thresholds["hourlyLongMaxPercent"],
-                hourly_short_min=thresholds["hourlyShortMinPercent"],
-                hourly_short_max=thresholds["hourlyShortMaxPercent"],
+            filter_candles = _candle_frame(
+                [candle for candle in filter_raw if candle.complete]
             )
-            approved_side = analysis["approvedSide"]
+            analysis = analyze_sma_filter(
+                primary_candles,
+                filter_candles,
+                timeframe,
+                filter_timeframe,
+                period,
+            )
+            approved_side = analysis["currentSide"]
             if approved_side == side.upper():
                 return None
-            daily_position = analysis["dailyPositionPercent"]
-            hourly_position = analysis["hourlyPositionPercent"]
-            daily_trend_state = analysis["dailyTrendState"]
-            hourly_trend_state = analysis["hourlyTrendState"]
-            daily_trend_score = analysis["dailyTrendScore"]
-            hourly_trend_score = analysis["hourlyTrendScore"]
-            daily_is_neutral = analysis["dailyIsNeutral"]
-            hourly_is_neutral = analysis["hourlyIsNeutral"]
-            daily_min = thresholds[
-                "dailyLongMinPercent" if side == "long" else "dailyShortMinPercent"
-            ]
-            daily_max = thresholds[
-                "dailyLongMaxPercent" if side == "long" else "dailyShortMaxPercent"
-            ]
-            hourly_min = thresholds[
-                "hourlyLongMinPercent" if side == "long" else "hourlyShortMinPercent"
-            ]
-            hourly_max = thresholds[
-                "hourlyLongMaxPercent" if side == "long" else "hourlyShortMaxPercent"
-            ]
-            if daily_trend_state == "NEUTRAL":
-                details = (
-                    "Daily trend is NEUTRAL"
-                    if daily_trend_score is None
-                    else f"Daily EMA(20) slope/ATR is neutral ({daily_trend_score:.3f})"
-                )
-            elif hourly_trend_state == "NEUTRAL":
-                details = (
-                    "Hourly trend is NEUTRAL"
-                    if hourly_trend_score is None
-                    else f"Hourly EMA(20) slope/ATR is neutral ({hourly_trend_score:.3f})"
-                )
-            elif daily_trend_state != hourly_trend_state:
-                details = (
-                    f"Daily trend is {daily_trend_state} "
-                    f"({daily_trend_score:.3f}) but hourly trend is "
-                    f"{hourly_trend_state} ({hourly_trend_score:.3f})"
-                )
-            elif daily_is_neutral and daily_position is not None:
-                details = (
-                    f"Daily {daily_position:.1f}% is neutral because "
-                    "LONG and SHORT conditions overlap"
-                )
-            elif hourly_is_neutral and hourly_position is not None:
-                details = (
-                    f"Hourly {hourly_position:.1f}% is neutral because "
-                    "LONG and SHORT conditions overlap"
-                )
-            elif daily_position is not None and hourly_position is not None:
-                details = (
-                    f"Daily {daily_position:.1f}% must be "
-                    f"> {daily_min:.1f}% and < {daily_max:.1f}% "
-                    f"and hourly {hourly_position:.1f}% must be "
-                    f"> {hourly_min:.1f}% and < {hourly_max:.1f}%"
-                )
-            else:
-                details = "Daily or hourly price position is unavailable"
+            primary_candle = (
+                primary_candles.iloc[-1] if not primary_candles.empty else None
+            )
+            primary_high = float(primary_candle["high"]) if primary_candle is not None else None
+            primary_low = float(primary_candle["low"]) if primary_candle is not None else None
+            current_sma = analysis["currentSma"]
+            details = (
+                f"SMA({period}) on {filter_timeframe} is unavailable"
+                if current_sma is None
+                else f"SMA({period}) on {filter_timeframe} is {current_sma:.8g}; "
+                f"the primary candle range is {primary_low:.8g}–{primary_high:.8g}"
+            )
             return {
                 "pair": pair,
                 "timeframe": timeframe,
@@ -905,33 +861,16 @@ class OandaAutoStrategyExecutor:
                 "candleTime": candle_time,
                 "signalPrice": signal_price,
                 "status": "blocked",
-                "autoSideRejected": True,
+                "smaFilterRejected": True,
                 "approvedSide": approved_side,
-                "autoSideDailyTrendState": daily_trend_state,
-                "autoSideDailyTrendScore": daily_trend_score,
-                "autoSideHourlyTrendState": hourly_trend_state,
-                "autoSideHourlyTrendScore": hourly_trend_score,
-                "autoSideDailyPositionPercent": daily_position,
-                "autoSideHourlyPositionPercent": hourly_position,
-                "autoSideDailyThresholdPercent": risk.get("autoSideDailyThresholdPercent", 0),
-                "autoSideHourlyThresholdPercent": risk.get("autoSideHourlyThresholdPercent", 100),
-                "autoSideDailyLongMinPercent": thresholds["dailyLongMinPercent"],
-                "autoSideDailyLongMaxPercent": thresholds["dailyLongMaxPercent"],
-                "autoSideDailyShortMinPercent": thresholds["dailyShortMinPercent"],
-                "autoSideDailyShortMaxPercent": thresholds["dailyShortMaxPercent"],
-                "autoSideHourlyLongMinPercent": thresholds["hourlyLongMinPercent"],
-                "autoSideHourlyLongMaxPercent": thresholds["hourlyLongMaxPercent"],
-                "autoSideHourlyShortMinPercent": thresholds["hourlyShortMinPercent"],
-                "autoSideHourlyShortMaxPercent": thresholds["hourlyShortMaxPercent"],
+                "filterTimeframe": filter_timeframe,
+                "smaPeriod": period,
+                "currentSma": current_sma,
+                "primaryHigh": primary_high,
+                "primaryLow": primary_low,
                 "reason": (
-                    f"{pair} Auto side rejected {side} entry: {details}; "
-                    + (
-                        "Daily overlap is neutral, so no direction is approved."
-                        if daily_is_neutral
-                        else "Hourly overlap is neutral, so no direction is approved."
-                        if hourly_is_neutral
-                        else f"{approved_side or 'no unique direction'} is approved."
-                    )
+                    f"{pair} SMA filter rejected {side} entry: {details}; "
+                    f"{approved_side} is currently approved."
                 ),
             }
         if allowed_side not in {"BOTH", side.upper()}:

@@ -24,10 +24,10 @@ const emailEventDetails: Record<EmailNotificationEvent, { icon: string; title: s
     title: 'Trade blocked or not filled',
     description: 'Failed automatic entries/exits with the broker or risk-policy reason. Closed-market and holiday skips are never emailed.',
   },
-  auto_side_rejected: {
+  sma_filter_rejected: {
     icon: '🧭',
-    title: 'Auto side rejected a signal',
-    description: 'An automatic entry was blocked because the daily and hourly volatility positions did not approve its direction.',
+    title: 'SMA filter rejected a signal',
+    description: 'An automatic entry was blocked because the selected higher-timeframe SMA did not approve its direction.',
   },
   auto_execution_error: {
     icon: '🚨',
@@ -61,13 +61,13 @@ const emailEventDetails: Record<EmailNotificationEvent, { icon: string; title: s
   },
   trailing_direction_changed: {
     icon: '🧭',
-    title: 'Trailing volatility direction changed',
-    description: 'Automatic threshold calculation and trailing activation, pause, or resume when the daily/hourly filter changes direction.',
+    title: 'Trailing SMA direction changed',
+    description: 'Trailing activation, pause, or resume when the selected higher-timeframe SMA filter changes direction.',
   },
   global_stop_loss_extended: {
     icon: '🛡️',
     title: 'Global stop loss extended',
-    description: 'A global fixed stop was extended once by 15 pips near its level when the volatility filter was aligned or neutral.',
+    description: 'A global fixed stop was extended once by 15 pips near its level when the SMA filter was aligned or neutral.',
   },
 }
 
@@ -76,7 +76,7 @@ function emptyEmailEvents(): Record<EmailNotificationEvent, boolean> {
     auto_trade_opened: false,
     auto_trade_closed: false,
     auto_trade_failed: false,
-    auto_side_rejected: true,
+    sma_filter_rejected: true,
     auto_execution_error: false,
     auto_hyperopt_started: false,
     auto_hyperopt_completed: false,

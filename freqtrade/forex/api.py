@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
-import html
 import json
 import logging
 import math
@@ -41,12 +40,6 @@ from freqtrade.forex.auto_execution import (
     apply_fast_trade,
     fast_trade_due_at,
     prepare_for_market_close,
-)
-from freqtrade.forex.auto_side import (
-    analyze_volatility_side,
-    resolve_auto_side_threshold_search_bounds,
-    resolve_auto_side_thresholds,
-    validate_volatility_threshold,
 )
 from freqtrade.forex.backtest import ForexBacktester
 from freqtrade.forex.config import (
@@ -85,7 +78,7 @@ from freqtrade.forex.market_calendar import (
     set_active_calendar,
 )
 from freqtrade.forex.market_hours import market_open_cooldown, market_schedule
-from freqtrade.forex.models import OandaCandle, OandaEnvironment, OandaInstrument, OandaPrice
+from freqtrade.forex.models import OandaCandle, OandaEnvironment, OandaInstrument
 from freqtrade.forex.mtf.strategy import normalize_mtf_filter
 from freqtrade.forex.oanda import (
     ORDER_REJECTION_TRANSACTION_TYPES,
@@ -95,6 +88,15 @@ from freqtrade.forex.oanda import (
     discover_oanda_accounts,
 )
 from freqtrade.forex.provider import OandaMarketDataProvider
+from freqtrade.forex.sma_filter import (
+    DEFAULT_FILTER_TIMEFRAME,
+    DEFAULT_SMA_PERIOD,
+    analyze_sma_filter,
+    required_filter_candle_count,
+    sma_filter_settings,
+    validate_filter_timeframe,
+    validate_sma_period,
+)
 from freqtrade.forex.strategy_catalog import discover_strategy_files, validate_strategy_upload
 from freqtrade.forex.strategy_execution import (
     FreqtradeStrategyAdapter,
@@ -1459,74 +1461,28 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 for saved_pair, config in saved_configs.items():
                     normalized_saved_pair = str(saved_pair).replace("_", "/").upper()
                     saved_config = dict(config)
-                    if saved_config.get("source") == "default-policy":
-                        saved_config["autoSideDailyThresholdPercent"] = 0
-                        saved_config["autoSideHourlyThresholdPercent"] = 100
-                        saved_config["autoSideDailyLongMinPercent"] = 0
-                        saved_config["autoSideDailyLongMaxPercent"] = 100
-                        saved_config["autoSideDailyShortMinPercent"] = 0
-                        saved_config["autoSideDailyShortMaxPercent"] = 100
-                        saved_config["autoSideHourlyLongMinPercent"] = 100
-                        saved_config["autoSideHourlyLongMaxPercent"] = 100
-                        saved_config["autoSideHourlyShortMinPercent"] = 0
-                        saved_config["autoSideHourlyShortMaxPercent"] = 0
-                    else:
-                        migrated_thresholds = resolve_auto_side_thresholds(saved_config)
-                        saved_config["autoSideDailyLongMinPercent"] = (
-                            migrated_thresholds["dailyLongMinPercent"]
+                    for key in tuple(saved_config):
+                        if key.startswith("autoSide"):
+                            saved_config.pop(key)
+                    try:
+                        saved_config["smaFilterTimeframe"] = validate_filter_timeframe(
+                            saved_config.get(
+                                "smaFilterTimeframe", DEFAULT_FILTER_TIMEFRAME
+                            )
                         )
-                        saved_config["autoSideDailyLongMaxPercent"] = (
-                            migrated_thresholds["dailyLongMaxPercent"]
+                        saved_config["smaFilterPeriod"] = validate_sma_period(
+                            saved_config.get("smaFilterPeriod", DEFAULT_SMA_PERIOD)
                         )
-                        saved_config["autoSideDailyShortMinPercent"] = (
-                            migrated_thresholds["dailyShortMinPercent"]
-                        )
-                        saved_config["autoSideDailyShortMaxPercent"] = (
-                            migrated_thresholds["dailyShortMaxPercent"]
-                        )
-                        saved_config["autoSideHourlyLongMinPercent"] = (
-                            migrated_thresholds["hourlyLongMinPercent"]
-                        )
-                        saved_config["autoSideHourlyLongMaxPercent"] = (
-                            migrated_thresholds["hourlyLongMaxPercent"]
-                        )
-                        saved_config["autoSideHourlyShortMinPercent"] = (
-                            migrated_thresholds["hourlyShortMinPercent"]
-                        )
-                        saved_config["autoSideHourlyShortMaxPercent"] = (
-                            migrated_thresholds["hourlyShortMaxPercent"]
-                        )
-                    search_bounds = resolve_auto_side_threshold_search_bounds(saved_config)
-                    for threshold_key, bounds in search_bounds.items():
-                        config_key = (
-                            f"autoSide{threshold_key[0].upper()}{threshold_key[1:]}Range"
-                        )
-                        saved_config[f"{config_key}MinPercent"] = bounds["minPercent"]
-                        saved_config[f"{config_key}MaxPercent"] = bounds["maxPercent"]
+                    except ValueError as exc:
+                        raise HTTPException(
+                            status_code=500,
+                            detail=f"Persisted SMA filter settings are invalid: {exc}",
+                        ) from exc
                     if (
                         saved_config.get("source") == "default-policy"
                         and str(saved_config.get("side", "")).upper() == "NONE"
                     ):
                         saved_config["side"] = "BOTH"
-                    legacy_daily_search_bounds = {
-                        "dailyLongMin": (80, 90),
-                        "dailyLongMax": (90, 100),
-                        "dailyShortMin": (0, 10),
-                        "dailyShortMax": (10, 20),
-                    }
-                    if all(
-                        saved_config.get(
-                            f"autoSide{key[0].upper()}{key[1:]}RangeMinPercent"
-                        ) == minimum
-                        and saved_config.get(
-                            f"autoSide{key[0].upper()}{key[1:]}RangeMaxPercent"
-                        ) == maximum
-                        for key, (minimum, maximum) in legacy_daily_search_bounds.items()
-                    ):
-                        for key in legacy_daily_search_bounds:
-                            config_key = f"autoSide{key[0].upper()}{key[1:]}Range"
-                            saved_config[f"{config_key}MinPercent"] = 0
-                            saved_config[f"{config_key}MaxPercent"] = 100
                     RISK_CONFIG_BY_PAIR[normalized_saved_pair] = saved_config
             risk_config_state_loaded = True
         normalized = pair.replace("_", "/").upper()
@@ -1536,32 +1492,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxExposure": "10",
             "maxExposureMode": "margin_percent",
             "side": "BOTH",
-            "autoSideDailyThresholdPercent": 0,
-            "autoSideHourlyThresholdPercent": 100,
-            "autoSideDailyLongMinPercent": 0,
-            "autoSideDailyLongMaxPercent": 100,
-            "autoSideDailyShortMinPercent": 0,
-            "autoSideDailyShortMaxPercent": 100,
-            "autoSideHourlyLongMinPercent": 100,
-            "autoSideHourlyLongMaxPercent": 100,
-            "autoSideHourlyShortMinPercent": 0,
-            "autoSideHourlyShortMaxPercent": 0,
-            "autoSideDailyLongMinRangeMinPercent": 0,
-            "autoSideDailyLongMinRangeMaxPercent": 100,
-            "autoSideDailyLongMaxRangeMinPercent": 0,
-            "autoSideDailyLongMaxRangeMaxPercent": 100,
-            "autoSideDailyShortMinRangeMinPercent": 0,
-            "autoSideDailyShortMinRangeMaxPercent": 100,
-            "autoSideDailyShortMaxRangeMinPercent": 0,
-            "autoSideDailyShortMaxRangeMaxPercent": 100,
-            "autoSideHourlyLongMinRangeMinPercent": 0,
-            "autoSideHourlyLongMinRangeMaxPercent": 100,
-            "autoSideHourlyLongMaxRangeMinPercent": 0,
-            "autoSideHourlyLongMaxRangeMaxPercent": 100,
-            "autoSideHourlyShortMinRangeMinPercent": 0,
-            "autoSideHourlyShortMinRangeMaxPercent": 100,
-            "autoSideHourlyShortMaxRangeMinPercent": 0,
-            "autoSideHourlyShortMaxRangeMaxPercent": 100,
+            "smaFilterTimeframe": DEFAULT_FILTER_TIMEFRAME,
+            "smaFilterPeriod": DEFAULT_SMA_PERIOD,
             "stopLoss": None,
             "stopLossMode": "price",
             "trailingProfitBufferPips": "3",
@@ -1578,9 +1510,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         config.pop("units", None)
         config.pop("riskBudget", None)
         config.pop("riskBudgetMode", None)
-        config.pop("autoSideTimeframe", None)
-        config.pop("autoSideH1Length", None)
-        config.pop("autoSideH4Length", None)
+        for key in tuple(config):
+            if key.startswith("autoSide"):
+                config.pop(key)
         if isinstance(config["maxExposure"], str):
             config["maxExposure"] = (
                 config["maxExposure"].replace("$", "").replace(",", "").replace("%", "").strip()
@@ -1942,10 +1874,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 )
             elif str(risk.get("side", "")).upper() == "AUTO":
                 try:
-                    resolve_auto_side_thresholds(risk)
+                    sma_filter_settings(risk)
                 except ValueError:
                     issues.append(
-                        f"Configure valid 0–100% Auto side thresholds for {pair}"
+                        f"Configure a valid SMA filter timeframe and period for {pair}"
                     )
             if not risk.get("maxExposure"):
                 issues.append(f"Configure maximum exposure for {pair}")
@@ -2141,28 +2073,19 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 "Time": state["lastCycleAt"],
                             },
                         )
-                    elif status == "blocked" and result.get("autoSideRejected") is True:
-                        daily_position = result.get("autoSideDailyPositionPercent")
-                        hourly_position = result.get("autoSideHourlyPositionPercent")
+                    elif status == "blocked" and result.get("smaFilterRejected") is True:
                         queue_email_notification(
-                            "auto_side_rejected",
-                            "Auto side rejected a trade signal",
+                            "sma_filter_rejected",
+                            "SMA filter rejected a trade signal",
                             {
                                 "Pair": result.get("pair", "—"),
                                 "Signal": result.get("signal", "—"),
-                                "Daily position": (
-                                    f"{daily_position:.1f}%"
-                                    if isinstance(daily_position, (int, float))
-                                    else "Unavailable"
-                                ),
-                                "Hourly position": (
-                                    f"{hourly_position:.1f}%"
-                                    if isinstance(hourly_position, (int, float))
-                                    else "Unavailable"
-                                ),
+                                "Filter timeframe": result.get("filterTimeframe", "—"),
+                                "SMA period": result.get("smaPeriod", "—"),
+                                "SMA value": result.get("currentSma", "Unavailable"),
                                 "Reason": result.get(
                                     "reason",
-                                    "The daily and hourly volatility thresholds did not approve the signal.",
+                                    "The higher-timeframe SMA filter did not approve the signal.",
                                 ),
                                 "Time": state["lastCycleAt"],
                             },
@@ -3875,127 +3798,33 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     async def risk_config(pair: str = "EUR/USD") -> dict:
         return effective_risk_config_for_pair(pair)
 
-    @app.get("/api/v1/account/risk/auto-side")
-    async def risk_auto_side(
+    @app.get("/api/v1/account/risk/sma-filter")
+    async def risk_sma_filter(
         pair: str = "EUR/USD",
-        daily_threshold_percent: float | None = None,
-        hourly_threshold_percent: float | None = None,
-        daily_long_min_percent: float | None = None,
-        daily_long_max_percent: float | None = None,
-        daily_short_min_percent: float | None = None,
-        daily_short_max_percent: float | None = None,
-        hourly_long_min_percent: float | None = None,
-        hourly_long_max_percent: float | None = None,
-        hourly_short_min_percent: float | None = None,
-        hourly_short_max_percent: float | None = None,
+        timeframe: str = "15m",
+        count: int = Query(default=500, ge=1, le=5000),
+        filter_timeframe: str | None = None,
+        sma_period: int | None = Query(default=None, ge=1, le=500),
     ) -> dict:
         normalized_pair = normalize_pair(pair)
         instrument = normalized_pair.replace("/", "_")
         risk = risk_config_for_pair(normalized_pair)
         try:
-            configured_thresholds = resolve_auto_side_thresholds(risk)
-            daily_threshold = validate_volatility_threshold(
-                daily_threshold_percent
-                if daily_threshold_percent is not None
-                else risk.get("autoSideDailyThresholdPercent", 0),
-                "Daily threshold",
+            configured_timeframe, configured_period = sma_filter_settings(risk)
+            selected_filter_timeframe = validate_filter_timeframe(
+                filter_timeframe or configured_timeframe
             )
-            hourly_threshold = validate_volatility_threshold(
-                hourly_threshold_percent
-                if hourly_threshold_percent is not None
-                else risk.get("autoSideHourlyThresholdPercent", 100),
-                "Hourly threshold",
+            selected_period = validate_sma_period(
+                sma_period if sma_period is not None else configured_period
             )
-            daily_long_min = (
-                validate_volatility_threshold(
-                    daily_long_min_percent,
-                    "Daily LONG minimum",
-                )
-                if daily_long_min_percent is not None
-                else daily_threshold
-                if daily_threshold_percent is not None
-                else configured_thresholds["dailyLongMinPercent"]
+            normalized_primary_timeframe = freqtrade_timeframe(timeframe)
+            primary_granularity = oanda_granularity(normalized_primary_timeframe)
+            filter_count = required_filter_candle_count(
+                normalized_primary_timeframe,
+                selected_filter_timeframe,
+                selected_period,
+                count,
             )
-            daily_long_max = (
-                validate_volatility_threshold(
-                    daily_long_max_percent,
-                    "Daily LONG maximum",
-                )
-                if daily_long_max_percent is not None
-                else configured_thresholds["dailyLongMaxPercent"]
-            )
-            daily_short_min = (
-                validate_volatility_threshold(
-                    daily_short_min_percent,
-                    "Daily SHORT minimum",
-                )
-                if daily_short_min_percent is not None
-                else configured_thresholds["dailyShortMinPercent"]
-            )
-            daily_short_max = (
-                validate_volatility_threshold(
-                    daily_short_max_percent,
-                    "Daily SHORT maximum",
-                )
-                if daily_short_max_percent is not None
-                else 100 - daily_threshold
-                if daily_threshold_percent is not None
-                else configured_thresholds["dailyShortMaxPercent"]
-            )
-            hourly_long_min = (
-                validate_volatility_threshold(
-                    hourly_long_min_percent,
-                    "Hourly LONG minimum",
-                )
-                if hourly_long_min_percent is not None
-                else hourly_threshold
-                if hourly_threshold_percent is not None
-                else configured_thresholds["hourlyLongMinPercent"]
-            )
-            hourly_long_max = (
-                validate_volatility_threshold(
-                    hourly_long_max_percent,
-                    "Hourly LONG maximum",
-                )
-                if hourly_long_max_percent is not None
-                else configured_thresholds["hourlyLongMaxPercent"]
-            )
-            hourly_short_min = (
-                validate_volatility_threshold(
-                    hourly_short_min_percent,
-                    "Hourly SHORT minimum",
-                )
-                if hourly_short_min_percent is not None
-                else configured_thresholds["hourlyShortMinPercent"]
-            )
-            hourly_short_max = (
-                validate_volatility_threshold(
-                    hourly_short_max_percent,
-                    "Hourly SHORT maximum",
-                )
-                if hourly_short_max_percent is not None
-                else 100 - hourly_threshold
-                if hourly_threshold_percent is not None
-                else configured_thresholds["hourlyShortMaxPercent"]
-            )
-            request_thresholds = resolve_auto_side_thresholds({
-                "autoSideDailyLongMinPercent": daily_long_min,
-                "autoSideDailyLongMaxPercent": daily_long_max,
-                "autoSideDailyShortMinPercent": daily_short_min,
-                "autoSideDailyShortMaxPercent": daily_short_max,
-                "autoSideHourlyLongMinPercent": hourly_long_min,
-                "autoSideHourlyLongMaxPercent": hourly_long_max,
-                "autoSideHourlyShortMinPercent": hourly_short_min,
-                "autoSideHourlyShortMaxPercent": hourly_short_max,
-            })
-            daily_long_min = request_thresholds["dailyLongMinPercent"]
-            daily_long_max = request_thresholds["dailyLongMaxPercent"]
-            daily_short_min = request_thresholds["dailyShortMinPercent"]
-            daily_short_max = request_thresholds["dailyShortMaxPercent"]
-            hourly_long_min = request_thresholds["hourlyLongMinPercent"]
-            hourly_long_max = request_thresholds["hourlyLongMaxPercent"]
-            hourly_short_min = request_thresholds["hourlyShortMinPercent"]
-            hourly_short_max = request_thresholds["hourlyShortMaxPercent"]
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -4003,7 +3832,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         if not settings.token or not settings.account_id:
             raise HTTPException(
                 status_code=503,
-                detail="Complete and confirm the OANDA account in Setup to refresh Auto side.",
+                detail="Complete and confirm the OANDA account in Setup to load SMA filter data.",
             )
         try:
             async with OandaClient(
@@ -4011,39 +3840,35 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 settings.account_id,
                 environment=settings.environment,
             ) as client:
-                daily_candles = _candle_frame(
-                    await client.get_candles(instrument, "D", count=30)
+                primary_raw = await client.get_candles(
+                    instrument, primary_granularity, count=count
                 )
-                hourly_candles = _candle_frame(
-                    await client.get_candles(instrument, "H1", count=500)
+                filter_raw = await client.get_candles(
+                    instrument,
+                    selected_filter_timeframe,
+                    count=filter_count,
                 )
-                prices = await client.get_prices((instrument,))
-                if not prices:
-                    raise OandaAPIError(
-                        f"OANDA returned no current quote for {normalized_pair}"
-                    )
-                analysis = analyze_volatility_side(
-                    daily_candles,
-                    hourly_candles,
-                    float(prices[0].midpoint),
-                    daily_threshold,
-                    hourly_threshold,
-                    daily_long_min=daily_long_min,
-                    daily_long_max=daily_long_max,
-                    daily_short_min=daily_short_min,
-                    daily_short_max=daily_short_max,
-                    hourly_long_min=hourly_long_min,
-                    hourly_long_max=hourly_long_max,
-                    hourly_short_min=hourly_short_min,
-                    hourly_short_max=hourly_short_max,
+                primary = _candle_frame(
+                    [candle for candle in primary_raw if candle.complete]
+                )
+                higher = _candle_frame(
+                    [candle for candle in filter_raw if candle.complete]
+                )
+                analysis = analyze_sma_filter(
+                    primary,
+                    higher,
+                    normalized_primary_timeframe,
+                    selected_filter_timeframe,
+                    selected_period,
                 )
         except (OandaAPIError, OSError, ValueError) as exc:
             raise HTTPException(
                 status_code=503,
-                detail=f"Auto side volatility analysis unavailable for {normalized_pair}: {exc}",
+                detail=f"SMA filter analysis unavailable for {normalized_pair}: {exc}",
             ) from exc
         return {
             "pair": normalized_pair,
+            "timeframe": normalized_primary_timeframe,
             "checkedAt": datetime.now(UTC).isoformat(),
             **analysis,
         }
@@ -4081,32 +3906,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxExposure",
             "maxExposureMode",
             "side",
-            "autoSideDailyThresholdPercent",
-            "autoSideHourlyThresholdPercent",
-            "autoSideDailyLongMinPercent",
-            "autoSideDailyLongMaxPercent",
-            "autoSideDailyShortMinPercent",
-            "autoSideDailyShortMaxPercent",
-            "autoSideHourlyLongMinPercent",
-            "autoSideHourlyLongMaxPercent",
-            "autoSideHourlyShortMinPercent",
-            "autoSideHourlyShortMaxPercent",
-            "autoSideDailyLongMinRangeMinPercent",
-            "autoSideDailyLongMinRangeMaxPercent",
-            "autoSideDailyLongMaxRangeMinPercent",
-            "autoSideDailyLongMaxRangeMaxPercent",
-            "autoSideDailyShortMinRangeMinPercent",
-            "autoSideDailyShortMinRangeMaxPercent",
-            "autoSideDailyShortMaxRangeMinPercent",
-            "autoSideDailyShortMaxRangeMaxPercent",
-            "autoSideHourlyLongMinRangeMinPercent",
-            "autoSideHourlyLongMinRangeMaxPercent",
-            "autoSideHourlyLongMaxRangeMinPercent",
-            "autoSideHourlyLongMaxRangeMaxPercent",
-            "autoSideHourlyShortMinRangeMinPercent",
-            "autoSideHourlyShortMinRangeMaxPercent",
-            "autoSideHourlyShortMaxRangeMinPercent",
-            "autoSideHourlyShortMaxRangeMaxPercent",
+            "smaFilterTimeframe",
+            "smaFilterPeriod",
             "stopLoss",
             "stopLossMode",
             "takeProfit",
@@ -4134,83 +3935,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 status_code=400,
                 detail="Risk side must be LONG, SHORT, BOTH, NONE, or AUTO",
             )
-        for key in (
-            "autoSideDailyThresholdPercent",
-            "autoSideHourlyThresholdPercent",
-        ):
-            try:
-                candidate[key] = validate_volatility_threshold(candidate[key], key)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-        threshold_range_keys = (
-            "autoSideDailyLongMinPercent",
-            "autoSideDailyLongMaxPercent",
-            "autoSideDailyShortMinPercent",
-            "autoSideDailyShortMaxPercent",
-            "autoSideHourlyLongMinPercent",
-            "autoSideHourlyLongMaxPercent",
-            "autoSideHourlyShortMinPercent",
-            "autoSideHourlyShortMaxPercent",
-        )
-        if not any(key in payload for key in threshold_range_keys):
-            candidate["autoSideDailyLongMinPercent"] = candidate[
-                "autoSideDailyThresholdPercent"
-            ]
-            candidate["autoSideDailyShortMaxPercent"] = (
-                100 - candidate["autoSideDailyThresholdPercent"]
-            )
-            candidate["autoSideHourlyLongMinPercent"] = candidate[
-                "autoSideHourlyThresholdPercent"
-            ]
-            candidate["autoSideHourlyShortMaxPercent"] = (
-                100 - candidate["autoSideHourlyThresholdPercent"]
-            )
         try:
-            resolved_thresholds = resolve_auto_side_thresholds(candidate)
+            candidate["smaFilterTimeframe"] = validate_filter_timeframe(
+                candidate["smaFilterTimeframe"]
+            )
+            candidate["smaFilterPeriod"] = validate_sma_period(
+                candidate["smaFilterPeriod"]
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        candidate["autoSideDailyLongMinPercent"] = (
-            resolved_thresholds["dailyLongMinPercent"]
-        )
-        candidate["autoSideDailyLongMaxPercent"] = (
-            resolved_thresholds["dailyLongMaxPercent"]
-        )
-        candidate["autoSideDailyShortMinPercent"] = (
-            resolved_thresholds["dailyShortMinPercent"]
-        )
-        candidate["autoSideDailyShortMaxPercent"] = (
-            resolved_thresholds["dailyShortMaxPercent"]
-        )
-        candidate["autoSideHourlyLongMinPercent"] = (
-            resolved_thresholds["hourlyLongMinPercent"]
-        )
-        candidate["autoSideHourlyLongMaxPercent"] = (
-            resolved_thresholds["hourlyLongMaxPercent"]
-        )
-        candidate["autoSideHourlyShortMinPercent"] = (
-            resolved_thresholds["hourlyShortMinPercent"]
-        )
-        candidate["autoSideHourlyShortMaxPercent"] = (
-            resolved_thresholds["hourlyShortMaxPercent"]
-        )
-        candidate["autoSideDailyThresholdPercent"] = (
-            candidate["autoSideDailyLongMinPercent"]
-            + 100
-            - candidate["autoSideDailyShortMaxPercent"]
-        ) / 2
-        candidate["autoSideHourlyThresholdPercent"] = (
-            candidate["autoSideHourlyLongMinPercent"]
-            + 100
-            - candidate["autoSideHourlyShortMaxPercent"]
-        ) / 2
-        try:
-            search_bounds = resolve_auto_side_threshold_search_bounds(candidate)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        for threshold_key, bounds in search_bounds.items():
-            config_key = f"autoSide{threshold_key[0].upper()}{threshold_key[1:]}Range"
-            candidate[f"{config_key}MinPercent"] = bounds["minPercent"]
-            candidate[f"{config_key}MaxPercent"] = bounds["maxPercent"]
         if candidate["maxExposureMode"] not in {
             "margin_gbp",
             "margin_percent",
@@ -5861,7 +5594,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "elapsedSeconds": elapsed_seconds,
                 "nextMarketOpenAt": None,
                 "message": (
-                    "The Pair Daily + hourly AUTO filter controls trailing activation. "
+                    "The pair's higher-timeframe SMA filter controls trailing activation. "
                     "It starts on an approved adverse direction while the loss remains below 50 pips."
                 ),
             }
@@ -10855,7 +10588,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         async def trailing_filter_for_instrument(
             client: OandaClient,
             instrument_name: str,
-            quote: OandaPrice,
         ) -> dict[str, object] | None:
             retry_after = app.state.trailing_direction_retry_after.get(
                 instrument_name, 0
@@ -10867,51 +10599,49 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 return {
                     "approvedSide": None,
                     "enabled": False,
-                    "source": "Pair Daily + hourly filter is not set to AUTO",
+                    "source": "Pair SMA filter is not set to AUTO",
                 }
-            daily = completed_candle_frame(
-                await client.get_candles(instrument_name, "D", count=30)
+            filter_timeframe, period = sma_filter_settings(risk)
+            primary_timeframe = str(
+                strategy_config_for_pair(normalize_pair(instrument_name))["timeframe"]
             )
-            hourly = completed_candle_frame(
-                await client.get_candles(instrument_name, "H1", count=500)
+            normalized_primary_timeframe = freqtrade_timeframe(primary_timeframe)
+            primary = completed_candle_frame(
+                await client.get_candles(
+                    instrument_name,
+                    oanda_granularity(normalized_primary_timeframe),
+                    count=2,
+                )
             )
-            analysis = analyze_volatility_side(
-                daily,
-                hourly,
-                float(quote.midpoint),
-                risk.get("autoSideDailyThresholdPercent", 0),
-                risk.get("autoSideHourlyThresholdPercent", 100),
-                daily_long_min=risk.get("autoSideDailyLongMinPercent"),
-                daily_long_max=risk.get("autoSideDailyLongMaxPercent"),
-                daily_short_min=risk.get("autoSideDailyShortMinPercent"),
-                daily_short_max=risk.get("autoSideDailyShortMaxPercent"),
-                hourly_long_min=risk.get("autoSideHourlyLongMinPercent"),
-                hourly_long_max=risk.get("autoSideHourlyLongMaxPercent"),
-                hourly_short_min=risk.get("autoSideHourlyShortMinPercent"),
-                hourly_short_max=risk.get("autoSideHourlyShortMaxPercent"),
+            filter_count = required_filter_candle_count(
+                normalized_primary_timeframe,
+                filter_timeframe,
+                period,
+                2,
+            )
+            higher = completed_candle_frame(
+                await client.get_candles(
+                    instrument_name,
+                    filter_timeframe,
+                    count=filter_count,
+                )
+            )
+            analysis = analyze_sma_filter(
+                primary,
+                higher,
+                normalized_primary_timeframe,
+                filter_timeframe,
+                period,
             )
             app.state.trailing_direction_retry_after.pop(instrument_name, None)
             return {
-                "approvedSide": analysis["approvedSide"],
-                "dailyIsNeutral": analysis["dailyIsNeutral"],
+                "approvedSide": analysis["currentSide"],
+                "isNeutral": analysis["currentSide"] == "NEUTRAL",
                 "enabled": True,
-                "dailyTrendState": analysis["dailyTrendState"],
-                "dailyTrendScore": analysis["dailyTrendScore"],
-                "dailyPositionPercent": analysis["dailyPositionPercent"],
-                "hourlyTrendState": analysis["hourlyTrendState"],
-                "hourlyTrendScore": analysis["hourlyTrendScore"],
-                "hourlyPositionPercent": analysis["hourlyPositionPercent"],
-                "dailyThresholdPercent": analysis["dailyThresholdPercent"],
-                "hourlyThresholdPercent": analysis["hourlyThresholdPercent"],
-                "dailyLongMinPercent": analysis["dailyLongMinPercent"],
-                "dailyLongMaxPercent": analysis["dailyLongMaxPercent"],
-                "dailyShortMinPercent": analysis["dailyShortMinPercent"],
-                "dailyShortMaxPercent": analysis["dailyShortMaxPercent"],
-                "hourlyLongMinPercent": analysis["hourlyLongMinPercent"],
-                "hourlyLongMaxPercent": analysis["hourlyLongMaxPercent"],
-                "hourlyShortMinPercent": analysis["hourlyShortMinPercent"],
-                "hourlyShortMaxPercent": analysis["hourlyShortMaxPercent"],
-                "source": "Pair Daily + hourly filter",
+                "filterTimeframe": filter_timeframe,
+                "smaPeriod": period,
+                "currentSma": analysis["currentSma"],
+                "source": "Pair SMA filter",
             }
 
         async def close_near_peak_profitable_trade(
@@ -11139,7 +10869,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             await trailing_filter_for_instrument(
                                                 client,
                                                 instrument_name,
-                                                quote,
                                             )
                                         )
                                     except (
@@ -11155,14 +10884,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             instrument_name
                                         ] = stdlib_time.monotonic() + 300
                                         logger.warning(
-                                            "Pair Daily + hourly trailing filter unavailable "
+                                            "Pair SMA trailing filter unavailable "
                                             "for %s: %s",
                                             instrument_name,
                                             exc,
                                         )
                                         queue_email_notification(
                                             "trailing_direction_changed",
-                                            "Pair Daily + hourly trailing filter unavailable",
+                                            "Pair SMA trailing filter unavailable",
                                             {
                                                 "Pair": instrument_name.replace("_", "/"),
                                                 "Status": "Existing fixed protection retained",
@@ -11195,7 +10924,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         "side": trade_side,
                                         "phase": initial_phase,
                                         "direction": previous_direction,
-                                        "directionSource": "pair-daily-hourly",
+                                        "directionSource": "pair-sma-filter",
                                         "fixedStopPrice": (
                                             (trade.get("stopLossOrder") or {}).get("price")
                                             if isinstance(trade.get("stopLossOrder"), dict)
@@ -11205,7 +10934,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     }
                                     trade_states[trade_id] = trade_state
                                     persist_trailing_direction_state()
-                                elif trade_state.get("directionSource") != "pair-daily-hourly":
+                                elif trade_state.get("directionSource") != "pair-sma-filter":
                                     trade_state.update({
                                         "instrument": instrument_name,
                                         "side": trade_side,
@@ -11215,7 +10944,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             if trailing_order and current_direction == trade_side
                                             else trade_side
                                         ),
-                                        "directionSource": "pair-daily-hourly",
+                                        "directionSource": "pair-sma-filter",
                                         "fixedStopPrice": (
                                             (trade.get("stopLossOrder") or {}).get("price")
                                             if isinstance(trade.get("stopLossOrder"), dict)
@@ -11235,7 +10964,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         filter_direction=current_direction,
                                         daily_is_neutral=(
                                             isinstance(filter_state, dict)
-                                            and filter_state.get("dailyIsNeutral") is True
+                                            and filter_state.get("isNeutral") is True
                                         ),
                                         already_extended=(
                                             trade_state.get("globalStopLossExtended") is True
@@ -11284,8 +11013,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             "Updated stop price": extended_stop,
                                             "Filter direction": (
                                                 "NEUTRAL"
-                                                if isinstance(filter_state, dict)
-                                                and filter_state.get("dailyIsNeutral") is True
+                                                if                                                 isinstance(filter_state, dict)
+                                                and filter_state.get("isNeutral") is True
                                                 else current_direction
                                             ),
                                             "Time": now.isoformat(),

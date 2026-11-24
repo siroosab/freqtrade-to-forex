@@ -1,10 +1,4 @@
-import { useId, useMemo, useRef, useState } from 'react'
-import type {
-  AutoSideOptimizationProgress,
-  AutoSideOptimizationResult,
-  AutoSideThresholdKey,
-  AutoSideThresholds,
-} from '../utils/autoSideCalculator'
+import { useMemo, useRef, useState } from 'react'
 
 const MAX_ZOOM_LEVEL = 9
 
@@ -20,28 +14,19 @@ type ChartSignal = {
   repeat?: boolean
 }
 type ChartTrade = { time?: string; createdAt?: string; side: 'BUY' | 'SELL'; price?: number; pnl?: string; source?: string; markerType: 'entry' | 'exit' }
-type ChartApprovalZone = {
-  side: 'LONG' | 'SHORT'
+type ChartSmaFilterZone = {
+  side: 'LONG' | 'SHORT' | 'NEUTRAL'
   startTime: string
   endTime: string
 }
-type ChartNeutralZone = {
-  side: 'NEUTRAL'
-  startTime: string
+type ChartSmaFilterPoint = {
+  time: string
   endTime: string
+  sma: number | null
+  side: 'LONG' | 'SHORT' | 'NEUTRAL'
 }
 export type StrategyChartIndicator = { panel: 'overlay' | 'lower'; values: Array<number | null> }
 export type PriceGuide = { id: string; label: string; value: number; color: string }
-export type VolatilityPosition = {
-  time: string
-  dailyPositionPercent: number | null
-  hourlyPositionPercent: number | null
-  dailyTrendState: 'UP' | 'DOWN' | 'NEUTRAL'
-  dailyTrendScore: number | null
-  hourlyTrendState: 'UP' | 'DOWN' | 'NEUTRAL'
-  hourlyTrendScore: number | null
-}
-
 export type ForexChartData = {
   pair: string
   timeframe: string
@@ -92,18 +77,9 @@ export function ForexChart({
   selectedIndicators = [],
   large = false,
   priceGuides = [],
-  approvalZones = [],
-  dailyPermissionZones = [],
-  dailyNeutralZones = [],
-  hourlyPermissionZones = [],
-  autoSideThresholds,
-  autoSidePositions,
-  volatilityPositionHistory,
-  onAutoSideThresholdChange,
-  onAutoSideCalculate,
-  onAutoSideApplySuggestion,
-  autoSideSuggestionApplied = false,
-  autoSideCalculation,
+  smaFilter,
+  onSmaFilterTimeframeChange,
+  onSmaFilterPeriodChange,
   activePriceGuide,
   onPriceGuideChange,
   height: chartHeight,
@@ -113,30 +89,16 @@ export function ForexChart({
   selectedIndicators?: string[]
   large?: boolean
   priceGuides?: PriceGuide[]
-  approvalZones?: ChartApprovalZone[]
-  dailyPermissionZones?: ChartApprovalZone[]
-  dailyNeutralZones?: ChartNeutralZone[]
-  hourlyPermissionZones?: ChartApprovalZone[]
-  autoSideThresholds?: AutoSideThresholds
-  autoSidePositions?: {
-    daily: number | null
-    hourly: number | null
-    approvedSide: 'LONG' | 'SHORT' | null
-    dailyNeutral?: boolean
-    hourlyNeutral?: boolean
+  smaFilter?: {
+    timeframe: 'H1' | 'H4' | 'D'
+    period: number
+    currentSma: number | null
+    currentSide: 'LONG' | 'SHORT' | 'NEUTRAL'
+    points: ChartSmaFilterPoint[]
+    zones: ChartSmaFilterZone[]
   }
-  volatilityPositionHistory?: VolatilityPosition[]
-  onAutoSideThresholdChange?: (key: AutoSideThresholdKey, threshold: number) => void
-  onAutoSideCalculate?: () => void
-  onAutoSideApplySuggestion?: () => void
-  autoSideSuggestionApplied?: boolean
-  autoSideCalculation?: {
-    isPending: boolean
-    result?: AutoSideOptimizationResult
-    roundTripSpreadPercent?: number
-    error?: string
-    progress?: AutoSideOptimizationProgress
-  }
+  onSmaFilterTimeframeChange?: (timeframe: 'H1' | 'H4' | 'D') => void
+  onSmaFilterPeriodChange?: (period: number) => void
   activePriceGuide?: string
   onPriceGuideChange?: (id: string, price: number) => void
   height?: number
@@ -146,8 +108,7 @@ export function ForexChart({
   const padding = 28
   const plotRight = width - 78
   const plotWidth = plotRight - padding
-  const [visible, setVisible] = useState({ candles: true, close: false, ema20: false, ema50: false, ema100: false, buy: false, sell: false, exitLong: false, exitShort: false, trades: false })
-  const autoSideControlId = useId()
+  const [visible, setVisible] = useState({ candles: true, close: false, ema20: false, ema50: false, ema100: false, smaFilter: true, buy: false, sell: false, exitLong: false, exitShort: false, trades: false })
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
   const [zoomLevel, setZoomLevel] = useState(0)
   const [panOffset, setPanOffset] = useState(0)
@@ -175,6 +136,12 @@ export function ForexChart({
     const closes = data.candles.map((candle) => candle.close)
     const visibleCandles = data.candles.slice(visibleStartIndex, visibleEndIndex + 1)
     const values = visibleCandles.flatMap((candle) => [candle.high, candle.low])
+    const filterValuesByTime = new Map(
+      (smaFilter?.points ?? []).map((point) => [Date.parse(point.time), point.sma]),
+    )
+    const smaValues = data.candles.map((candle) => (
+      filterValuesByTime.get(Date.parse(candle.time)) ?? null
+    ))
     const ema20 = data.indicators.ema.length === closes.length ? data.indicators.ema : ChartIndicatorSet.ema(closes, 20)
     const ema50 = ChartIndicatorSet.ema(closes, 50)
     const ema100 = ChartIndicatorSet.ema(closes, 100)
@@ -209,6 +176,10 @@ export function ForexChart({
       ...(visible.ema20 ? ema20.slice(visibleStartIndex, visibleEndIndex + 1) : []),
       ...(visible.ema50 ? ema50.slice(visibleStartIndex, visibleEndIndex + 1) : []),
       ...(visible.ema100 ? ema100.slice(visibleStartIndex, visibleEndIndex + 1) : []),
+      ...(visible.smaFilter
+        ? smaValues.slice(visibleStartIndex, visibleEndIndex + 1)
+          .filter((value): value is number => value !== null && Number.isFinite(value))
+        : []),
       ...overlaySeries.flatMap((indicator) => indicator.values.slice(visibleStartIndex, visibleEndIndex + 1).filter((value): value is number => value !== null && Number.isFinite(value))),
       ...visibleEntrySignals.map((signal) => signal.price),
       ...visibleExitSignals.map((signal) => signal.price),
@@ -273,23 +244,13 @@ export function ForexChart({
         isRsi,
       }]
     })
-    return { line, ema20, ema50, ema100, signalMarkers, tradeMarkers, scaleX, scaleY, priceAtY, percentageTicks, min, max, candleWidth, overlaySeries, lowerPanels, nearestCandleIndex }
-  }, [data, height, plotWidth, selectedIndicators, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex])
+    return { line, ema20, ema50, ema100, smaValues, signalMarkers, tradeMarkers, scaleX, scaleY, priceAtY, percentageTicks, min, max, candleWidth, overlaySeries, lowerPanels, nearestCandleIndex }
+  }, [data, height, plotWidth, selectedIndicators, smaFilter, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex])
 
   const hoveredCandle = hoveredIndex === null ? null : data.candles[hoveredIndex]
-  const hoveredVolatilityPosition = useMemo(() => {
-    if (!hoveredCandle || !volatilityPositionHistory?.length) return null
-    const candleTime = Date.parse(hoveredCandle.time)
-    if (!Number.isFinite(candleTime)) return null
-    let low = 0
-    let high = volatilityPositionHistory.length
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2)
-      if (Date.parse(volatilityPositionHistory[middle].time) <= candleTime) low = middle + 1
-      else high = middle
-    }
-    return low ? volatilityPositionHistory[low - 1] : null
-  }, [hoveredCandle, volatilityPositionHistory])
+  const hoveredSmaPoint = hoveredCandle
+    ? smaFilter?.points.find((point) => Date.parse(point.time) === Date.parse(hoveredCandle.time))
+    : undefined
   const hoveredSignal = hoveredCandle ? data.signals.find((signal) => signal.time === hoveredCandle.time) : undefined
   const hoveredIndicatorValues = hoveredIndex === null
     ? []
@@ -302,9 +263,6 @@ export function ForexChart({
     value === null || value === undefined || !Number.isFinite(value)
       ? '—'
       : new Intl.NumberFormat(undefined, { maximumSignificantDigits: 7 }).format(value)
-  )
-  const formatPercent = (value: number | null | undefined, digits: number) => (
-    value !== null && value !== undefined && Number.isFinite(value) ? `${value.toFixed(digits)}%` : '—'
   )
   const toggle = (key: keyof typeof visible) => setVisible((current) => ({ ...current, [key]: !current[key] }))
   const zoom = (direction: -1 | 1) => {
@@ -345,7 +303,7 @@ export function ForexChart({
     const index = visibleStartIndex + Math.round(((chartX - padding) / plotWidth) * Math.max(visibleEndIndex - visibleStartIndex, 1))
     setHoveredIndex(Math.max(visibleStartIndex, Math.min(visibleEndIndex, index)))
   }
-  const visibleZoneBounds = (zone: ChartApprovalZone | ChartNeutralZone) => {
+  const visibleZoneBounds = (zone: ChartSmaFilterZone) => {
     const startTime = Date.parse(zone.startTime)
     const endTime = Date.parse(zone.endTime)
     const firstVisibleTime = Date.parse(data.candles[visibleStartIndex]?.time ?? '')
@@ -379,14 +337,6 @@ export function ForexChart({
     )
     return right > x ? { x, width: right - x } : null
   }
-  const conditionTracks = [
-    { label: 'Hourly LONG', zones: hourlyPermissionZones.filter((zone) => zone.side === 'LONG'), y: 3, color: '#34d399', opacity: 0.78 },
-    { label: 'Daily LONG', zones: dailyPermissionZones.filter((zone) => zone.side === 'LONG'), y: 13, color: '#10b981', opacity: 0.95 },
-    { label: 'Daily NEUTRAL', zones: dailyNeutralZones, y: 23, color: '#fbbf24', opacity: 0.95 },
-    { label: 'Hourly SHORT', zones: hourlyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 23, color: '#fb7185', opacity: 0.78 },
-    { label: 'Daily SHORT', zones: dailyPermissionZones.filter((zone) => zone.side === 'SHORT'), y: height - 13, color: '#f43f5e', opacity: 0.95 },
-  ]
-
   return (
     <div className="forex-chart-shell">
       <div className="chart-meta">
@@ -401,7 +351,7 @@ export function ForexChart({
         </div>
       </div>
       <div className="forex-chart-stage">
-        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${approvalZones.length ? ` and ${approvalZones.length} approved Auto side regions` : ''}${dailyPermissionZones.length || dailyNeutralZones.length || hourlyPermissionZones.length ? '. Green bands indicate LONG, red bands indicate SHORT, and amber Daily bands indicate neutral or no-trend conditions.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
+        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${smaFilter ? '. Green bands indicate LONG, red bands indicate SHORT, amber bands indicate NEUTRAL, and the purple line is the selected higher-timeframe SMA.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
           if (event.button !== 0 || isReferenceDragging.current) return
           suppressClick.current = false
           const position = pointerPosition(event.currentTarget, event.clientX, event.clientY)
@@ -447,7 +397,7 @@ export function ForexChart({
           }
           if (!isReferenceDragging.current && hoveredCandle) onPriceSelect?.(hoveredCandle.close)
         }} onPointerLeave={() => { if (!isReferenceDragging.current && !panStart.current) setHoveredIndex(null) }}>
-          {approvalZones.map((zone) => {
+          {smaFilter?.zones.map((zone) => {
             const bounds = visibleZoneBounds(zone)
             if (!bounds) return null
             return (
@@ -457,33 +407,14 @@ export function ForexChart({
                 y={padding}
                 width={bounds.width}
                 height={height - padding * 2}
-                fill={zone.side === 'LONG' ? '#047857' : '#be123c'}
-                fillOpacity="0.2"
+                fill={zone.side === 'LONG' ? '#047857' : zone.side === 'SHORT' ? '#be123c' : '#b45309'}
+                fillOpacity="0.12"
                 pointerEvents="none"
               >
-                <title>{`${zone.side} entries approved from ${new Date(zone.startTime).toLocaleString()} to ${new Date(zone.endTime).toLocaleString()}`}</title>
+                <title>{`${zone.side} zone from ${new Date(zone.startTime).toLocaleString()} to ${new Date(zone.endTime).toLocaleString()}`}</title>
               </rect>
             )
           })}
-          {conditionTracks.flatMap((track) => track.zones.map((zone) => {
-            const bounds = visibleZoneBounds(zone)
-            if (!bounds) return null
-            return (
-              <rect
-                key={`${track.label}:${zone.startTime}`}
-                x={bounds.x}
-                y={track.y}
-                width={bounds.width}
-                height="6"
-                rx="1"
-                fill={track.color}
-                fillOpacity={track.opacity}
-                pointerEvents="none"
-              >
-                <title>{`${track.label} condition met from ${new Date(zone.startTime).toLocaleString()} to ${new Date(zone.endTime).toLocaleString()}`}</title>
-              </rect>
-            )
-          }))}
           {visible.candles && data.candles.slice(visibleStartIndex, visibleEndIndex + 1).map((candle, offset) => {
             const index = visibleStartIndex + offset
             const x = chart.scaleX(index)
@@ -501,6 +432,7 @@ export function ForexChart({
           {visible.ema20 && <polyline points={chart.line(chart.ema20.slice(visibleStartIndex, visibleEndIndex + 1), visibleStartIndex)} fill="none" stroke="#fbbf24" strokeWidth="1.5" strokeDasharray="5 4" />}
           {visible.ema50 && <polyline points={chart.line(chart.ema50.slice(visibleStartIndex, visibleEndIndex + 1), visibleStartIndex)} fill="none" stroke="#c084fc" strokeWidth="1.5" strokeDasharray="5 4" />}
           {visible.ema100 && <polyline points={chart.line(chart.ema100.slice(visibleStartIndex, visibleEndIndex + 1), visibleStartIndex)} fill="none" stroke="#f97316" strokeWidth="1.5" strokeDasharray="5 4" />}
+          {visible.smaFilter && smaFilter && <path d={indicatorPath(chart.smaValues, visibleStartIndex, chart.scaleX, chart.scaleY)} fill="none" stroke="#c084fc" strokeWidth="1.8"><title>{`SMA(${smaFilter.period}) · ${smaFilter.timeframe}`}</title></path>}
           {chart.overlaySeries.map((indicator, index) => {
             const selectedIndex = selectedIndicators.indexOf(indicator.name)
             return <path key={indicator.name} d={indicatorPath(indicator.values.slice(visibleStartIndex, visibleEndIndex + 1), visibleStartIndex, chart.scaleX, chart.scaleY)} fill="none" stroke={STRATEGY_INDICATOR_COLORS[(selectedIndex < 0 ? index : selectedIndex) % STRATEGY_INDICATOR_COLORS.length]} strokeWidth="1.8"><title>{indicator.name}</title></path>
@@ -582,12 +514,7 @@ export function ForexChart({
             <strong>{new Date(hoveredCandle.time).toLocaleString()}</strong>
             <span>O {formatValue(hoveredCandle.open)} · H {formatValue(hoveredCandle.high)}</span>
             <span>L {formatValue(hoveredCandle.low)} · C {formatValue(hoveredCandle.close)}</span>
-            {volatilityPositionHistory && <>
-              <span>Daily filter position · {formatPercent(hoveredVolatilityPosition?.dailyPositionPercent, 1)}</span>
-              <span>Daily trend · {hoveredVolatilityPosition?.dailyTrendState ?? 'NEUTRAL'} · slope/ATR {hoveredVolatilityPosition?.dailyTrendScore?.toFixed(3) ?? 'unavailable'}</span>
-              <span>Hourly filter position · {formatPercent(hoveredVolatilityPosition?.hourlyPositionPercent, 1)}</span>
-              <span>Hourly trend · {hoveredVolatilityPosition?.hourlyTrendState ?? 'NEUTRAL'} · slope/ATR {hoveredVolatilityPosition?.hourlyTrendScore?.toFixed(3) ?? 'unavailable'}</span>
-            </>}
+            {smaFilter && <span><i className="tooltip-color" style={{ background: '#c084fc' }} />SMA({smaFilter.period}) · {smaFilter.timeframe} {formatValue(hoveredSmaPoint?.sma)} · {hoveredSmaPoint?.side ?? 'NEUTRAL'}</span>}
             {visible.ema20 && <span><i className="tooltip-color" style={{ background: '#fbbf24' }} />EMA 20 {formatValue(chart.ema20[hoveredIndex])}</span>}
             {visible.ema50 && <span><i className="tooltip-color" style={{ background: '#c084fc' }} />EMA 50 {formatValue(chart.ema50[hoveredIndex])}</span>}
             {visible.ema100 && <span><i className="tooltip-color" style={{ background: '#f97316' }} />EMA 100 {formatValue(chart.ema100[hoveredIndex])}</span>}
@@ -686,261 +613,35 @@ export function ForexChart({
         <button type="button" aria-pressed={visible.ema20} className={`legend-toggle${visible.ema20 ? ' active' : ''}`} onClick={() => toggle('ema20')}><i className="legend-line ema" />EMA 20</button>
         <button type="button" aria-pressed={visible.ema50} className={`legend-toggle${visible.ema50 ? ' active' : ''}`} onClick={() => toggle('ema50')}><i className="legend-line ema50" />EMA 50</button>
         <button type="button" aria-pressed={visible.ema100} className={`legend-toggle${visible.ema100 ? ' active' : ''}`} onClick={() => toggle('ema100')}><i className="legend-line ema100" />EMA 100</button>
+        {smaFilter && <button type="button" aria-pressed={visible.smaFilter} className={`legend-toggle${visible.smaFilter ? ' active' : ''}`} onClick={() => toggle('smaFilter')}><i className="legend-line sma-filter-line" />SMA {smaFilter.period}</button>}
         <button type="button" aria-pressed={visible.trades} className={`legend-toggle${visible.trades ? ' active' : ''}`} onClick={() => toggle('trades')}><i className="legend-dot trade" />Trades</button>
         <button type="button" aria-pressed={visible.buy} className={`legend-toggle${visible.buy ? ' active' : ''}`} onClick={() => toggle('buy')}><i className="legend-dot buy" />Buy</button>
         <button type="button" aria-pressed={visible.sell} className={`legend-toggle${visible.sell ? ' active' : ''}`} onClick={() => toggle('sell')}><i className="legend-dot sell" />Sell</button>
         <button type="button" aria-pressed={visible.exitLong} className={`legend-toggle${visible.exitLong ? ' active' : ''}`} onClick={() => toggle('exitLong')}><i className="legend-exit-long" />Exit long</button>
         <button type="button" aria-pressed={visible.exitShort} className={`legend-toggle${visible.exitShort ? ' active' : ''}`} onClick={() => toggle('exitShort')}><i className="legend-exit-short" />Exit short</button>
-        {autoSideThresholds && onAutoSideThresholdChange && <div className="auto-side-chart-controls" aria-label="Live Auto side volatility thresholds">
-          <span className="auto-side-chart-title">Volatility filter</span>
-          {([
-            {
-              side: 'long',
-              label: 'LONG',
-              controls: [
-                { key: 'dailyLongMin', label: 'Daily minimum', fullLabel: 'Daily LONG minimum', operator: '>' },
-                { key: 'dailyLongMax', label: 'Daily maximum', fullLabel: 'Daily LONG maximum', operator: '<' },
-                { key: 'hourlyLongMin', label: 'Hourly minimum', fullLabel: 'Hourly LONG minimum', operator: '>' },
-                { key: 'hourlyLongMax', label: 'Hourly maximum', fullLabel: 'Hourly LONG maximum', operator: '<' },
-              ],
-            },
-            {
-              side: 'short',
-              label: 'SHORT',
-              controls: [
-                { key: 'dailyShortMin', label: 'Daily minimum', fullLabel: 'Daily SHORT minimum', operator: '>' },
-                { key: 'dailyShortMax', label: 'Daily maximum', fullLabel: 'Daily SHORT maximum', operator: '<' },
-                { key: 'hourlyShortMin', label: 'Hourly minimum', fullLabel: 'Hourly SHORT minimum', operator: '>' },
-                { key: 'hourlyShortMax', label: 'Hourly maximum', fullLabel: 'Hourly SHORT maximum', operator: '<' },
-              ],
-            },
-          ] as const).map(({ side, label, controls }) => (
-            <fieldset className={`auto-side-chart-row ${side}`} key={side}>
-              <legend>{label}</legend>
-              {controls.map(({ key, label: controlLabel, fullLabel, operator }) => {
-                const inputId = `${autoSideControlId}-${key}`
-                const value = autoSideThresholds[key]
-                return <div key={key} className={`auto-side-chart-slider ${side}`}>
-                  <label htmlFor={inputId}>
-                    <span>{controlLabel} <output>{operator} {value}%</output></span>
-                  </label>
-                  <div className="auto-side-chart-stepper">
-                    <button
-                      type="button"
-                      aria-label={`Decrease ${fullLabel}`}
-                      disabled={value <= 0}
-                      onClick={() => onAutoSideThresholdChange(key, value - 1)}
-                    >−</button>
-                    <input
-                      id={inputId}
-                      type="range"
-                      min="0"
-                      max="100"
-                      step="1"
-                      value={value}
-                      aria-label={`${fullLabel} volatility position threshold`}
-                      aria-valuetext={`${value} percent`}
-                      onChange={(event) => onAutoSideThresholdChange(key, Number(event.target.value))}
-                    />
-                    <button
-                      type="button"
-                      aria-label={`Increase ${fullLabel}`}
-                      disabled={value >= 100}
-                      onClick={() => onAutoSideThresholdChange(key, value + 1)}
-                    >+</button>
-                  </div>
-                </div>
-              })}
-            </fieldset>
-          ))}
-          <strong className={`auto-side-chart-decision${autoSidePositions?.dailyNeutral ? ' neutral' : autoSidePositions?.approvedSide ? ` ${autoSidePositions.approvedSide.toLowerCase()}` : ''}`}>
-            {autoSidePositions?.dailyNeutral
-              ? 'NEUTRAL · Daily overlap'
-              : autoSidePositions?.hourlyNeutral
-                ? 'NEUTRAL · Hourly overlap'
-                : autoSidePositions?.approvedSide ?? 'No side'}
-          </strong>
-          {onAutoSideCalculate && <button
-            type="button"
-            className="auto-side-calculator-button"
-            onClick={onAutoSideCalculate}
-            disabled={autoSideCalculation?.isPending}
-            aria-busy={autoSideCalculation?.isPending ?? false}
-          >
-            {autoSideCalculation?.isPending ? 'Calculating…' : 'Calculator'}
-          </button>}
-          {autoSideCalculation?.progress && <div className="auto-side-calculator-progress" role="status" aria-live="polite">
-            <span>{autoSideCalculation.progress.stage}</span>
-            <progress
-              max="100"
-              value={autoSideCalculation.progress.percent}
-              aria-label="Volatility threshold calculation progress"
-            />
-            <output>{Math.round(autoSideCalculation.progress.percent)}%</output>
-          </div>}
-          {autoSideCalculation?.error && <small className="auto-side-calculator-feedback error" role="alert">
-            {autoSideCalculation.error}
-          </small>}
-        </div>}
-        {autoSideCalculation?.result && <section className="auto-side-optimization-result" aria-label="Hyperopt results" aria-live="polite">
-          <div className="auto-side-optimization-heading">
-            <div>
-              <strong>Hyperopt result</strong>
-              <small>{autoSideCalculation.result.method === 'strategy-pivot-trades'
-                ? `Strategy exits + future-confirmed H1 pivots · ${autoSideCalculation.result.pivotConfirmationBars}-bar confirmation · ${autoSideCalculation.result.selectionFolds} purged folds + untouched 20% holdout`
-                : autoSideCalculation.result.method === 'joint-three-state'
-                  ? `Trend-gated three-state search · 4-H1 forward horizon · ${autoSideCalculation.result.selectionFolds} purged selection folds + untouched 20% holdout`
-                  : 'insufficient history or signal samples; current cutoffs retained'}</small>
-            </div>
+        {smaFilter && onSmaFilterTimeframeChange && onSmaFilterPeriodChange && <section className="sma-filter-chart-controls" aria-label="SMA filter settings">
+          <div className="sma-filter-chart-heading">
+            <strong>Higher-timeframe SMA filter</strong>
+            <small>LONG when SMA is below the primary candle low; SHORT when it is above the high.</small>
           </div>
-          {autoSideCalculation.result.method === 'strategy-pivot-trades' ? <>
-            <div className="auto-side-optimization-cutoffs">
-              <div>
-                <strong>Daily position</strong>
-                <span>LONG: {autoSideCalculation.result.dailyLongMin}% &lt; position &lt; {autoSideCalculation.result.dailyLongMax}%</span>
-                <span>SHORT: {autoSideCalculation.result.dailyShortMin}% &lt; position &lt; {autoSideCalculation.result.dailyShortMax}%</span>
-              </div>
-              <div>
-                <strong>Hourly position</strong>
-                <span>LONG: {autoSideCalculation.result.hourlyLongMin}% &lt; position &lt; {autoSideCalculation.result.hourlyLongMax}%</span>
-                <span>SHORT: {autoSideCalculation.result.hourlyShortMin}% &lt; position &lt; {autoSideCalculation.result.hourlyShortMax}%</span>
-              </div>
-            </div>
-            <p className="auto-side-optimization-note">
-              Pivot labels use future OHLC only to retrospectively mark a unique H1 swing high/low confirmed by five bars on each side. Filter features use data available at the strategy entry. Pivot alignment informs candidate ranking but is not a hard sample gate; review its coverage before applying. Performance uses completed strategy trades; an opposite-direction entry closes the open side as a reversal. It subtracts the round-trip spread estimate captured when this calculation started ({autoSideCalculation.roundTripSpreadPercent?.toFixed(4)}% of midpoint), but it is not a guarantee of live win rate.
-            </p>
-            <div className="auto-side-optimization-metrics">
-              <div>
-                <strong>Training · selected strategy trades</strong>
-                <span>{autoSideCalculation.result.training.winningTrades}/{autoSideCalculation.result.training.selectedTrades} wins · {autoSideCalculation.result.training.winRatePercent === null
-                  ? 'unavailable'
-                  : `${autoSideCalculation.result.training.winRatePercent.toFixed(1)}% win rate`}</span>
-                <small>
-                  {autoSideCalculation.result.training.samples} completed trades ·{' '}
-                  {autoSideCalculation.result.training.longSignals} LONG /{' '}
-                  {autoSideCalculation.result.training.shortSignals} SHORT retained ·{' '}
-                  {autoSideCalculation.result.training.longWinRatePercent === null
-                    ? 'LONG win rate unavailable'
-                    : `LONG ${autoSideCalculation.result.training.longWinRatePercent.toFixed(1)}% wins`} ·{' '}
-                  {autoSideCalculation.result.training.shortWinRatePercent === null
-                    ? 'SHORT win rate unavailable'
-                    : `SHORT ${autoSideCalculation.result.training.shortWinRatePercent.toFixed(1)}% wins`}
-                </small>
-                <small>
-                  Pivot alignment {autoSideCalculation.result.training.pivotPrecisionPercent === null
-                    ? 'unavailable'
-                    : `${autoSideCalculation.result.training.pivotPrecisionPercent.toFixed(1)}%`}
-                  {' '}· {autoSideCalculation.result.training.longPivotAlignedTrades} LONG /{' '}
-                  {autoSideCalculation.result.training.shortPivotAlignedTrades} SHORT pivots
-                </small>
-                <small>
-                  Selection-fold win rates:{' '}
-                  {autoSideCalculation.result.selection.map((fold, index) => (
-                    `${index + 1}: ${fold.winRatePercent === null ? 'n/a' : `${fold.winRatePercent.toFixed(1)}%`} (${fold.longSignals} LONG / ${fold.shortSignals} SHORT)`
-                  )).join(' · ')}
-                </small>
-              </div>
-              <div>
-                <strong>Untouched holdout · strategy trades</strong>
-                <span>{autoSideCalculation.result.validation.winningTrades}/{autoSideCalculation.result.validation.selectedTrades} wins · {autoSideCalculation.result.validation.winRatePercent === null
-                  ? 'unavailable'
-                  : `${autoSideCalculation.result.validation.winRatePercent.toFixed(1)}% win rate`}</span>
-                <small>
-                  {autoSideCalculation.result.validation.samples} completed trades ·{' '}
-                  {autoSideCalculation.result.validation.longSignals} LONG /{' '}
-                  {autoSideCalculation.result.validation.shortSignals} SHORT retained ·{' '}
-                  {autoSideCalculation.result.validation.longWinRatePercent === null
-                    ? 'LONG win rate unavailable'
-                    : `LONG ${autoSideCalculation.result.validation.longWinRatePercent.toFixed(1)}% wins`} ·{' '}
-                  {autoSideCalculation.result.validation.shortWinRatePercent === null
-                    ? 'SHORT win rate unavailable'
-                    : `SHORT ${autoSideCalculation.result.validation.shortWinRatePercent.toFixed(1)}% wins`}
-                </small>
-                <small>
-                  {autoSideCalculation.result.validation.pivotAlignedTrades} pivot-aligned (
-                  {autoSideCalculation.result.validation.longPivotAlignedTrades} LONG /{' '}
-                  {autoSideCalculation.result.validation.shortPivotAlignedTrades} SHORT) · pivot win rate{' '}
-                  {autoSideCalculation.result.validation.pivotWinRatePercent === null
-                    ? 'unavailable'
-                    : `${autoSideCalculation.result.validation.pivotWinRatePercent.toFixed(1)}%`} · net return{' '}
-                  {autoSideCalculation.result.validation.netReturnPercent.toFixed(2)}% · coverage{' '}
-                  {autoSideCalculation.result.validation.coveragePercent.toFixed(1)}%
-                </small>
-              </div>
-            </div>
-            <p className="auto-side-optimization-note">
-              Results exclude incomplete trades and assume the live spread was constant through history; slippage, financing and real fills are not simulated. A 100% historical rate is not a promise of future performance.
-            </p>
-            <div className="auto-side-optimization-actions">
-              {onAutoSideApplySuggestion && <button
-                type="button"
-                className="risk-action-button"
-                onClick={onAutoSideApplySuggestion}
-                disabled={autoSideSuggestionApplied}
-              >
-                {autoSideSuggestionApplied ? 'Suggestion applied' : 'Apply suggested cutoffs'}
-              </button>}
-              <small>Apply only after reviewing the holdout trade count and results.</small>
-            </div>
-          </> : autoSideCalculation.result.method === 'joint-three-state' ? <>
-            <div className="auto-side-optimization-cutoffs">
-              <div>
-                <strong>Daily position</strong>
-                <span>LONG: {autoSideCalculation.result.dailyLongMin}% &lt; position &lt; {autoSideCalculation.result.dailyLongMax}%</span>
-                <span>SHORT: {autoSideCalculation.result.dailyShortMin}% &lt; position &lt; {autoSideCalculation.result.dailyShortMax}%</span>
-              </div>
-              <div>
-                <strong>Hourly position</strong>
-                <span>LONG: {autoSideCalculation.result.hourlyLongMin}% &lt; position &lt; {autoSideCalculation.result.hourlyLongMax}%</span>
-                <span>SHORT: {autoSideCalculation.result.hourlyShortMin}% &lt; position &lt; {autoSideCalculation.result.hourlyShortMax}%</span>
-              </div>
-            </div>
-            <p className="auto-side-optimization-note">Directional entries require the same EMA(20) slope/ATR trend state on Daily and Hourly plus matching position intervals. Mixed or NEUTRAL trend states predict no trade. Labels use a four-hour forward return and a volatility/spread deadband.</p>
-            <div className="auto-side-optimization-metrics">
-              <div>
-                <strong>Training period · selection data</strong>
-                <span>3-class macro F1 {autoSideCalculation.result.training.balancedF1Percent.toFixed(1)}%</span>
-                <small>
-                  {autoSideCalculation.result.training.samples} samples ·{' '}
-                  {autoSideCalculation.result.training.longSignals} LONG /{' '}
-                  {autoSideCalculation.result.training.shortSignals} SHORT /{' '}
-                  {autoSideCalculation.result.training.neutralSignals} NEUTRAL predictions
-                </small>
-                <small>
-                  Walk-forward selection F1:{' '}
-                  {autoSideCalculation.result.selection.map((fold, index) => (
-                    `${index + 1}: ${fold.balancedF1Percent.toFixed(1)}%`
-                  )).join(' · ')}
-                </small>
-              </div>
-              <div>
-                <strong>Held-out validation</strong>
-                <span>3-class macro F1 {autoSideCalculation.result.validation.balancedF1Percent.toFixed(1)}%</span>
-                <small>
-                  {autoSideCalculation.result.validation.samples} samples · NEUTRAL recall{' '}
-                  {autoSideCalculation.result.validation.neutralRecallPercent.toFixed(1)}% · coverage{' '}
-                  {autoSideCalculation.result.validation.coveragePercent.toFixed(1)}% · false-direction rate{' '}
-                  {autoSideCalculation.result.validation.falseSignalPercent === null
-                    ? 'unavailable'
-                    : `${autoSideCalculation.result.validation.falseSignalPercent.toFixed(1)}%`}
-                </small>
-              </div>
-            </div>
-            <p className="auto-side-optimization-note">Validation is a historical classification check, not a strategy backtest. The current live spread is held constant across history; historical spread variation, slippage, financing, fills and exits are not simulated. Do not treat the score as evidence of profitability.</p>
-            <div className="auto-side-optimization-actions">
-              {onAutoSideApplySuggestion && <button
-                type="button"
-                className="risk-action-button"
-                onClick={onAutoSideApplySuggestion}
-                disabled={autoSideSuggestionApplied}
-              >
-                {autoSideSuggestionApplied ? 'Suggestion applied' : 'Apply suggested cutoffs'}
-              </button>}
-              <small>Fine-tune all eight active cutoffs with the sliders above; save the Risk policy to persist changes.</small>
-            </div>
-          </> : <p className="auto-side-status" role="status">
-            No cutoff suggestion was produced. {autoSideCalculation.result.reason}
-          </p>}
+          <label className="field-block">
+            <span>Filter timeframe</span>
+            <select aria-label="SMA filter timeframe" value={smaFilter.timeframe} onChange={(event) => onSmaFilterTimeframeChange(event.target.value as 'H1' | 'H4' | 'D')}>
+              <option value="D">1 day</option>
+              <option value="H4">4 hours</option>
+              <option value="H1">1 hour</option>
+            </select>
+          </label>
+          <label className="field-block">
+            <span>SMA period</span>
+            <input type="number" min="1" max="500" step="1" value={smaFilter.period} aria-label="SMA period" onChange={(event) => {
+              const value = Number(event.target.value)
+              if (Number.isInteger(value) && value >= 1 && value <= 500) onSmaFilterPeriodChange(value)
+            }} />
+          </label>
+          <strong className={`sma-filter-current ${smaFilter.currentSide.toLowerCase()}`} role="status">
+            {smaFilter.currentSide}{smaFilter.currentSma === null ? ' · SMA unavailable' : ` · SMA ${formatValue(smaFilter.currentSma)}`}
+          </strong>
         </section>}
       </div>
     </div>

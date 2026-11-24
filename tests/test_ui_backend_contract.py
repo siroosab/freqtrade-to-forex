@@ -1505,40 +1505,22 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
 
     with TestClient(create_app(tmp_path / "risk-config.sqlite")) as client:
         default = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
-        search_bounds = {
-            "autoSideDailyLongMinRangeMinPercent": 82,
-            "autoSideDailyLongMinRangeMaxPercent": 88,
-            "autoSideDailyLongMaxRangeMinPercent": 88,
-            "autoSideDailyLongMaxRangeMaxPercent": 96,
-            "autoSideDailyShortMinRangeMinPercent": 4,
-            "autoSideDailyShortMinRangeMaxPercent": 12,
-            "autoSideDailyShortMaxRangeMinPercent": 12,
-            "autoSideDailyShortMaxRangeMaxPercent": 18,
-            "autoSideHourlyLongMinRangeMinPercent": 30,
-            "autoSideHourlyLongMinRangeMaxPercent": 75,
-            "autoSideHourlyLongMaxRangeMinPercent": 35,
-            "autoSideHourlyLongMaxRangeMaxPercent": 95,
-            "autoSideHourlyShortMinRangeMinPercent": 5,
-            "autoSideHourlyShortMinRangeMaxPercent": 40,
-            "autoSideHourlyShortMaxRangeMinPercent": 5,
-            "autoSideHourlyShortMaxRangeMaxPercent": 40,
-        }
         eur = client.post(
             "/api/v1/account/risk/config",
             headers=_auth_headers(client),
             json={
                 "pair": "EUR/USD",
                 "trailingProfitBufferPips": "2.5",
-                **search_bounds,
+                "smaFilterTimeframe": "H4",
+                "smaFilterPeriod": 14,
             },
         )
-        invalid_bounds = client.post(
+        invalid_settings = client.post(
             "/api/v1/account/risk/config",
             headers=_auth_headers(client),
             json={
                 "pair": "EUR/USD",
-                "autoSideDailyLongMinRangeMinPercent": 91,
-                "autoSideDailyLongMinRangeMaxPercent": 90,
+                "smaFilterTimeframe": "M15",
             },
         )
         gbp = client.post(
@@ -1559,30 +1541,22 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
         restored_gbp = restarted.get("/api/v1/account/risk/config?pair=GBP%2FUSD")
 
     assert default.json()["trailingProfitBufferPips"] == "2"
-    assert default.json()["autoSideDailyLongMinRangeMinPercent"] == 0
-    assert default.json()["autoSideDailyLongMinRangeMaxPercent"] == 100
-    assert default.json()["autoSideDailyLongMaxRangeMinPercent"] == 0
-    assert default.json()["autoSideDailyLongMaxRangeMaxPercent"] == 100
-    assert default.json()["autoSideDailyShortMinRangeMinPercent"] == 0
-    assert default.json()["autoSideDailyShortMinRangeMaxPercent"] == 100
-    assert default.json()["autoSideDailyShortMaxRangeMinPercent"] == 0
-    assert default.json()["autoSideDailyShortMaxRangeMaxPercent"] == 100
-    assert default.json()["autoSideHourlyLongMinRangeMinPercent"] == 0
-    assert default.json()["autoSideHourlyLongMinRangeMaxPercent"] == 100
-    assert default.json()["autoSideHourlyLongMaxRangeMinPercent"] == 0
-    assert default.json()["autoSideHourlyLongMaxRangeMaxPercent"] == 100
-    assert default.json()["autoSideHourlyShortMinRangeMinPercent"] == 0
-    assert default.json()["autoSideHourlyShortMinRangeMaxPercent"] == 100
+    assert default.json()["smaFilterTimeframe"] == "H1"
+    assert default.json()["smaFilterPeriod"] == 9
     assert eur.json()["trailingProfitBufferPips"] == "2"
-    assert all(eur.json()[key] == value for key, value in search_bounds.items())
-    assert invalid_bounds.status_code == 400
+    assert eur.json()["smaFilterTimeframe"] == "H4"
+    assert eur.json()["smaFilterPeriod"] == 14
+    assert invalid_settings.status_code == 400
     assert gbp.json()["trailingProfitBufferPips"] == "2"
     assert global_save.json()["trailingProfitBufferPips"] == "4.25"
     assert eur_after_gbp_save.json()["trailingProfitBufferPips"] == "4.25"
     assert gbp_after_save.json()["trailingProfitBufferPips"] == "4.25"
+    assert gbp_after_save.json()["smaFilterTimeframe"] == "H1"
+    assert gbp_after_save.json()["smaFilterPeriod"] == 9
     assert restored_eur.json()["trailingProfitBufferPips"] == "4.25"
     assert restored_gbp.json()["trailingProfitBufferPips"] == "4.25"
-    assert all(restored_eur.json()[key] == value for key, value in search_bounds.items())
+    assert restored_eur.json()["smaFilterTimeframe"] == "H4"
+    assert restored_eur.json()["smaFilterPeriod"] == 14
 
 
 def test_risk_default_side_allows_entries_and_preserves_operator_pause(tmp_path, monkeypatch):
@@ -1615,6 +1589,100 @@ def test_risk_default_side_allows_entries_and_preserves_operator_pause(tmp_path,
         reloaded_response = scoped_client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
         assert reloaded_response.status_code == 200, reloaded_response.text
         assert reloaded_response.json()["side"] == "NONE"
+
+
+def test_sma_filter_endpoint_returns_chart_regions_for_selected_timeframe(
+    tmp_path,
+    monkeypatch,
+):
+    strategy_path = tmp_path / "strategy-config.json"
+    strategy_path.write_text(
+        json.dumps({
+            "pair_strategies": {"EUR_USD": "TestStrategy"},
+            "pair_timeframes": {"EUR_USD": "15m"},
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_CONFIG_PATH", str(strategy_path))
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaSettings.from_environment",
+        lambda: SimpleNamespace(
+            token="token",
+            account_id="account",
+            environment="practice",
+        ),
+    )
+    requests = []
+
+    class FakeClient:
+        def __init__(self, token, account_id, environment):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def get_open_trades(self):
+            return []
+
+        async def get_candles(self, instrument, granularity, *, count):
+            requests.append((instrument, granularity, count))
+            if granularity == "M15":
+                return [
+                    SimpleNamespace(
+                        time="2026-01-01T10:00:00Z",
+                        complete=True,
+                        open=Decimal("10.7"),
+                        high=Decimal("11"),
+                        low=Decimal("10.5"),
+                        close=Decimal("10.8"),
+                        volume=0,
+                    )
+                ]
+            assert granularity == "H1"
+            return [
+                SimpleNamespace(
+                    time="2026-01-01T09:00:00Z",
+                    complete=True,
+                    open=Decimal("10"),
+                    high=Decimal("11"),
+                    low=Decimal("9"),
+                    close=Decimal("10"),
+                    volume=0,
+                ),
+                SimpleNamespace(
+                    time="2026-01-01T10:00:00Z",
+                    complete=False,
+                    open=Decimal("99"),
+                    high=Decimal("100"),
+                    low=Decimal("99"),
+                    close=Decimal("99"),
+                    volume=0,
+                ),
+            ]
+
+    monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
+    with TestClient(create_app(tmp_path / "sma-filter.sqlite")) as client:
+        response = client.get(
+            "/api/v1/account/risk/sma-filter",
+            params={
+                "pair": "EUR/USD",
+                "timeframe": "15m",
+                "count": 1,
+                "filter_timeframe": "H1",
+                "sma_period": 1,
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    assert requests == [("EUR_USD", "M15", 1), ("EUR_USD", "H1", 4)]
+    assert response.json()["filterTimeframe"] == "H1"
+    assert response.json()["smaPeriod"] == 1
+    assert response.json()["currentSide"] == "LONG"
+    assert response.json()["points"][0]["sma"] == 10
+    assert response.json()["zones"][0]["side"] == "LONG"
 
 
 @pytest.mark.parametrize(
@@ -3567,7 +3635,7 @@ def test_near_peak_monitor_observes_cycle_gate_for_profitable_near_high_trades(
 
 
 @pytest.mark.parametrize("scenario", ["activate", "pause"])
-def test_account_trailing_monitor_responds_to_volatility_direction_reversals(
+def test_account_trailing_monitor_responds_to_sma_direction_reversals(
     monkeypatch,
     tmp_path,
     scenario,
@@ -3642,10 +3710,10 @@ def test_account_trailing_monitor_responds_to_volatility_direction_reversals(
             price="M",
         ):
             assert instrument == "EUR_USD"
-            if granularity in {"D", "H1"}:
-                candle_count = 30 if granularity == "D" else 500
+            if granularity == "H1":
+                candle_count = 500
                 candle_step = (
-                    timedelta(days=1) if granularity == "D" else timedelta(hours=1)
+                    timedelta(hours=1)
                 )
                 start = datetime.now(UTC) - candle_step * candle_count
                 return [
@@ -3654,11 +3722,11 @@ def test_account_trailing_monitor_responds_to_volatility_direction_reversals(
                         complete=True,
                         high=Decimal("1.1010") if scenario == "activate" else Decimal("1.1000"),
                         low=Decimal("1.0990") if scenario == "activate" else Decimal("1.0980"),
-                        close=Decimal("1.1000"),
+                        close=Decimal("1.2") if scenario == "activate" else Decimal("1.0"),
                     )
                     for index in range(candle_count)
                 ]
-            assert granularity == "M5"
+            assert granularity in {"M5", "M15"}
             return [
                 SimpleNamespace(
                     time=opened_at,
@@ -3697,8 +3765,8 @@ def test_account_trailing_monitor_responds_to_volatility_direction_reversals(
             "EUR/USD": {
                 "pair": "EUR/USD",
                 "side": "AUTO",
-                "autoSideDailyThresholdPercent": 50,
-                "autoSideHourlyThresholdPercent": 50,
+                "smaFilterTimeframe": "H1",
+                "smaFilterPeriod": 9,
             }
         }),
         encoding="utf-8",
@@ -3755,7 +3823,7 @@ def test_account_trailing_monitor_responds_to_volatility_direction_reversals(
     )
 
 
-def test_global_stop_loss_extends_once_when_daily_filter_is_neutral(
+def test_global_stop_loss_extends_once_when_sma_filter_is_neutral(
     monkeypatch,
     tmp_path,
 ):
@@ -3871,8 +3939,8 @@ def test_global_stop_loss_extends_once_when_daily_filter_is_neutral(
             "EUR/USD": {
                 "pair": "EUR/USD",
                 "side": "AUTO",
-                "autoSideDailyThresholdPercent": 10,
-                "autoSideHourlyThresholdPercent": 50,
+                "smaFilterTimeframe": "H1",
+                "smaFilterPeriod": 9,
             }
         }),
         encoding="utf-8",
@@ -3907,7 +3975,7 @@ def test_global_stop_loss_extends_once_when_daily_filter_is_neutral(
     assert saved_trade_state["globalStopLossExtendedPips"] == "65"
 
 
-def test_non_auto_trailing_calculates_thresholds_once_without_changing_allowed_side(
+def test_non_auto_trailing_does_not_use_sma_filter_or_change_allowed_side(
     monkeypatch,
     tmp_path,
 ):
@@ -3996,7 +4064,7 @@ def test_non_auto_trailing_calculates_thresholds_once_without_changing_allowed_s
                     )
                     for index in range(count)
                 ]
-            assert granularity == "M5"
+            assert granularity in {"M5", "M15"}
             return [
                 SimpleNamespace(
                     time=opened_at,
@@ -4062,8 +4130,6 @@ def test_non_auto_trailing_calculates_thresholds_once_without_changing_allowed_s
             "EUR/USD": {
                 "pair": "EUR/USD",
                 "side": "BOTH",
-                "autoSideDailyThresholdPercent": 37,
-                "autoSideHourlyThresholdPercent": 63,
             }
         }),
         encoding="utf-8",
@@ -4105,24 +4171,19 @@ def test_non_auto_trailing_calculates_thresholds_once_without_changing_allowed_s
         lambda *args: (),
     )
     monkeypatch.setattr(forex_api, "FreqtradeStrategyAdapter", FakeStrategyAdapter)
-    monkeypatch.setattr(forex_api, "optimize_auto_side_thresholds", lambda *args: (50, 50))
-
     with TestClient(create_app(tmp_path / "calculated-trailing.sqlite")):
         deadline = time.monotonic() + 3
         while open_trade_polls < 2 and time.monotonic() < deadline:
             time.sleep(0.01)
 
     assert open_trade_polls >= 2
-    assert candle_requests.count(("M15", 1201)) == 1
+    assert not any(granularity in {"D", "H1"} for granularity, _ in candle_requests)
     assert json.loads(risk_path.read_text(encoding="utf-8"))["EUR/USD"] == {
         "pair": "EUR/USD",
         "side": "BOTH",
-        "autoSideDailyThresholdPercent": 37,
-        "autoSideHourlyThresholdPercent": 63,
     }
     saved_state = json.loads(direction_state_path.read_text(encoding="utf-8"))
-    assert saved_state["calculations"]["EUR_USD"]["status"] == "ready"
-    assert saved_state["calculations"]["EUR_USD"]["candleCount"] == 1200
+    assert saved_state["calculations"] == {}
 
 
 def test_modify_endpoint_updates_manual_trade_protection_only(monkeypatch):

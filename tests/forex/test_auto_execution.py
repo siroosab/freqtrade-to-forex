@@ -1661,156 +1661,61 @@ async def test_none_side_blocks_new_automatic_entries(
 
 
 @pytest.mark.asyncio
-async def test_auto_side_blocks_entry_when_volatility_positions_are_unavailable(
+@pytest.mark.parametrize(
+    ("direction", "higher_close", "expected_status", "expected_side"),
+    [
+        ("long", Decimal("1.0"), "filled", "LONG"),
+        ("short", Decimal("1.2"), "filled", "SHORT"),
+        ("long", Decimal("1.1"), "blocked", "NEUTRAL"),
+    ],
+)
+async def test_auto_sma_filter_gates_entries_using_completed_higher_timeframe_candle(
     tmp_path,
     monkeypatch,
+    direction,
+    higher_close,
+    expected_status,
+    expected_side,
 ) -> None:
     _strategy_directory(tmp_path, monkeypatch)
-    client = FakeOandaClient(_candles("long"))
+    client = FakeOandaClient(_candles(direction))
     executor = _executor(client)
-    executor.risk_configs["EUR/USD"]["side"] = "AUTO"
-
-    results = await executor.run_cycle()
-
-    assert results[0]["signal"] == "long"
-    assert results[0]["status"] == "blocked"
-    assert results[0]["autoSideRejected"] is True
-    assert results[0]["autoSideDailyPositionPercent"] == 100
-    assert results[0]["autoSideHourlyPositionPercent"] is None
-    assert client.orders == []
-
-
-@pytest.mark.asyncio
-async def test_auto_side_submits_entry_when_daily_and_hourly_positions_approve_signal(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    _strategy_directory(tmp_path, monkeypatch)
-    client = FakeOandaClient(_candles("long"))
-    executor = _executor(client)
-    executor.risk_configs["EUR/USD"]["side"] = "AUTO"
     executor.risk_configs["EUR/USD"].update({
-        "autoSideDailyLongMinPercent": 0,
-        "autoSideDailyLongMaxPercent": 100,
-        "autoSideDailyShortMinPercent": 0,
-        "autoSideDailyShortMaxPercent": 0,
-        "autoSideHourlyLongMinPercent": 0,
-        "autoSideHourlyLongMaxPercent": 100,
-        "autoSideHourlyShortMinPercent": 0,
-        "autoSideHourlyShortMaxPercent": 0,
+        "side": "AUTO",
+        "smaFilterTimeframe": "H1",
+        "smaFilterPeriod": 1,
     })
-    daily_candles = [
+    higher_candles = [
         OandaCandle(
-            time=(datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
+            time=(datetime(2026, 10, 3, 14, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
             complete=True,
-            open=Decimal(str(1.04 + index * 0.001)),
-            high=Decimal(str(1.04 + index * 0.001 + 0.0015)),
-            low=Decimal(str(1.04 + index * 0.001 - 0.0005)),
-            close=Decimal(str(1.04 + (index + 1) * 0.001)),
+            open=higher_close,
+            high=higher_close,
+            low=higher_close,
+            close=higher_close,
             volume=0,
         )
-        for index in range(60)
+        for index in range(4)
     ]
-    hourly_candles = [
-        OandaCandle(
-            time=(datetime(2026, 3, 2, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
-            complete=True,
-            open=Decimal(str(1.0885 + index * 0.0002)),
-            high=Decimal(str(1.0885 + index * 0.0002 + 0.0007)),
-            low=Decimal(str(1.0885 + index * 0.0002 - 0.0005)),
-            close=Decimal(str(1.0885 + (index + 1) * 0.0002)),
-            volume=0,
-        )
-        for index in range(60)
-    ]
-    strategy_candles = client.candles
 
     async def candles_by_granularity(instrument, granularity, *, count):
         client.candle_requests.append((instrument, granularity, count))
-        return {
-            "D": daily_candles,
-            "H1": hourly_candles,
-        }.get(granularity, strategy_candles)
+        return client.candles if granularity == "M5" else higher_candles
 
     client.get_candles = candles_by_granularity
 
     results = await executor.run_cycle()
 
-    assert results[0]["signal"] == "long"
-    assert results[0]["status"] == "filled"
-    assert client.orders[0][0] == ("EUR_USD", 1500)
-    assert [
-        granularity
-        for _, granularity, _ in client.candle_requests
-        if granularity in {"D", "H1"}
-    ] == ["D", "H1"]
-
-
-@pytest.mark.asyncio
-async def test_auto_side_reports_missing_trend_history_as_neutral(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    _strategy_directory(tmp_path, monkeypatch)
-    client = FakeOandaClient(_candles("long"))
-    executor = _executor(client)
-    risk = executor.risk_configs["EUR/USD"]
-    risk.update({
-        "side": "AUTO",
-        "autoSideDailyThresholdPercent": 30,
-        "autoSideHourlyThresholdPercent": 70,
-    })
-    daily_candles = [
-        OandaCandle(
-            time=(datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
-            complete=True,
-            open=Decimal("1.5"),
-            high=Decimal("1.2002"),
-            low=Decimal("1"),
-            close=Decimal("1.5"),
-            volume=0,
-        )
-        for index in range(10)
-    ]
-    hourly_candles = [
-        OandaCandle(
-            time=(datetime(2026, 1, 11, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
-            complete=True,
-            open=Decimal("1.05"),
-            high=Decimal("1.101"),
-            low=Decimal("1"),
-            close=Decimal("1.05"),
-            volume=0,
-        )
-        for index in range(8)
-    ]
-
-    async def candles_by_granularity(instrument, granularity, *, count):
-        return {
-            "D": daily_candles,
-            "H1": hourly_candles,
-        }.get(granularity, client.candles)
-
-    client.get_candles = candles_by_granularity
-
-    result = await executor._entry_side_rejection(
-        "EUR_USD",
-        "EUR/USD",
-        "5m",
-        "2026-01-11T08:00:00+00:00",
-        Signal.LONG,
-        "long",
-        risk,
-        "1.1",
-        Decimal("1.1001"),
-    )
-
-    assert result is not None
-    assert result["status"] == "blocked"
-    assert result["approvedSide"] is None
-    assert result["autoSideDailyTrendState"] == "NEUTRAL"
-    assert result["autoSideHourlyTrendState"] == "NEUTRAL"
-    assert "Daily trend is NEUTRAL" in str(result["reason"])
+    assert results[0]["signal"] == direction
+    assert results[0]["status"] == expected_status
+    if expected_status == "blocked":
+        assert results[0]["smaFilterRejected"] is True
+        assert results[0]["approvedSide"] == expected_side
+        assert client.orders == []
+    else:
+        assert expected_side == direction.upper()
+        assert client.orders[0][0] == ("EUR_USD", 1500 if direction == "long" else -1800)
+    assert [granularity for _, granularity, _ in client.candle_requests] == ["M5", "H1"]
 
 
 @pytest.mark.asyncio
@@ -2654,8 +2559,8 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
     assert status.json()["preCloseProtectionEnabled"] is False
     assert default_risk.status_code == 200
     assert default_risk.json()["side"] == "BOTH"
-    assert default_risk.json()["autoSideDailyThresholdPercent"] == 0
-    assert default_risk.json()["autoSideHourlyThresholdPercent"] == 100
+    assert default_risk.json()["smaFilterTimeframe"] == "H1"
+    assert default_risk.json()["smaFilterPeriod"] == 9
     assert default_risk.json()["trailingProfitBufferPips"] == "2"
     assert "riskBudget" not in default_risk.json()
     assert "riskBudgetMode" not in default_risk.json()
@@ -2697,82 +2602,43 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
     assert "worker is not running" in active_status.json()["lastError"]
 
 
-def test_default_policy_thresholds_migrate_without_changing_saved_pair_values(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    risk_config_path = tmp_path / "risk-config.json"
-    risk_config_path.write_text(
-        json.dumps({
-            "EUR/USD": {
-                "pair": "EUR/USD",
-                "side": "AUTO",
-                "source": "default-policy",
-                "autoSideDailyThresholdPercent": 10,
-                "autoSideHourlyThresholdPercent": 90,
-                "autoSideDailyLongMinRangeMinPercent": 80,
-                "autoSideDailyLongMinRangeMaxPercent": 90,
-                "autoSideDailyLongMaxRangeMinPercent": 90,
-                "autoSideDailyLongMaxRangeMaxPercent": 100,
-                "autoSideDailyShortMinRangeMinPercent": 0,
-                "autoSideDailyShortMinRangeMaxPercent": 10,
-                "autoSideDailyShortMaxRangeMinPercent": 10,
-                "autoSideDailyShortMaxRangeMaxPercent": 20,
-            },
-            "GBP/USD": {
-                "pair": "GBP/USD",
-                "side": "AUTO",
-                "source": "operator-config",
-                "autoSideDailyThresholdPercent": 10,
-                "autoSideHourlyThresholdPercent": 90,
-            },
-        }),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_config_path))
+def test_sma_filter_settings_default_save_and_validate(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(tmp_path / "risk-config.json"))
 
     with TestClient(create_app(tmp_path / "risk-config.sqlite")) as client:
-        migrated_defaults = client.get(
-            "/api/v1/account/risk/config?pair=EUR%2FUSD"
+        default = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+        headers = _auth_headers(client)
+        saved = client.post(
+            "/api/v1/account/risk/config",
+            headers=headers,
+            json={
+                "pair": "EUR/USD",
+                "side": "AUTO",
+                "smaFilterTimeframe": "H4",
+                "smaFilterPeriod": 14,
+            },
         )
-        saved_values = client.get(
-            "/api/v1/account/risk/config?pair=GBP%2FUSD"
+        invalid_timeframe = client.post(
+            "/api/v1/account/risk/config",
+            headers=headers,
+            json={"pair": "EUR/USD", "smaFilterTimeframe": "M15"},
         )
+        invalid_period = client.post(
+            "/api/v1/account/risk/config",
+            headers=headers,
+            json={"pair": "EUR/USD", "smaFilterPeriod": 0},
+        )
+        reloaded = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
 
-    assert migrated_defaults.json()["autoSideDailyThresholdPercent"] == 0
-    assert migrated_defaults.json()["autoSideHourlyThresholdPercent"] == 100
-    assert migrated_defaults.json()["autoSideDailyLongMaxPercent"] == 100
-    assert migrated_defaults.json()["autoSideDailyShortMinPercent"] == 0
-    assert migrated_defaults.json()["autoSideHourlyLongMinPercent"] == 100
-    assert migrated_defaults.json()["autoSideHourlyLongMaxPercent"] == 100
-    assert migrated_defaults.json()["autoSideHourlyShortMinPercent"] == 0
-    assert migrated_defaults.json()["autoSideHourlyShortMaxPercent"] == 0
-    assert migrated_defaults.json()["autoSideDailyLongMinRangeMinPercent"] == 0
-    assert migrated_defaults.json()["autoSideDailyLongMinRangeMaxPercent"] == 100
-    assert migrated_defaults.json()["autoSideDailyLongMaxRangeMinPercent"] == 0
-    assert migrated_defaults.json()["autoSideDailyLongMaxRangeMaxPercent"] == 100
-    assert migrated_defaults.json()["autoSideDailyShortMinRangeMinPercent"] == 0
-    assert migrated_defaults.json()["autoSideDailyShortMinRangeMaxPercent"] == 100
-    assert migrated_defaults.json()["autoSideDailyShortMaxRangeMinPercent"] == 0
-    assert migrated_defaults.json()["autoSideDailyShortMaxRangeMaxPercent"] == 100
-    assert migrated_defaults.json()["autoSideHourlyLongMinRangeMinPercent"] == 0
-    assert migrated_defaults.json()["autoSideHourlyLongMinRangeMaxPercent"] == 100
-    assert migrated_defaults.json()["autoSideHourlyLongMaxRangeMinPercent"] == 0
-    assert migrated_defaults.json()["autoSideHourlyLongMaxRangeMaxPercent"] == 100
-    assert migrated_defaults.json()["autoSideHourlyShortMinRangeMinPercent"] == 0
-    assert migrated_defaults.json()["autoSideHourlyShortMinRangeMaxPercent"] == 100
-    assert saved_values.json()["autoSideDailyThresholdPercent"] == 10
-    assert saved_values.json()["autoSideHourlyThresholdPercent"] == 90
-    assert saved_values.json()["autoSideDailyLongMinPercent"] == 10
-    assert saved_values.json()["autoSideDailyLongMaxPercent"] == 100
-    assert saved_values.json()["autoSideDailyShortMinPercent"] == 0
-    assert saved_values.json()["autoSideDailyShortMaxPercent"] == 90
-    assert saved_values.json()["autoSideHourlyLongMinPercent"] == 90
-    assert saved_values.json()["autoSideHourlyLongMaxPercent"] == 100
-    assert saved_values.json()["autoSideHourlyShortMinPercent"] == 0
-    assert saved_values.json()["autoSideHourlyShortMaxPercent"] == 10
-    assert saved_values.json()["autoSideHourlyShortMaxRangeMinPercent"] == 0
-    assert saved_values.json()["autoSideHourlyShortMaxRangeMaxPercent"] == 100
+    assert default.json()["smaFilterTimeframe"] == "H1"
+    assert default.json()["smaFilterPeriod"] == 9
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["smaFilterTimeframe"] == "H4"
+    assert saved.json()["smaFilterPeriod"] == 14
+    assert invalid_timeframe.status_code == 400
+    assert invalid_period.status_code == 400
+    assert reloaded.json()["smaFilterTimeframe"] == "H4"
+    assert reloaded.json()["smaFilterPeriod"] == 14
 
 
 def test_broker_positions_show_the_live_trailing_stop_price(tmp_path, monkeypatch) -> None:
@@ -3008,8 +2874,8 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
             json={
                 "pair": "EUR/USD",
                 "side": "AUTO",
-                "autoSideDailyThresholdPercent": 13,
-                "autoSideHourlyThresholdPercent": 84,
+                "smaFilterTimeframe": "D",
+                "smaFilterPeriod": 13,
                 "maxExposure": "$10,000",
                 "maxExposureMode": "absolute",
                 "stopLoss": "10",
@@ -3021,7 +2887,7 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
             "/api/v1/account/risk/config",
             json={
                 "pair": "EUR/USD",
-                "autoSideDailyThresholdPercent": 100.1,
+                "smaFilterPeriod": 501,
             },
             headers=headers,
         )
@@ -3043,9 +2909,8 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
     assert risk_response.status_code == 200, risk_response.text
     assert invalid_threshold.status_code == 400
     assert risk_response.json()["side"] == "AUTO"
-    assert risk_response.json()["autoSideDailyThresholdPercent"] == 13
-    assert risk_response.json()["autoSideHourlyThresholdPercent"] == 84
-    assert "autoSideTimeframe" not in risk_response.json()
+    assert risk_response.json()["smaFilterTimeframe"] == "D"
+    assert risk_response.json()["smaFilterPeriod"] == 13
     assert enable.status_code == 200, enable.text
     assert executed_instruments
     assert executed_instruments[0] == ("EUR_USD",)

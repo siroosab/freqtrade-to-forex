@@ -11,7 +11,6 @@ import type {
   WatchItem,
 } from '../types'
 import type { ForexChartData } from '../components/ForexChart'
-import type { AutoSideThresholds } from '../utils/autoSideCalculator'
 
 export type RiskConfig = {
   pair: string
@@ -19,32 +18,8 @@ export type RiskConfig = {
   maxExposure: string
   maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'
   side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE' | 'AUTO'
-  autoSideDailyThresholdPercent: number
-  autoSideHourlyThresholdPercent: number
-  autoSideDailyLongMinPercent: number
-  autoSideDailyLongMaxPercent: number
-  autoSideDailyShortMinPercent: number
-  autoSideDailyShortMaxPercent: number
-  autoSideHourlyLongMinPercent: number
-  autoSideHourlyLongMaxPercent: number
-  autoSideHourlyShortMinPercent: number
-  autoSideHourlyShortMaxPercent: number
-  autoSideDailyLongMinRangeMinPercent: number
-  autoSideDailyLongMinRangeMaxPercent: number
-  autoSideDailyLongMaxRangeMinPercent: number
-  autoSideDailyLongMaxRangeMaxPercent: number
-  autoSideDailyShortMinRangeMinPercent: number
-  autoSideDailyShortMinRangeMaxPercent: number
-  autoSideDailyShortMaxRangeMinPercent: number
-  autoSideDailyShortMaxRangeMaxPercent: number
-  autoSideHourlyLongMinRangeMinPercent: number
-  autoSideHourlyLongMinRangeMaxPercent: number
-  autoSideHourlyLongMaxRangeMinPercent: number
-  autoSideHourlyLongMaxRangeMaxPercent: number
-  autoSideHourlyShortMinRangeMinPercent: number
-  autoSideHourlyShortMinRangeMaxPercent: number
-  autoSideHourlyShortMaxRangeMinPercent: number
-  autoSideHourlyShortMaxRangeMaxPercent: number
+  smaFilterTimeframe: 'H1' | 'H4' | 'D'
+  smaFilterPeriod: number
   stopLoss: string | null
   stopLossMode: 'percent' | 'price' | 'pips'
   trailingProfitBufferPips: string
@@ -58,54 +33,22 @@ export type RiskConfig = {
   maxAdds: string
   source: string
 }
-export type VolatilitySideAnalysis = {
+export type SmaFilterAnalysis = {
   pair: string
+  timeframe: string
   checkedAt: string
-  approvedSide: 'LONG' | 'SHORT' | null
-  dailyTrendState: 'UP' | 'DOWN' | 'NEUTRAL'
-  dailyTrendScore: number | null
-  dailyPositionPercent: number | null
-  dailyIsNeutral: boolean
-  hourlyTrendState: 'UP' | 'DOWN' | 'NEUTRAL'
-  hourlyTrendScore: number | null
-  hourlyPositionPercent: number | null
-  hourlyIsNeutral: boolean
-  dailyThresholdPercent: number
-  hourlyThresholdPercent: number
-  dailyLongMinPercent: number
-  dailyLongMaxPercent: number
-  dailyShortMinPercent: number
-  dailyShortMaxPercent: number
-  hourlyLongMinPercent: number
-  hourlyLongMaxPercent: number
-  hourlyShortMinPercent: number
-  hourlyShortMaxPercent: number
-  dailyPermissionZones: Array<{
-    side: 'LONG' | 'SHORT'
-    startTime: string
-    endTime: string
-  }>
-  dailyNeutralZones: Array<{
-    side: 'NEUTRAL'
-    startTime: string
-    endTime: string
-  }>
-  hourlyPermissionZones: Array<{
-    side: 'LONG' | 'SHORT'
-    startTime: string
-    endTime: string
-  }>
-  positionHistory: Array<{
+  filterTimeframe: 'H1' | 'H4' | 'D'
+  smaPeriod: number
+  currentSma: number | null
+  currentSide: 'LONG' | 'SHORT' | 'NEUTRAL'
+  points: Array<{
     time: string
-    dailyPositionPercent: number | null
-    hourlyPositionPercent: number | null
-    dailyTrendState: 'UP' | 'DOWN' | 'NEUTRAL'
-    dailyTrendScore: number | null
-    hourlyTrendState: 'UP' | 'DOWN' | 'NEUTRAL'
-    hourlyTrendScore: number | null
+    endTime: string
+    sma: number | null
+    side: 'LONG' | 'SHORT' | 'NEUTRAL'
   }>
-  permissionZones: Array<{
-    side: 'LONG' | 'SHORT'
+  zones: Array<{
+    side: 'LONG' | 'SHORT' | 'NEUTRAL'
     startTime: string
     endTime: string
   }>
@@ -209,7 +152,7 @@ export const EMAIL_NOTIFICATION_EVENT_KEYS = [
   'auto_trade_opened',
   'auto_trade_closed',
   'auto_trade_failed',
-  'auto_side_rejected',
+  'sma_filter_rejected',
   'auto_execution_error',
   'auto_hyperopt_started',
   'auto_hyperopt_completed',
@@ -1407,27 +1350,26 @@ export async function getRiskConfig(pair = 'EUR/USD'): Promise<RiskConfig> {
   return response.json() as Promise<RiskConfig>
 }
 
-export async function getVolatilitySideAnalysis(
+export async function getSmaFilterAnalysis(
   pair: string,
-  thresholds: AutoSideThresholds,
-): Promise<VolatilitySideAnalysis> {
+  timeframe: string,
+  count: number,
+  filterTimeframe: RiskConfig['smaFilterTimeframe'],
+  smaPeriod: number,
+): Promise<SmaFilterAnalysis> {
   const params = new URLSearchParams({
     pair,
-    daily_long_min_percent: String(thresholds.dailyLongMin),
-    daily_long_max_percent: String(thresholds.dailyLongMax),
-    daily_short_min_percent: String(thresholds.dailyShortMin),
-    daily_short_max_percent: String(thresholds.dailyShortMax),
-    hourly_long_min_percent: String(thresholds.hourlyLongMin),
-    hourly_long_max_percent: String(thresholds.hourlyLongMax),
-    hourly_short_min_percent: String(thresholds.hourlyShortMin),
-    hourly_short_max_percent: String(thresholds.hourlyShortMax),
+    timeframe,
+    count: String(count),
+    filter_timeframe: filterTimeframe,
+    sma_period: String(smaPeriod),
   })
-  const response = await fetch(buildApiUrl(`/api/v1/account/risk/auto-side?${params.toString()}`))
+  const response = await fetch(buildApiUrl(`/api/v1/account/risk/sma-filter?${params.toString()}`))
   if (!response.ok) {
     const detail = (await response.json().catch(() => ({}))) as { detail?: string }
-    throw new Error(detail.detail ?? 'Auto side volatility analysis is unavailable')
+    throw new Error(detail.detail ?? 'SMA filter analysis is unavailable')
   }
-  return response.json() as Promise<VolatilitySideAnalysis>
+  return response.json() as Promise<SmaFilterAnalysis>
 }
 
 export async function saveRiskConfig(config: RiskConfig): Promise<RiskConfig> {
