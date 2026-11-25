@@ -1683,6 +1683,8 @@ def test_sma_filter_endpoint_returns_chart_regions_for_selected_timeframe(
     assert response.json()["smaPeriod"] == 1
     assert response.json()["currentSide"] == "LONG"
     assert response.json()["points"][0]["sma"] == 10
+    assert response.json()["points"][0]["primarySmaLow"] == 10.5
+    assert response.json()["points"][0]["primarySmaHigh"] == 11
     assert response.json()["zones"][0]["side"] == "LONG"
 
 

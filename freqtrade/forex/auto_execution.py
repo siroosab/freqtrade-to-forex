@@ -671,7 +671,7 @@ class OandaAutoStrategyExecutor:
             side,
             risk,
             str(last_candle["close"]),
-            candles.tail(1),
+            candles,
         )
         if side_rejection is not None:
             self._mark_processed(instrument, candle_time)
@@ -848,11 +848,18 @@ class OandaAutoStrategyExecutor:
             primary_high = float(primary_candle["high"]) if primary_candle is not None else None
             primary_low = float(primary_candle["low"]) if primary_candle is not None else None
             current_sma = analysis["currentSma"]
+            primary_sma_low = analysis["currentPrimarySmaLow"]
+            primary_sma_high = analysis["currentPrimarySmaHigh"]
             details = (
-                f"SMA({period}) on {filter_timeframe} is unavailable"
+                f"SMA({period}) comparison is unavailable"
                 if current_sma is None
-                else f"SMA({period}) on {filter_timeframe} is {current_sma:.8g}; "
-                f"the primary candle range is {primary_low:.8g}–{primary_high:.8g}"
+                or primary_sma_low is None
+                or primary_sma_high is None
+                else (
+                    f"SMA({period}) close on {filter_timeframe} is {current_sma:.8g}; "
+                    f"primary SMA({period}) low/high are "
+                    f"{primary_sma_low:.8g}/{primary_sma_high:.8g}"
+                )
             )
             return {
                 "pair": pair,
@@ -866,6 +873,8 @@ class OandaAutoStrategyExecutor:
                 "filterTimeframe": filter_timeframe,
                 "smaPeriod": period,
                 "currentSma": current_sma,
+                "currentPrimarySmaLow": primary_sma_low,
+                "currentPrimarySmaHigh": primary_sma_high,
                 "primaryHigh": primary_high,
                 "primaryLow": primary_low,
                 "reason": (

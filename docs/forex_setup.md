@@ -110,14 +110,16 @@ pair-level blockers together, and keeps the last failed-start reason visible
 in Setup until the next start attempt or a later execution error replaces it.
 When **Allowed side** is **SMA-filtered**, choose a completed-candle timeframe
 (1 hour, 4 hours, or 1 day) and an SMA period (default 9). For each completed
-primary strategy candle, LONG is approved only when the selected-timeframe SMA
-is below the candle's low; SHORT is approved only when it is above the candle's
-high. A SMA within the primary candle range, exact equality, or unavailable
-warm-up history is NEUTRAL and blocks automatic entries. The chart shades LONG,
-SHORT, and NEUTRAL regions and plots the SMA; timeframe and period controls are
-available below the chart and in the per-pair Risk policy. Save the Risk policy
-to apply the settings to automatic entries. The **SMA filter rejected a
-signal** email event is enabled by default.
+primary strategy candle, the filter compares the close SMA on the selected
+timeframe with the same-period low and high SMAs on the primary timeframe.
+LONG is approved only when the selected-timeframe close SMA is below the primary
+low SMA; SHORT is approved only when it is above the primary high SMA. Values
+within that band, exact equality, or unavailable warm-up history are NEUTRAL and
+block automatic entries. The chart shades LONG, SHORT, and NEUTRAL regions and
+plots all three SMAs; timeframe and period controls are available below the
+chart and in the per-pair Risk policy. Save the Risk policy to apply the
+settings to automatic entries. The **SMA filter rejected a signal** email event
+is enabled by default.
 Automatic order sizing uses OANDA's account pricing endpoint with
 `includeHomeConversions=true` for account-home currency conversion factors;
 it does not infer conversions from inverse instrument names. If OANDA does not
@@ -178,8 +180,9 @@ profitable and near its best favorable price. Before cycle end, the existing
 stop remains in place.
 
 The `/risk` page's **Higher-timeframe SMA filter** uses the selected 1H, 4H,
-or 1D timeframe (default 1H) and SMA period (default 9). The SMA uses completed
-candles from the selected timeframe.
+or 1D timeframe (default 1H) and SMA period (default 9). It compares the
+completed-candle close SMA from that timeframe with same-period low and high
+SMAs from the pair's primary strategy timeframe.
 For each completed strategy-timeframe candle, LONG is approved only when the
 SMA is below that candle's low; SHORT is approved only when it is above that
 candle's high. A value within the candle range, including equality, is

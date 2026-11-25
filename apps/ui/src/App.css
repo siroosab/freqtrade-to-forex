@@ -939,6 +939,14 @@
   border-top: 2px solid #c084fc;
 }
 
+.legend-line.sma-primary-low-line {
+  border-top: 2px dashed #22d3ee;
+}
+
+.legend-line.sma-primary-high-line {
+  border-top: 2px dashed #fb923c;
+}
+
 .risk-margin-panel {
   margin-top: 16px;
   padding: 16px;

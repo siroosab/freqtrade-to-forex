@@ -1662,11 +1662,13 @@ async def test_none_side_blocks_new_automatic_entries(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("direction", "higher_close", "expected_status", "expected_side"),
+    ("direction", "higher_close", "sma_period", "expected_status", "expected_side"),
     [
-        ("long", Decimal("1.0"), "filled", "LONG"),
-        ("short", Decimal("1.2"), "filled", "SHORT"),
-        ("long", Decimal("1.1"), "blocked", "NEUTRAL"),
+        ("long", Decimal("1.0"), 1, "filled", "LONG"),
+        ("short", Decimal("1.2"), 1, "filled", "SHORT"),
+        ("long", Decimal("1.1"), 1, "blocked", "NEUTRAL"),
+        ("long", Decimal("1.0"), 2, "filled", "LONG"),
+        ("short", Decimal("1.2"), 2, "filled", "SHORT"),
     ],
 )
 async def test_auto_sma_filter_gates_entries_using_completed_higher_timeframe_candle(
@@ -1674,6 +1676,7 @@ async def test_auto_sma_filter_gates_entries_using_completed_higher_timeframe_ca
     monkeypatch,
     direction,
     higher_close,
+    sma_period,
     expected_status,
     expected_side,
 ) -> None:
@@ -1683,7 +1686,7 @@ async def test_auto_sma_filter_gates_entries_using_completed_higher_timeframe_ca
     executor.risk_configs["EUR/USD"].update({
         "side": "AUTO",
         "smaFilterTimeframe": "H1",
-        "smaFilterPeriod": 1,
+        "smaFilterPeriod": sma_period,
     })
     higher_candles = [
         OandaCandle(

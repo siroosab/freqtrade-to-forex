@@ -27,6 +27,8 @@ class SmaFilterPoint(TypedDict):
     time: str
     endTime: str
     sma: float | None
+    primarySmaLow: float | None
+    primarySmaHigh: float | None
     side: str
 
 
@@ -40,6 +42,8 @@ class SmaFilterAnalysis(TypedDict):
     filterTimeframe: str
     smaPeriod: int
     currentSma: float | None
+    currentPrimarySmaLow: float | None
+    currentPrimarySmaHigh: float | None
     currentSide: str
     points: list[SmaFilterPoint]
     zones: list[SmaFilterZone]
@@ -97,6 +101,7 @@ def _isoformat(value: datetime) -> str:
 
 def _completed_sma_series(
     candles: pd.DataFrame,
+    value_column: str,
     period: int,
     timeframe_seconds: int,
 ) -> tuple[list[datetime], list[float]]:
@@ -104,21 +109,21 @@ def _completed_sma_series(
         return [], []
     candle_times = [_utc_datetime(value) for value in candles["date"]]
     try:
-        closes = [
+        values = [
             float(value)
-            for value in pd.to_numeric(candles["close"], errors="coerce").tolist()
+            for value in pd.to_numeric(candles[value_column], errors="coerce").tolist()
         ]
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("SMA candles contain invalid close prices") from exc
-    if any(not math.isfinite(value) for value in closes):
-        raise ValueError("SMA candles contain invalid close prices")
+        raise ValueError(f"SMA candles contain invalid {value_column} prices") from exc
+    if any(not math.isfinite(value) for value in values):
+        raise ValueError(f"SMA candles contain invalid {value_column} prices")
 
     sma_values: list[float] = []
     rolling_sum = 0.0
-    for index, value in enumerate(closes):
+    for index, value in enumerate(values):
         rolling_sum += value
         if index >= period:
-            rolling_sum -= closes[index - period]
+            rolling_sum -= values[index - period]
         sma_values.append(
             rolling_sum / period if index >= period - 1 else math.nan
         )
@@ -129,14 +134,40 @@ def _completed_sma_series(
     return candle_ends, sma_values
 
 
-def _classify_sma(sma: float, candle_low: float, candle_high: float) -> tuple[str, float | None]:
-    if not math.isfinite(sma):
-        return "NEUTRAL", None
-    if sma < candle_low:
-        return "LONG", sma
-    if sma > candle_high:
-        return "SHORT", sma
-    return "NEUTRAL", sma
+def _classify_sma(
+    sma: float,
+    primary_sma_low: float,
+    primary_sma_high: float,
+) -> tuple[str, float | None, float | None, float | None]:
+    displayed_sma = sma if math.isfinite(sma) else None
+    displayed_primary_sma_low = (
+        primary_sma_low if math.isfinite(primary_sma_low) else None
+    )
+    displayed_primary_sma_high = (
+        primary_sma_high if math.isfinite(primary_sma_high) else None
+    )
+    if not all(
+        math.isfinite(value)
+        for value in (sma, primary_sma_low, primary_sma_high)
+    ):
+        return (
+            "NEUTRAL",
+            displayed_sma,
+            displayed_primary_sma_low,
+            displayed_primary_sma_high,
+        )
+    if sma < primary_sma_low:
+        side = "LONG"
+    elif sma > primary_sma_high:
+        side = "SHORT"
+    else:
+        side = "NEUTRAL"
+    return (
+        side,
+        displayed_sma,
+        displayed_primary_sma_low,
+        displayed_primary_sma_high,
+    )
 
 
 def _sma_zones(points: list[SmaFilterPoint]) -> list[SmaFilterZone]:
@@ -160,7 +191,7 @@ def analyze_sma_filter(
     filter_timeframe: object = DEFAULT_FILTER_TIMEFRAME,
     sma_period: object = DEFAULT_SMA_PERIOD,
 ) -> SmaFilterAnalysis:
-    """Classify each completed primary candle against the latest completed HTF SMA."""
+    """Compare the HTF close SMA with same-period primary low/high SMAs."""
     normalized_filter_timeframe = validate_filter_timeframe(filter_timeframe)
     period = validate_sma_period(sma_period)
     primary_seconds = _timeframe_duration(primary_timeframe)
@@ -169,7 +200,7 @@ def analyze_sma_filter(
     if not required_columns.issubset(primary_candles.columns):
         raise ValueError("Primary candles must include date, high, and low")
     if not {"date", "close"}.issubset(filter_candles.columns):
-        raise ValueError("SMA candles must include date and close")
+        raise ValueError("Higher-timeframe SMA candles must include date and close")
 
     primary = primary_candles.copy()
     higher = filter_candles.copy()
@@ -182,12 +213,25 @@ def analyze_sma_filter(
 
     high_ends, sma_values = _completed_sma_series(
         higher,
+        "close",
         period,
         filter_seconds,
     )
+    _, primary_sma_low_values = _completed_sma_series(
+        primary,
+        "low",
+        period,
+        primary_seconds,
+    )
+    _, primary_sma_high_values = _completed_sma_series(
+        primary,
+        "high",
+        period,
+        primary_seconds,
+    )
 
     points: list[SmaFilterPoint] = []
-    for row in primary.itertuples(index=False):
+    for index, row in enumerate(primary.itertuples(index=False)):
         start_time = _utc_datetime(row.date)
         candle_high = float(row.high)
         candle_low = float(row.low)
@@ -196,11 +240,17 @@ def analyze_sma_filter(
         end_time = start_time + timedelta(seconds=primary_seconds)
         higher_index = bisect_right(high_ends, end_time) - 1
         sma = sma_values[higher_index] if higher_index >= 0 else math.nan
-        side, displayed_sma = _classify_sma(sma, candle_low, candle_high)
+        primary_sma_low = primary_sma_low_values[index]
+        primary_sma_high = primary_sma_high_values[index]
+        side, displayed_sma, displayed_primary_sma_low, displayed_primary_sma_high = (
+            _classify_sma(sma, primary_sma_low, primary_sma_high)
+        )
         points.append({
             "time": _isoformat(start_time),
             "endTime": _isoformat(end_time),
             "sma": displayed_sma,
+            "primarySmaLow": displayed_primary_sma_low,
+            "primarySmaHigh": displayed_primary_sma_high,
             "side": side,
         })
 
@@ -210,6 +260,8 @@ def analyze_sma_filter(
         "filterTimeframe": normalized_filter_timeframe,
         "smaPeriod": period,
         "currentSma": latest["sma"] if latest else None,
+        "currentPrimarySmaLow": latest["primarySmaLow"] if latest else None,
+        "currentPrimarySmaHigh": latest["primarySmaHigh"] if latest else None,
         "currentSide": latest["side"] if latest else "NEUTRAL",
         "points": points,
         "zones": zones,

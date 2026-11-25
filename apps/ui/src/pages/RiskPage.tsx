@@ -952,6 +952,8 @@ export function RiskPage() {
               timeframe: smaFilterTimeframe,
               period: smaFilterPeriod,
               currentSma: smaFilterAnalysisMatchesDraft ? smaFilterQuery.data?.currentSma ?? null : null,
+              currentPrimarySmaLow: smaFilterAnalysisMatchesDraft ? smaFilterQuery.data?.currentPrimarySmaLow ?? null : null,
+              currentPrimarySmaHigh: smaFilterAnalysisMatchesDraft ? smaFilterQuery.data?.currentPrimarySmaHigh ?? null : null,
               currentSide: smaFilterAnalysisMatchesDraft ? smaFilterQuery.data?.currentSide ?? 'NEUTRAL' : 'NEUTRAL',
               points: smaFilterAnalysisMatchesDraft ? smaFilterQuery.data?.points ?? [] : [],
               zones: smaFilterAnalysisMatchesDraft ? smaFilterQuery.data?.zones ?? [] : [],
@@ -1099,7 +1101,7 @@ export function RiskPage() {
               {form.side === 'AUTO' && <section className="sma-filter-settings" aria-label="Higher-timeframe SMA filter settings">
                 <div className="sma-filter-settings-heading">
                   <strong>Higher-timeframe SMA filter</strong>
-                  <small>For each primary chart candle: LONG when the selected-timeframe SMA is below its low; SHORT when it is above its high; otherwise NEUTRAL. NEUTRAL or opposite-direction signals are blocked.</small>
+                  <small>For each primary chart candle, compare the selected-timeframe close SMA with the same-period primary low/high SMAs: LONG below the low SMA, SHORT above the high SMA, otherwise NEUTRAL. NEUTRAL or opposite-direction signals are blocked.</small>
                 </div>
                 <div className="sma-filter-settings-fields">
                   <label className="field-block">

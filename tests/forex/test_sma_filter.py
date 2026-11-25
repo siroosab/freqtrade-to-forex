@@ -61,6 +61,41 @@ def test_missing_sma_history_is_neutral_until_the_period_is_available() -> None:
     assert analysis["currentSma"] is None
 
 
+def test_filter_compares_higher_close_sma_with_same_period_primary_low_and_high_smas() -> None:
+    primary = _candles([
+        ("2026-01-01 10:00", 12, 10, 11),
+        ("2026-01-01 10:15", 14, 12, 13),
+        ("2026-01-01 10:30", 32, 30, 31),
+        ("2026-01-01 10:45", 42, 40, 41),
+    ])
+    higher = pd.DataFrame([
+        {"date": pd.Timestamp("2026-01-01 08:00", tz="UTC"), "close": 20},
+        {"date": pd.Timestamp("2026-01-01 09:00", tz="UTC"), "close": 22},
+        {"date": pd.Timestamp("2026-01-01 10:00", tz="UTC"), "close": 28},
+    ])
+
+    analysis = analyze_sma_filter(primary, higher, "15m", "H1", 2)
+
+    assert [point["side"] for point in analysis["points"]] == [
+        "NEUTRAL",
+        "SHORT",
+        "NEUTRAL",
+        "LONG",
+    ]
+    assert analysis["points"][1] == {
+        "time": "2026-01-01T10:15:00Z",
+        "endTime": "2026-01-01T10:30:00Z",
+        "sma": 21,
+        "primarySmaLow": 11,
+        "primarySmaHigh": 13,
+        "side": "SHORT",
+    }
+    assert analysis["points"][2]["sma"] == analysis["points"][2]["primarySmaLow"]
+    assert analysis["currentSma"] == 25
+    assert analysis["currentPrimarySmaLow"] == 35
+    assert analysis["currentPrimarySmaHigh"] == 37
+
+
 def test_filter_settings_validate_timeframes_periods_and_history_size() -> None:
     assert validate_filter_timeframe("4h") == "H4"
     assert validate_sma_period("9") == 9

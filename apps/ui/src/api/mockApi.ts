@@ -40,11 +40,15 @@ export type SmaFilterAnalysis = {
   filterTimeframe: 'H1' | 'H4' | 'D'
   smaPeriod: number
   currentSma: number | null
+  currentPrimarySmaLow: number | null
+  currentPrimarySmaHigh: number | null
   currentSide: 'LONG' | 'SHORT' | 'NEUTRAL'
   points: Array<{
     time: string
     endTime: string
     sma: number | null
+    primarySmaLow: number | null
+    primarySmaHigh: number | null
     side: 'LONG' | 'SHORT' | 'NEUTRAL'
   }>
   zones: Array<{

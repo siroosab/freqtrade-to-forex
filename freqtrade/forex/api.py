@@ -10610,7 +10610,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 await client.get_candles(
                     instrument_name,
                     oanda_granularity(normalized_primary_timeframe),
-                    count=2,
+                    count=period + 2,
                 )
             )
             filter_count = required_filter_candle_count(

@@ -23,6 +23,8 @@ type ChartSmaFilterPoint = {
   time: string
   endTime: string
   sma: number | null
+  primarySmaLow: number | null
+  primarySmaHigh: number | null
   side: 'LONG' | 'SHORT' | 'NEUTRAL'
 }
 export type StrategyChartIndicator = { panel: 'overlay' | 'lower'; values: Array<number | null> }
@@ -93,6 +95,8 @@ export function ForexChart({
     timeframe: 'H1' | 'H4' | 'D'
     period: number
     currentSma: number | null
+    currentPrimarySmaLow: number | null
+    currentPrimarySmaHigh: number | null
     currentSide: 'LONG' | 'SHORT' | 'NEUTRAL'
     points: ChartSmaFilterPoint[]
     zones: ChartSmaFilterZone[]
@@ -108,7 +112,7 @@ export function ForexChart({
   const padding = 28
   const plotRight = width - 78
   const plotWidth = plotRight - padding
-  const [visible, setVisible] = useState({ candles: true, close: false, ema20: false, ema50: false, ema100: false, smaFilter: true, buy: false, sell: false, exitLong: false, exitShort: false, trades: false })
+  const [visible, setVisible] = useState({ candles: true, close: false, ema20: false, ema50: false, ema100: false, smaFilter: true, smaPrimaryLow: true, smaPrimaryHigh: true, buy: false, sell: false, exitLong: false, exitShort: false, trades: false })
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
   const [zoomLevel, setZoomLevel] = useState(0)
   const [panOffset, setPanOffset] = useState(0)
@@ -139,8 +143,20 @@ export function ForexChart({
     const filterValuesByTime = new Map(
       (smaFilter?.points ?? []).map((point) => [Date.parse(point.time), point.sma]),
     )
+    const primarySmaLowByTime = new Map(
+      (smaFilter?.points ?? []).map((point) => [Date.parse(point.time), point.primarySmaLow]),
+    )
+    const primarySmaHighByTime = new Map(
+      (smaFilter?.points ?? []).map((point) => [Date.parse(point.time), point.primarySmaHigh]),
+    )
     const smaValues = data.candles.map((candle) => (
       filterValuesByTime.get(Date.parse(candle.time)) ?? null
+    ))
+    const primarySmaLowValues = data.candles.map((candle) => (
+      primarySmaLowByTime.get(Date.parse(candle.time)) ?? null
+    ))
+    const primarySmaHighValues = data.candles.map((candle) => (
+      primarySmaHighByTime.get(Date.parse(candle.time)) ?? null
     ))
     const ema20 = data.indicators.ema.length === closes.length ? data.indicators.ema : ChartIndicatorSet.ema(closes, 20)
     const ema50 = ChartIndicatorSet.ema(closes, 50)
@@ -178,6 +194,14 @@ export function ForexChart({
       ...(visible.ema100 ? ema100.slice(visibleStartIndex, visibleEndIndex + 1) : []),
       ...(visible.smaFilter
         ? smaValues.slice(visibleStartIndex, visibleEndIndex + 1)
+          .filter((value): value is number => value !== null && Number.isFinite(value))
+        : []),
+      ...(visible.smaPrimaryLow
+        ? primarySmaLowValues.slice(visibleStartIndex, visibleEndIndex + 1)
+          .filter((value): value is number => value !== null && Number.isFinite(value))
+        : []),
+      ...(visible.smaPrimaryHigh
+        ? primarySmaHighValues.slice(visibleStartIndex, visibleEndIndex + 1)
           .filter((value): value is number => value !== null && Number.isFinite(value))
         : []),
       ...overlaySeries.flatMap((indicator) => indicator.values.slice(visibleStartIndex, visibleEndIndex + 1).filter((value): value is number => value !== null && Number.isFinite(value))),
@@ -244,7 +268,7 @@ export function ForexChart({
         isRsi,
       }]
     })
-    return { line, ema20, ema50, ema100, smaValues, signalMarkers, tradeMarkers, scaleX, scaleY, priceAtY, percentageTicks, min, max, candleWidth, overlaySeries, lowerPanels, nearestCandleIndex }
+    return { line, ema20, ema50, ema100, smaValues, primarySmaLowValues, primarySmaHighValues, signalMarkers, tradeMarkers, scaleX, scaleY, priceAtY, percentageTicks, min, max, candleWidth, overlaySeries, lowerPanels, nearestCandleIndex }
   }, [data, height, plotWidth, selectedIndicators, smaFilter, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex])
 
   const hoveredCandle = hoveredIndex === null ? null : data.candles[hoveredIndex]
@@ -351,7 +375,7 @@ export function ForexChart({
         </div>
       </div>
       <div className="forex-chart-stage">
-        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${smaFilter ? '. Green bands indicate LONG, red bands indicate SHORT, amber bands indicate NEUTRAL, and the purple line is the selected higher-timeframe SMA.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
+        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${smaFilter ? '. Green bands indicate LONG, red bands indicate SHORT, amber bands indicate NEUTRAL. The SMA lines show higher-timeframe close and primary-timeframe low/high averages.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
           if (event.button !== 0 || isReferenceDragging.current) return
           suppressClick.current = false
           const position = pointerPosition(event.currentTarget, event.clientX, event.clientY)
@@ -432,7 +456,9 @@ export function ForexChart({
           {visible.ema20 && <polyline points={chart.line(chart.ema20.slice(visibleStartIndex, visibleEndIndex + 1), visibleStartIndex)} fill="none" stroke="#fbbf24" strokeWidth="1.5" strokeDasharray="5 4" />}
           {visible.ema50 && <polyline points={chart.line(chart.ema50.slice(visibleStartIndex, visibleEndIndex + 1), visibleStartIndex)} fill="none" stroke="#c084fc" strokeWidth="1.5" strokeDasharray="5 4" />}
           {visible.ema100 && <polyline points={chart.line(chart.ema100.slice(visibleStartIndex, visibleEndIndex + 1), visibleStartIndex)} fill="none" stroke="#f97316" strokeWidth="1.5" strokeDasharray="5 4" />}
-          {visible.smaFilter && smaFilter && <path d={indicatorPath(chart.smaValues, visibleStartIndex, chart.scaleX, chart.scaleY)} fill="none" stroke="#c084fc" strokeWidth="1.8"><title>{`SMA(${smaFilter.period}) · ${smaFilter.timeframe}`}</title></path>}
+          {visible.smaFilter && smaFilter && <path d={indicatorPath(chart.smaValues, visibleStartIndex, chart.scaleX, chart.scaleY)} fill="none" stroke="#c084fc" strokeWidth="1.8"><title>{`Close SMA(${smaFilter.period}) · ${smaFilter.timeframe}`}</title></path>}
+          {visible.smaPrimaryLow && smaFilter && <path d={indicatorPath(chart.primarySmaLowValues, visibleStartIndex, chart.scaleX, chart.scaleY)} fill="none" stroke="#22d3ee" strokeWidth="1.5" strokeDasharray="5 4"><title>{`Primary low SMA(${smaFilter.period})`}</title></path>}
+          {visible.smaPrimaryHigh && smaFilter && <path d={indicatorPath(chart.primarySmaHighValues, visibleStartIndex, chart.scaleX, chart.scaleY)} fill="none" stroke="#fb923c" strokeWidth="1.5" strokeDasharray="5 4"><title>{`Primary high SMA(${smaFilter.period})`}</title></path>}
           {chart.overlaySeries.map((indicator, index) => {
             const selectedIndex = selectedIndicators.indexOf(indicator.name)
             return <path key={indicator.name} d={indicatorPath(indicator.values.slice(visibleStartIndex, visibleEndIndex + 1), visibleStartIndex, chart.scaleX, chart.scaleY)} fill="none" stroke={STRATEGY_INDICATOR_COLORS[(selectedIndex < 0 ? index : selectedIndex) % STRATEGY_INDICATOR_COLORS.length]} strokeWidth="1.8"><title>{indicator.name}</title></path>
@@ -514,7 +540,9 @@ export function ForexChart({
             <strong>{new Date(hoveredCandle.time).toLocaleString()}</strong>
             <span>O {formatValue(hoveredCandle.open)} · H {formatValue(hoveredCandle.high)}</span>
             <span>L {formatValue(hoveredCandle.low)} · C {formatValue(hoveredCandle.close)}</span>
-            {smaFilter && <span><i className="tooltip-color" style={{ background: '#c084fc' }} />SMA({smaFilter.period}) · {smaFilter.timeframe} {formatValue(hoveredSmaPoint?.sma)} · {hoveredSmaPoint?.side ?? 'NEUTRAL'}</span>}
+            {smaFilter && <span><i className="tooltip-color" style={{ background: '#c084fc' }} />Close SMA({smaFilter.period}) · {smaFilter.timeframe} {formatValue(hoveredSmaPoint?.sma)} · {hoveredSmaPoint?.side ?? 'NEUTRAL'}</span>}
+            {smaFilter && <span><i className="tooltip-color" style={{ background: '#22d3ee' }} />Primary low SMA({smaFilter.period}) {formatValue(hoveredSmaPoint?.primarySmaLow)}</span>}
+            {smaFilter && <span><i className="tooltip-color" style={{ background: '#fb923c' }} />Primary high SMA({smaFilter.period}) {formatValue(hoveredSmaPoint?.primarySmaHigh)}</span>}
             {visible.ema20 && <span><i className="tooltip-color" style={{ background: '#fbbf24' }} />EMA 20 {formatValue(chart.ema20[hoveredIndex])}</span>}
             {visible.ema50 && <span><i className="tooltip-color" style={{ background: '#c084fc' }} />EMA 50 {formatValue(chart.ema50[hoveredIndex])}</span>}
             {visible.ema100 && <span><i className="tooltip-color" style={{ background: '#f97316' }} />EMA 100 {formatValue(chart.ema100[hoveredIndex])}</span>}
@@ -613,7 +641,11 @@ export function ForexChart({
         <button type="button" aria-pressed={visible.ema20} className={`legend-toggle${visible.ema20 ? ' active' : ''}`} onClick={() => toggle('ema20')}><i className="legend-line ema" />EMA 20</button>
         <button type="button" aria-pressed={visible.ema50} className={`legend-toggle${visible.ema50 ? ' active' : ''}`} onClick={() => toggle('ema50')}><i className="legend-line ema50" />EMA 50</button>
         <button type="button" aria-pressed={visible.ema100} className={`legend-toggle${visible.ema100 ? ' active' : ''}`} onClick={() => toggle('ema100')}><i className="legend-line ema100" />EMA 100</button>
-        {smaFilter && <button type="button" aria-pressed={visible.smaFilter} className={`legend-toggle${visible.smaFilter ? ' active' : ''}`} onClick={() => toggle('smaFilter')}><i className="legend-line sma-filter-line" />SMA {smaFilter.period}</button>}
+        {smaFilter && <>
+          <button type="button" aria-pressed={visible.smaFilter} className={`legend-toggle${visible.smaFilter ? ' active' : ''}`} onClick={() => toggle('smaFilter')}><i className="legend-line sma-filter-line" />Close SMA · {smaFilter.timeframe}</button>
+          <button type="button" aria-pressed={visible.smaPrimaryLow} className={`legend-toggle${visible.smaPrimaryLow ? ' active' : ''}`} onClick={() => toggle('smaPrimaryLow')}><i className="legend-line sma-primary-low-line" />Primary low SMA</button>
+          <button type="button" aria-pressed={visible.smaPrimaryHigh} className={`legend-toggle${visible.smaPrimaryHigh ? ' active' : ''}`} onClick={() => toggle('smaPrimaryHigh')}><i className="legend-line sma-primary-high-line" />Primary high SMA</button>
+        </>}
         <button type="button" aria-pressed={visible.trades} className={`legend-toggle${visible.trades ? ' active' : ''}`} onClick={() => toggle('trades')}><i className="legend-dot trade" />Trades</button>
         <button type="button" aria-pressed={visible.buy} className={`legend-toggle${visible.buy ? ' active' : ''}`} onClick={() => toggle('buy')}><i className="legend-dot buy" />Buy</button>
         <button type="button" aria-pressed={visible.sell} className={`legend-toggle${visible.sell ? ' active' : ''}`} onClick={() => toggle('sell')}><i className="legend-dot sell" />Sell</button>
@@ -622,7 +654,7 @@ export function ForexChart({
         {smaFilter && onSmaFilterTimeframeChange && onSmaFilterPeriodChange && <section className="sma-filter-chart-controls" aria-label="SMA filter settings">
           <div className="sma-filter-chart-heading">
             <strong>Higher-timeframe SMA filter</strong>
-            <small>LONG when SMA is below the primary candle low; SHORT when it is above the high. Automatic entries use this filter when Allowed side is SMA-filtered.</small>
+            <small>LONG when close SMA on the selected timeframe is below the same-period primary low SMA; SHORT when it is above the primary high SMA. Automatic entries use this filter when Allowed side is SMA-filtered.</small>
           </div>
           <label className="field-block">
             <span>Filter timeframe</span>
@@ -640,7 +672,9 @@ export function ForexChart({
             }} />
           </label>
           <strong className={`sma-filter-current ${smaFilter.currentSide.toLowerCase()}`} role="status">
-            {smaFilter.currentSide}{smaFilter.currentSma === null ? ' · SMA unavailable' : ` · SMA ${formatValue(smaFilter.currentSma)}`}
+            {smaFilter.currentSide}{smaFilter.currentSma === null || smaFilter.currentPrimarySmaLow === null || smaFilter.currentPrimarySmaHigh === null
+              ? ' · SMA unavailable'
+              : ` · Close SMA ${formatValue(smaFilter.currentSma)} · Low SMA ${formatValue(smaFilter.currentPrimarySmaLow)} · High SMA ${formatValue(smaFilter.currentPrimarySmaHigh)}`}
           </strong>
         </section>}
       </div>
