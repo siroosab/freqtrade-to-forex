@@ -26,11 +26,11 @@ class ForexCrossSMAStrategy(IStrategy):
     }
     stoploss = -0.50
 
-    sma_fast_period = IntParameter(7, 15, default=9, space="buy")
-    sma_slow_period = IntParameter(14, 30, default=18, space="buy")
+    sma_fast_period = IntParameter(14, 30, default=10, space="buy")
+    sma_slow_period = IntParameter(28, 60, default=20, space="buy")
     hyperopt_search_bounds = {
-        "sma_fast_period": (7, 15),
-        "sma_slow_period": (14, 30),
+        "sma_fast_period": (14, 30),
+        "sma_slow_period": (28, 60),
     }
 
     plot_config = {
