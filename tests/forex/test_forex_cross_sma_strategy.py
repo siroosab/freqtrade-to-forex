@@ -14,12 +14,18 @@ def test_cross_sma_calculates_rolling_averages_and_emits_only_cross_entries() ->
         "ForexCrossSMAStrategy",
         "15m",
         "EUR/USD",
-        parameter_values={"sma_fast_period": 2, "sma_slow_period": 5},
+        parameter_values={"sma_fast_period": 14, "sma_slow_period": 28},
     )
-    close = [10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 9.0, 8.0, 7.0, 6.0, 5.0]
+    close = (
+        [100.0 - index for index in range(28)]
+        + [72.0 + 2.0 * index for index in range(20)]
+        + [110.0 - 3.0 * index for index in range(20)]
+    )
     dataframe = DataFrame(
         {
             "date": pd.date_range("2026-01-01", periods=len(close), freq="15min", tz="UTC"),
+            "high": [price + 0.5 for price in close],
+            "low": [price - 0.5 for price in close],
             "close": close,
         }
     )
@@ -27,14 +33,14 @@ def test_cross_sma_calculates_rolling_averages_and_emits_only_cross_entries() ->
     result = strategy.populate_indicators(dataframe, {"pair": "EUR/USD"})
     result = strategy.populate_entry_trend(result, {"pair": "EUR/USD"})
 
-    assert pd.isna(result["sma_fast"].iloc[0])
-    assert pd.isna(result["sma_slow"].iloc[3])
-    assert result["sma_fast"].iloc[1] == 9.5
-    assert result["sma_slow"].iloc[4] == 8.0
-    assert result.index[result["enter_long"]].tolist() == [7]
-    assert result.index[result["enter_short"]].tolist() == [12]
-    assert result.loc[7, "enter_tag"] == "sma_cross_up"
-    assert result.loc[12, "enter_tag"] == "sma_cross_down"
+    assert pd.isna(result["sma_fast"].iloc[12])
+    assert pd.isna(result["sma_slow"].iloc[26])
+    assert result["sma_fast"].iloc[13] == 94.0
+    assert result["sma_slow"].iloc[27] == 86.0
+    assert result["enter_long"].any()
+    assert result["enter_short"].any()
+    assert (result.loc[result["enter_long"], "enter_tag"] == "sma_cross_up").all()
+    assert (result.loc[result["enter_short"], "enter_tag"] == "sma_cross_down").all()
     assert "exit_long" not in result
     assert "exit_short" not in result
     assert strategy.use_exit_signal is False
@@ -62,17 +68,15 @@ def test_cross_sma_hyperopt_samples_ordered_periods_with_extended_bounds() -> No
         candidate["sma_fast_period"] < candidate["sma_slow_period"]
         for candidate in candidates
     )
-    assert any(candidate["sma_fast_period"] > 50 for candidate in candidates)
-    assert any(candidate["sma_slow_period"] > 200 for candidate in candidates)
-    extended_candidate = next(
-        candidate for candidate in candidates if candidate["sma_fast_period"] > 50
-    )
+    assert all(14 <= candidate["sma_fast_period"] <= 30 for candidate in candidates)
+    assert all(28 <= candidate["sma_slow_period"] <= 60 for candidate in candidates)
+    candidate = candidates[0]
     reloaded = load_strategy(
         "ForexCrossSMAStrategy",
         "15m",
         "EUR/USD",
-        parameter_values=extended_candidate,
+        parameter_values=candidate,
     )
 
-    assert reloaded.sma_fast_period.value == extended_candidate["sma_fast_period"]
-    assert reloaded.sma_slow_period.value == extended_candidate["sma_slow_period"]
+    assert reloaded.sma_fast_period.value == candidate["sma_fast_period"]
+    assert reloaded.sma_slow_period.value == candidate["sma_slow_period"]

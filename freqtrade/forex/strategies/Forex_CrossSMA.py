@@ -1,4 +1,4 @@
-"""Forex strategy that enters on simple moving-average crossovers."""
+"""Forex strategy that enters on high/low simple moving-average crossovers."""
 
 import pandas as pd
 from pandas import DataFrame
@@ -45,16 +45,17 @@ class ForexCrossSMAStrategy(IStrategy):
         copy_strategy_parameters(self)
 
     def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        close = pd.to_numeric(dataframe["close"], errors="coerce")
+        high = pd.to_numeric(dataframe["high"], errors="coerce")
+        low = pd.to_numeric(dataframe["low"], errors="coerce")
         fast_period = int(self.sma_fast_period.value)
         slow_period = int(self.sma_slow_period.value)
         if fast_period >= slow_period:
             raise ValueError("sma_fast_period must be less than sma_slow_period")
 
-        dataframe["sma_fast"] = close.rolling(
+        dataframe["sma_fast"] = high.rolling(
             fast_period, min_periods=fast_period
         ).mean()
-        dataframe["sma_slow"] = close.rolling(
+        dataframe["sma_slow"] = low.rolling(
             slow_period, min_periods=slow_period
         ).mean()
         return dataframe
