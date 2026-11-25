@@ -1,0 +1,76 @@
+"""Forex strategy that enters on simple moving-average crossovers."""
+
+import pandas as pd
+from pandas import DataFrame
+
+from freqtrade.forex.features import apply_entry_signals, copy_strategy_parameters
+from freqtrade.strategy import IntParameter, IStrategy
+
+
+class ForexCrossSMAStrategy(IStrategy):
+    """Enter long or short when the fast SMA crosses the slow SMA."""
+
+    INTERFACE_VERSION = 3
+    can_short = True
+    timeframe = "15m"
+    startup_candle_count = 305
+    precompute_backtest_indicators = True
+    process_only_new_candles = True
+    use_exit_signal = False
+    minimal_roi: dict[str, float] = {
+        "0": 0.0005,
+        "60": 0.0004,
+        "180": 0.0003,
+        "360": 0.0002,
+        "720": 0.0,
+    }
+    stoploss = -0.50
+
+    sma_fast_period = IntParameter(2, 50, default=9, space="buy")
+    sma_slow_period = IntParameter(5, 200, default=21, space="buy")
+    hyperopt_search_bounds = {
+        "sma_fast_period": (2, 100),
+        "sma_slow_period": (5, 300),
+    }
+
+    plot_config = {
+        "main_plot": {
+            "sma_fast": {"color": "blue"},
+            "sma_slow": {"color": "orange"},
+        },
+    }
+
+    def __init__(self, config: dict | None = None) -> None:
+        super().__init__(config or {})
+        copy_strategy_parameters(self)
+
+    def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        close = pd.to_numeric(dataframe["close"], errors="coerce")
+        fast_period = int(self.sma_fast_period.value)
+        slow_period = int(self.sma_slow_period.value)
+        if fast_period >= slow_period:
+            raise ValueError("sma_fast_period must be less than sma_slow_period")
+
+        dataframe["sma_fast"] = close.rolling(
+            fast_period, min_periods=fast_period
+        ).mean()
+        dataframe["sma_slow"] = close.rolling(
+            slow_period, min_periods=slow_period
+        ).mean()
+        return dataframe
+
+    def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        fast = pd.to_numeric(dataframe["sma_fast"], errors="coerce")
+        slow = pd.to_numeric(dataframe["sma_slow"], errors="coerce")
+        long_signal = fast.gt(slow) & fast.shift(1).le(slow.shift(1))
+        short_signal = fast.lt(slow) & fast.shift(1).ge(slow.shift(1))
+
+        dataframe = apply_entry_signals(
+            dataframe,
+            long_signal,
+            short_signal,
+            self.timeframe,
+        )
+        dataframe.loc[dataframe["enter_long"], "enter_tag"] = "sma_cross_up"
+        dataframe.loc[dataframe["enter_short"], "enter_tag"] = "sma_cross_down"
+        return dataframe
