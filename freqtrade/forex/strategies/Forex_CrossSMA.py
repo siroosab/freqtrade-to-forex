@@ -46,20 +46,28 @@ class ForexCrossSMAStrategy(IStrategy):
 
     def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         import talib.abstract as ta
-        dataframe['rsi'] = ta.RSI(dataframe['close'], timeperiod=14)
-        dataframe['rsi_ronded'] = dataframe['rsi'].round(1)
-        dataframe['rsi_7'] = ta.RSI(dataframe['close'], timeperiod=7)
-        dataframe['rsi_ronded_7'] = dataframe['rsi_7'].round(1)
+        from technical import qtpylib
 
-        period = 100
+        dataframe['rsi'] = ta.RSI(dataframe['close'], timeperiod=14)
+        dataframe['rsi_ronded'] = dataframe['rsi'].round(0)
 
         
+
+        period = 100
 
         dataframe['rsi_mean'] = dataframe['rsi_ronded'].rolling(period).mean()
         dataframe['rsi_std'] = dataframe['rsi_ronded'].rolling(period).std()
 
         dataframe['rsi_upper'] = dataframe['rsi_mean'] + 1.5 * dataframe['rsi_std']
         dataframe['rsi_lower'] = dataframe['rsi_mean'] - 1.5 * dataframe['rsi_std']
+
+        dataframe['rsi_cross_upper'] = qtpylib.crossed_below(
+            dataframe["rsi_ronded"], dataframe['rsi_upper']
+        )
+
+        dataframe['rsi_cross_lower'] = qtpylib.crossed_above(
+            dataframe["rsi_ronded"], dataframe['rsi_lower']
+        )
 
 
         high = pd.to_numeric(dataframe["high"], errors="coerce")
