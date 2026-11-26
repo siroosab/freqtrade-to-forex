@@ -61,11 +61,11 @@ class ForexCrossSMAStrategy(IStrategy):
         dataframe['rsi_upper'] = dataframe['rsi_mean'] + 1.5 * dataframe['rsi_std']
         dataframe['rsi_lower'] = dataframe['rsi_mean'] - 1.5 * dataframe['rsi_std']
 
-        dataframe['rsi_cross_upper'] = qtpylib.crossed_below(
+        dataframe['cross_upper'] = qtpylib.crossed_below(
             dataframe["rsi_ronded"], dataframe['rsi_upper']
         )
 
-        dataframe['rsi_cross_lower'] = qtpylib.crossed_above(
+        dataframe['cross_lower'] = qtpylib.crossed_above(
             dataframe["rsi_ronded"], dataframe['rsi_lower']
         )
 
