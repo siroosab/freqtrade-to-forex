@@ -45,6 +45,9 @@ class ForexCrossSMAStrategy(IStrategy):
         copy_strategy_parameters(self)
 
     def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        import talib.abstract as ta
+        dataframe['rsi'] = ta.RSI(dataframe['close'], timeperiod=14)
+        dataframe['rsi_ronded'] = dataframe['rsi'].round(1)
         high = pd.to_numeric(dataframe["high"], errors="coerce")
         low = pd.to_numeric(dataframe["low"], errors="coerce")
         fast_period = int(self.sma_fast_period.value)
