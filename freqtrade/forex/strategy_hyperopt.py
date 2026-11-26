@@ -549,7 +549,6 @@ def _sample_parameter_value(
 
 _ORDERED_PARAMETER_PAIRS = (
     ("ema_fast_period", "ema_slow_period"),
-    ("sma_fast_period", "sma_slow_period"),
     ("adx_fast_ema_length", "adx_slow_ema_length"),
     ("rsi_entry_low", "rsi_entry_high"),
     ("rsi_low", "rsi_high"),
