@@ -48,7 +48,7 @@ class ForexCrossSMAStrategy(IStrategy):
         import talib.abstract as ta
         dataframe['rsi'] = ta.RSI(dataframe['close'], timeperiod=14)
         dataframe['rsi_ronded'] = dataframe['rsi'].round(1)
-        dataframe['rsi_7'] = ta.RSI(dataframe['close'], timeperiod=14)
+        dataframe['rsi_7'] = ta.RSI(dataframe['close'], timeperiod=7)
         dataframe['rsi_ronded_7'] = dataframe['rsi_7'].round(1)
         high = pd.to_numeric(dataframe["high"], errors="coerce")
         low = pd.to_numeric(dataframe["low"], errors="coerce")
