@@ -1123,7 +1123,7 @@ export function RiskPage() {
                 {smaFilterSettingsUnsaved && <small className="sma-filter-unsaved" role="status">SMA settings are not saved yet. Save the Risk policy to apply them to automatic entries.</small>}
               </section>}
             </div>
-            <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. Exposure and direction limits apply before an automatic order; account-wide trailing applies only to open automated trades when approved Hyperopt has trailing enabled.</p>
+            <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. Exposure and direction limits apply before an automatic order. Open-trade trailing is managed independently of approved Hyperopt settings for all OANDA open trades. Profit trailing uses the account-wide activation and gap settings; loss-side trailing also requires the pair's SMA filter to be set to AUTO and approve the direction opposite to the trade.</p>
             <section className="risk-margin-panel" aria-label="OANDA margin usage">
               <div className="risk-margin-heading">
                 <div><span>Account margin</span><small>Live OANDA account · {quote?.accountCurrency ?? '—'}</small></div>
