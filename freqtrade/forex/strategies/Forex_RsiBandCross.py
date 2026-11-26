@@ -25,13 +25,13 @@ class ForexRsiBandCrossStrategy(IStrategy):
     }
     stoploss = -0.50
 
-    rsi_period = IntParameter(5, 50, default=14, space="buy")
-    rsi_upper_multiplier = DecimalParameter(0.5, 3.0, default=1.5, decimals=1, space="buy")
-    rsi_lower_multiplier = DecimalParameter(-3.0, -0.5, default=-1.5, decimals=1, space="buy")
+    rsi_period = IntParameter(7, 16, default=14, space="buy")
+    rsi_upper_multiplier = DecimalParameter(0.5, 2.0, default=1.5, decimals=1, space="buy")
+    rsi_lower_multiplier = DecimalParameter(-2.0, -0.5, default=-1.5, decimals=1, space="buy")
     hyperopt_search_bounds = {
-        "rsi_period": (5, 50),
-        "rsi_upper_multiplier": (0.5, 3.0),
-        "rsi_lower_multiplier": (-3.0, -0.5),
+        "rsi_period": (7, 16),
+        "rsi_upper_multiplier": (0.5, 2.0),
+        "rsi_lower_multiplier": (-2.0, -0.5),
     }
 
     def __init__(self, config: dict | None = None) -> None:
