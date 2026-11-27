@@ -56,18 +56,18 @@ class ForexRsiBandCrossStrategy(IStrategy):
         ) * dataframe["rsi_std"]
 
         dataframe["cross_upper"] = qtpylib.crossed_below(
-            dataframe["rsi_ronded"], dataframe["rsi_upper"]
+            dataframe["rsi_ronded"], 51
         )
         dataframe["cross_lower"] = qtpylib.crossed_above(
-            dataframe["rsi_ronded"], dataframe["rsi_lower"]
+            dataframe["rsi_ronded"], 49
         )
         return dataframe
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         dataframe = apply_entry_signals(
             dataframe,
-            dataframe["cross_lower"] & (dataframe["rsi_lower"] >40),#Long
-            dataframe["cross_upper"] & (dataframe["rsi_upper"] < 60),#Short
+            dataframe["cross_lower"] ,#& (dataframe["rsi_lower"] >40),#Long
+            dataframe["cross_upper"] ,#& (dataframe["rsi_upper"] < 60),#Short
             self.timeframe,
         )
         dataframe.loc[dataframe["enter_long"], "enter_tag"] = "rsi_lower_cross"
