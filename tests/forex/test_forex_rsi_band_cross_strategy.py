@@ -50,16 +50,17 @@ def test_rsi_band_cross_entries_map_lower_and_upper_crosses_to_long_and_short() 
     strategy = load_strategy("ForexRsiBandCrossStrategy", "15m", "EUR/USD")
     dataframe = DataFrame(
         {
-            "date": pd.date_range("2026-01-01", periods=4, freq="15min", tz="UTC"),
-            "cross_lower": [False, False, True, False],
-            "cross_upper": [False, False, False, True],
+            "date": pd.date_range("2026-01-01", periods=6, freq="15min", tz="UTC"),
+            "cross_lower": [False, False, True, False, True, False],
+            "cross_upper": [False, False, False, True, False, True],
+            "rsi_ronded": [50, 50, 30, 70, 31, 69],
         }
     )
 
     result = strategy.populate_entry_trend(dataframe, {"pair": "EUR/USD"})
 
-    assert result["enter_long"].tolist() == [False, False, True, False]
-    assert result["enter_short"].tolist() == [False, False, False, True]
+    assert result["enter_long"].tolist() == [False, False, True, False, False, False]
+    assert result["enter_short"].tolist() == [False, False, False, True, False, False]
     assert result.loc[result["enter_long"], "enter_tag"].tolist() == ["rsi_lower_cross"]
     assert result.loc[result["enter_short"], "enter_tag"].tolist() == ["rsi_upper_cross"]
     assert "exit_long" not in result
