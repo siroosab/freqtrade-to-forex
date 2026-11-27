@@ -56,10 +56,10 @@ class ForexRsiBandCrossStrategy(IStrategy):
         ) * dataframe["rsi_std"]
 
         dataframe["cross_upper"] = qtpylib.crossed_below(
-            dataframe["rsi_ronded"], 51
+            dataframe["rsi_ronded"], 55
         )
         dataframe["cross_lower"] = qtpylib.crossed_above(
-            dataframe["rsi_ronded"], 49
+            dataframe["rsi_ronded"], 45
         )
         return dataframe
 
