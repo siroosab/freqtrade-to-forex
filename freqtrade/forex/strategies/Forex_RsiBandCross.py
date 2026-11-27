@@ -25,6 +25,15 @@ class ForexRsiBandCrossStrategy(IStrategy):
     }
     stoploss = -0.50
 
+    plot_config = {
+        "subplots": {
+            "RSI SMA": {
+                "rsi_sma_14": {"color": "orange"},
+                "rsi_sma_36": {"color": "blue"},
+            },
+        },
+    }
+
     rsi_period = IntParameter(7, 16, default=14, space="buy")
     rsi_upper_multiplier = DecimalParameter(0.5, 2.0, default=1.5, decimals=1, space="buy")
     rsi_lower_multiplier = DecimalParameter(-2.0, -0.5, default=-1.5, decimals=1, space="buy")
@@ -44,6 +53,8 @@ class ForexRsiBandCrossStrategy(IStrategy):
 
         dataframe["rsi"] = ta.RSI(dataframe["close"], timeperiod=int(self.rsi_period.value))
         dataframe["rsi_ronded"] = dataframe["rsi"].round(0)
+        dataframe["rsi_sma_14"] = ta.SMA(dataframe["rsi_ronded"], timeperiod=14)
+        dataframe["rsi_sma_36"] = ta.SMA(dataframe["rsi_ronded"], timeperiod=36)
 
         period = 200
         dataframe["rsi_mean"] = dataframe["rsi_ronded"].rolling(period).mean()
@@ -56,10 +67,10 @@ class ForexRsiBandCrossStrategy(IStrategy):
         ) * dataframe["rsi_std"]
 
         dataframe["cross_upper"] = qtpylib.crossed_below(
-            dataframe["rsi_ronded"], 55
+            dataframe["rsi_ronded"], 50
         )
         dataframe["cross_lower"] = qtpylib.crossed_above(
-            dataframe["rsi_ronded"], 45
+            dataframe["rsi_ronded"], 50
         )
         return dataframe
 
