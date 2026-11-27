@@ -66,8 +66,8 @@ class ForexRsiBandCrossStrategy(IStrategy):
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         dataframe = apply_entry_signals(
             dataframe,
-            dataframe["cross_lower"] & (dataframe["rsi_ronded"] < 31),
-            dataframe["cross_upper"] & (dataframe["rsi_ronded"] > 69),
+            dataframe["cross_lower"] & (dataframe["rsi_ronded"] >69),
+            dataframe["cross_upper"] & (dataframe["rsi_ronded"] < 31),
             self.timeframe,
         )
         dataframe.loc[dataframe["enter_long"], "enter_tag"] = "rsi_lower_cross"
