@@ -54,8 +54,7 @@ class ForexRsiBandCrossStrategy(IStrategy):
         dataframe["rsi"] = ta.RSI(dataframe["close"], timeperiod=int(self.rsi_period.value))
         dataframe["rsi_ronded"] = dataframe["rsi"].round(0)
         dataframe["rsi_sma_14"] = ta.SMA(dataframe["rsi_ronded"], timeperiod=14)
-        dataframe["rsi_sma_36"] = ta.SMA(dataframe["rsi_ronded"], timeperiod=36)
-
+       
         period = 200
         dataframe["rsi_mean"] = dataframe["rsi_ronded"].rolling(period).mean()
         dataframe["rsi_std"] = dataframe["rsi_ronded"].rolling(period).std()
@@ -67,10 +66,10 @@ class ForexRsiBandCrossStrategy(IStrategy):
         ) * dataframe["rsi_std"]
 
         dataframe["cross_upper"] = qtpylib.crossed_below(
-            dataframe["rsi_ronded"], 50
+            dataframe["rsi_sma_14"], 60
         )
         dataframe["cross_lower"] = qtpylib.crossed_above(
-            dataframe["rsi_ronded"], 50
+            dataframe["rsi_sma_14"], 40
         )
         return dataframe
 
