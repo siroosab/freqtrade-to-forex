@@ -35,7 +35,7 @@ import pandas as pd
 import psutil
 from fastapi import FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from freqtrade.forex.auto_execution import (
     AutoExecutionError,
@@ -132,6 +132,7 @@ from freqtrade.timeframe import timeframe_to_seconds
 logger = logging.getLogger(__name__)
 
 AUTH_SESSION_COOKIE = "fx-control-session"
+LOCAL_AUTH_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "testserver"})
 AUTH_PASSWORD_MIN_LENGTH = 12
 AUTH_PASSWORD_HASH_N = 16_384
 AUTH_PASSWORD_HASH_R = 8
@@ -898,6 +899,26 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
     @app.middleware("http")
     async def accept_auth_session_cookie(request: Request, call_next):
+        auth_path = request.url.path.startswith("/api/v1/auth/")
+        hostname = (request.url.hostname or "").lower()
+        if (
+            auth_path
+            and request.url.scheme != "https"
+            and hostname not in LOCAL_AUTH_HOSTS
+        ):
+            response = JSONResponse(
+                status_code=426,
+                content={
+                    "detail": (
+                        "HTTPS is required for authentication on public hosts. "
+                        "Configure a TLS reverse proxy and use its HTTPS address."
+                    )
+                },
+            )
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+            return response
+
         cookies = SimpleCookie()
         cookie_header = next(
             (
@@ -922,7 +943,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 (b"x-session-token", token.encode("ascii")),
             ]
         response = await call_next(request)
-        if request.url.path.startswith("/api/v1/auth/"):
+        if auth_path:
             response.headers["Cache-Control"] = "no-store"
             response.headers["Pragma"] = "no-cache"
         return response
@@ -1382,12 +1403,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
     def set_auth_cookie(response: Response, request: Request, session_token: str) -> None:
         hostname = (request.url.hostname or "").lower()
-        secure = request.url.scheme == "https" or hostname not in {
-            "localhost",
-            "127.0.0.1",
-            "::1",
-            "testserver",
-        }
+        secure = request.url.scheme == "https" or hostname not in LOCAL_AUTH_HOSTS
         response.set_cookie(
             AUTH_SESSION_COOKIE,
             session_token,
@@ -1400,12 +1416,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
     def clear_auth_cookie(response: Response, request: Request) -> None:
         hostname = (request.url.hostname or "").lower()
-        secure = request.url.scheme == "https" or hostname not in {
-            "localhost",
-            "127.0.0.1",
-            "::1",
-            "testserver",
-        }
+        secure = request.url.scheme == "https" or hostname not in LOCAL_AUTH_HOSTS
         response.delete_cookie(
             AUTH_SESSION_COOKIE,
             httponly=True,

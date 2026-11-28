@@ -10,6 +10,7 @@ import {
 import { useUiStore } from '../store/useUiStore'
 
 type LoginFlow = 'login' | 'verify' | 'recovery-request' | 'recovery-complete'
+const LOCAL_AUTH_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
 export function LoginPage() {
   const navigate = useNavigate()
@@ -27,6 +28,9 @@ export function LoginPage() {
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const secureTransportRequired = typeof window !== 'undefined'
+    && window.location.protocol !== 'https:'
+    && !LOCAL_AUTH_HOSTS.has(window.location.hostname.toLowerCase())
 
   const completeSignIn = (role: 'viewer' | 'operator' | 'admin') => {
     setUserRole(role)
@@ -35,6 +39,7 @@ export function LoginPage() {
 
   const submitLogin = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (secureTransportRequired) return
     setError(null)
     setMessage(null)
     setIsSubmitting(true)
@@ -57,6 +62,7 @@ export function LoginPage() {
 
   const submitVerification = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (secureTransportRequired) return
     setError(null)
     setIsSubmitting(true)
     try {
@@ -71,6 +77,7 @@ export function LoginPage() {
 
   const submitRecoveryRequest = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (secureTransportRequired) return
     setError(null)
     setMessage(null)
     setIsSubmitting(true)
@@ -88,6 +95,7 @@ export function LoginPage() {
 
   const submitRecovery = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (secureTransportRequired) return
     setError(null)
     if (newPassword !== confirmPassword) {
       setError('The new passwords do not match.')
@@ -132,6 +140,12 @@ export function LoginPage() {
                   : 'Sign in to securely manage your trading workspace.'}
           </p>
         </div>
+        {secureTransportRequired && (
+          <p className="login-alert" role="alert">
+            This site is using HTTP. Sign-in and password recovery require HTTPS.
+            Ask the administrator to configure TLS, then open the HTTPS address.
+          </p>
+        )}
         {locationState?.logoutWarning && (
           <p className="login-alert" role="alert">{locationState.logoutWarning}</p>
         )}
@@ -172,7 +186,7 @@ export function LoginPage() {
               />
             </div>
             {error && <p className="login-alert" role="alert">{error}</p>}
-            <button className="login-submit" disabled={isSubmitting} type="submit">
+            <button className="login-submit" disabled={isSubmitting || secureTransportRequired} type="submit">
               {isSubmitting ? 'Signing in…' : 'Sign in'}
             </button>
             <button
@@ -208,7 +222,7 @@ export function LoginPage() {
               <small>The code expires in 10 minutes.</small>
             </div>
             {error && <p className="login-alert" role="alert">{error}</p>}
-            <button className="login-submit" disabled={isSubmitting} type="submit">
+            <button className="login-submit" disabled={isSubmitting || secureTransportRequired} type="submit">
               {isSubmitting ? 'Verifying…' : 'Verify and sign in'}
             </button>
             <button
@@ -240,7 +254,7 @@ export function LoginPage() {
               />
             </div>
             {error && <p className="login-alert" role="alert">{error}</p>}
-            <button className="login-submit" disabled={isSubmitting} type="submit">
+            <button className="login-submit" disabled={isSubmitting || secureTransportRequired} type="submit">
               {isSubmitting ? 'Requesting…' : 'Send recovery code'}
             </button>
             <button
@@ -301,7 +315,7 @@ export function LoginPage() {
               />
             </div>
             {error && <p className="login-alert" role="alert">{error}</p>}
-            <button className="login-submit" disabled={isSubmitting} type="submit">
+            <button className="login-submit" disabled={isSubmitting || secureTransportRequired} type="submit">
               {isSubmitting ? 'Updating…' : 'Set new password'}
             </button>
             <button

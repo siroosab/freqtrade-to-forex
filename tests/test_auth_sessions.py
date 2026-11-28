@@ -78,6 +78,24 @@ def test_cookie_is_secure_for_public_https_host(monkeypatch, tmp_path):
     assert "secure" in login.headers["set-cookie"].lower()
 
 
+def test_public_http_auth_requires_https(monkeypatch, tmp_path):
+    configure_auth(monkeypatch, tmp_path)
+    client = TestClient(
+        forex_api.create_app(tmp_path / "auth.sqlite"),
+        base_url="http://213.32.66.203:8090",
+    )
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"username": "operator", "password": INITIAL_PASSWORD},
+    )
+
+    assert login.status_code == 426
+    assert "HTTPS is required" in login.json()["detail"]
+    assert login.headers["cache-control"] == "no-store"
+    assert AUTH_COOKIE not in login.cookies
+
+
 def test_login_rate_limit_blocks_repeated_bad_passwords(monkeypatch, tmp_path):
     configure_auth(monkeypatch, tmp_path)
     client = TestClient(forex_api.create_app(tmp_path / "auth.sqlite"))
@@ -249,6 +267,17 @@ def test_password_change_and_email_recovery_revoke_sessions(monkeypatch, tmp_pat
         json={"username": "operator", "password": INITIAL_PASSWORD},
     ).status_code == 401
     client.cookies.clear()
+
+    restarted_client = TestClient(forex_api.create_app(tmp_path / "auth.sqlite"))
+    changed_password_login = restarted_client.post(
+        "/api/v1/auth/login",
+        json={"username": "operator", "password": "changed-password-123"},
+    )
+    assert changed_password_login.status_code == 200, changed_password_login.text
+    assert restarted_client.post(
+        "/api/v1/auth/login",
+        json={"username": "operator", "password": INITIAL_PASSWORD},
+    ).status_code == 401
 
     recovery_request = client.post(
         "/api/v1/auth/recovery/request",

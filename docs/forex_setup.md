@@ -54,8 +54,11 @@ python -m uvicorn freqtrade.forex.api:app --host 127.0.0.1 --port 8090
 
 The API serves the production React build from the same port, so a separate
 Vite process is not required on the VPS. For public access, put the API behind
-a reverse proxy with TLS/HTTPS and do not expose port `8090` directly. The
-session cookie is `Secure` for non-local hosts and will not work over HTTP.
+a reverse proxy with TLS/HTTPS and do not expose port `8090` directly. Configure
+the proxy so Uvicorn receives the original HTTPS scheme. Public HTTP
+authentication, recovery, and email verification are rejected; a public IP
+address such as `http://<server-ip>:8090` is not a supported sign-in URL. The
+session cookie is `Secure`, so browsers will not retain it over HTTP.
 
 ### Gmail SMTP email event notifications
 
