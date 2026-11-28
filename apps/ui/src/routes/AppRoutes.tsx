@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { Layout } from '../components/Layout'
-import { getAuthSession, getSetupStatus, getStoredAuthSession } from '../api/mockApi'
+import { getAuthSession, getSetupStatus } from '../api/mockApi'
 import { HyperoptPage } from '../pages/HyperoptPage'
 import { AutoHyperoptPage } from '../pages/AutoHyperoptPage'
 import { DashboardPage } from '../pages/DashboardPage'
@@ -32,7 +32,6 @@ function AuthGate() {
   const location = useLocation()
   const setUserRole = useUiStore((state) => state.setUserRole)
   const [expired, setExpired] = useState(false)
-  const hasStoredSession = Boolean(getStoredAuthSession()) && !expired
   const { data, isLoading, isError } = useQuery({
     queryKey: ['auth-session'],
     queryFn: async () => {
@@ -40,7 +39,7 @@ function AuthGate() {
       setUserRole(session.role)
       return session
     },
-    enabled: hasStoredSession,
+    enabled: !expired,
     retry: false,
   })
 
@@ -53,7 +52,7 @@ function AuthGate() {
     return () => window.removeEventListener('fx-auth-expired', expire)
   }, [setUserRole])
 
-  if (!hasStoredSession || isError) {
+  if (expired || isError) {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />
   }
   if (isLoading || !data) {

@@ -5194,6 +5194,111 @@
   text-align: center;
 }
 
+.login-link {
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  color: #67e8f9;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.9rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.login-link:focus-visible,
+.account-security-submit:focus-visible {
+  outline: 3px solid #a5f3fc;
+  outline-offset: 3px;
+}
+
+.login-message {
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  border: 1px solid rgba(103, 232, 249, 0.35);
+  border-radius: 11px;
+  background: rgba(8, 145, 178, 0.13);
+  color: #cffafe;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.account-security-panel {
+  margin: 20px 0;
+  padding: 22px;
+  border: 1px solid rgba(125, 211, 252, 0.2);
+  border-radius: 16px;
+  background: linear-gradient(145deg, rgba(10, 25, 42, 0.72), rgba(7, 17, 31, 0.74));
+}
+
+.account-security-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.account-security-heading h2 {
+  margin: 0;
+  color: #f8fafc;
+  font-size: 1.25rem;
+}
+
+.account-security-heading > span {
+  flex: 0 0 auto;
+  padding: 6px 9px;
+  border: 1px solid rgba(103, 232, 249, 0.35);
+  border-radius: 999px;
+  color: #a5f3fc;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.account-security-copy {
+  margin: 10px 0 18px;
+  color: #a8b7ca;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.account-security-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  align-items: end;
+  gap: 16px;
+}
+
+.account-security-submit {
+  min-height: 48px;
+  padding: 0 18px;
+  border: 1px solid #67e8f9;
+  border-radius: 11px;
+  background: linear-gradient(105deg, #0891b2, #2563eb);
+  color: #fff;
+  cursor: pointer;
+  font-weight: 750;
+}
+
+.account-security-submit:disabled {
+  cursor: wait;
+  opacity: 0.72;
+}
+
+[data-color-mode='light'] .account-security-panel {
+  border-color: #cbd5e1;
+  background: linear-gradient(145deg, #fff, #f8fafc);
+}
+
+[data-color-mode='light'] .account-security-heading h2,
+[data-color-mode='light'] .account-security-copy {
+  color: #1e293b;
+}
+
+[data-color-mode='light'] .login-message {
+  color: #164e63;
+}
+
 @media (max-width: 480px) {
   .login-shell {
     padding: 16px;
@@ -5202,6 +5307,10 @@
   .login-card {
     padding: 28px 22px;
     border-radius: 18px;
+  }
+
+  .account-security-panel {
+    padding: 18px;
   }
 }
 

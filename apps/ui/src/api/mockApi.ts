@@ -196,11 +196,11 @@ const browserWebSocketOrigin = typeof window !== 'undefined'
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? browserOrigin).replace(/\/$/, '')
 const WS_BASE_URL = (import.meta.env.VITE_WS_BASE_URL ?? browserWebSocketOrigin).replace(/\/$/, '')
 const AUTH_SESSION_STORAGE_KEY = 'fx-control-api-session'
+if (typeof window !== 'undefined') window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
 
 export type AuthSession = {
   username: string
   role: 'viewer' | 'operator' | 'admin'
-  sessionToken: string
   csrfToken: string
 }
 
@@ -222,12 +222,15 @@ function readAuthSession(storage: Storage): AuthSession | null {
   }
   const session = parsed as Record<string, unknown>
   if (
-    typeof session.sessionToken === 'string'
-    && typeof session.csrfToken === 'string'
+    typeof session.csrfToken === 'string'
     && typeof session.username === 'string'
     && (session.role === 'viewer' || session.role === 'operator' || session.role === 'admin')
   ) {
-    return parsed as AuthSession
+    return {
+      username: session.username,
+      role: session.role,
+      csrfToken: session.csrfToken,
+    }
   }
 
   storage.removeItem(AUTH_SESSION_STORAGE_KEY)
@@ -235,18 +238,16 @@ function readAuthSession(storage: Storage): AuthSession | null {
 }
 
 export function getStoredAuthSession(): AuthSession | null {
-  return readAuthSession(window.localStorage) ?? readAuthSession(window.sessionStorage)
+  window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
+  return readAuthSession(window.sessionStorage)
 }
 
-function saveAuthSession(session: AuthSession | null, rememberMe = false): void {
+function saveAuthSession(session: AuthSession | null): void {
+  window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
   if (session) {
-    const targetStorage = rememberMe ? window.localStorage : window.sessionStorage
-    const otherStorage = rememberMe ? window.sessionStorage : window.localStorage
-    targetStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session))
-    otherStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
+    window.sessionStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session))
     return
   }
-  window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
   window.sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
 }
 
@@ -254,13 +255,12 @@ async function fetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<
   const headers = new Headers(init.headers)
   const session = getStoredAuthSession()
   if (session) {
-    headers.set('X-Session-Token', session.sessionToken)
     headers.set('X-User-Role', session.role)
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes((init.method ?? 'GET').toUpperCase())) {
       headers.set('X-CSRF-Token', session.csrfToken)
     }
   }
-  const response = await globalThis.fetch(input, { ...init, headers })
+  const response = await globalThis.fetch(input, { ...init, headers, credentials: 'include' })
   if (response.status === 401 && session) {
     saveAuthSession(null)
     window.dispatchEvent(new Event('fx-auth-expired'))
@@ -268,15 +268,29 @@ async function fetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<
   return response
 }
 
+async function readApiError(response: Response, fallback: string): Promise<string> {
+  try {
+    const payload = await response.json() as { detail?: unknown }
+    if (typeof payload.detail === 'string') return payload.detail
+  } catch {
+    // Keep the response status when the server does not return JSON.
+  }
+  return `${fallback}: HTTP ${response.status}`
+}
+
+export type LoginResult =
+  | { verificationRequired: false; session: AuthSession }
+  | { verificationRequired: true; challengeId: string; expiresIn: number }
+
 export async function loginUser(
   username: string,
   password: string,
-  rememberMe = false,
-): Promise<AuthSession> {
+): Promise<LoginResult> {
   const response = await globalThis.fetch(buildApiUrl('/api/v1/auth/login'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password }),
+    credentials: 'include',
   })
   if (!response.ok) {
     if (response.status === 404) {
@@ -294,27 +308,75 @@ export async function loginUser(
     throw new Error(`Login failed: ${detail}`)
   }
   const payload = await response.json() as {
+    verificationRequired?: boolean
+    challengeId?: string
+    expiresIn?: number
+    user?: { username: string; role: AuthSession['role'] }
+    csrfToken?: string
+  }
+  if (payload.verificationRequired) {
+    if (typeof payload.challengeId !== 'string' || typeof payload.expiresIn !== 'number') {
+      throw new Error('Email verification response was invalid')
+    }
+    return {
+      verificationRequired: true,
+      challengeId: payload.challengeId,
+      expiresIn: payload.expiresIn,
+    }
+  }
+  if (!payload.user || typeof payload.csrfToken !== 'string') {
+    throw new Error('Login response was invalid')
+  }
+  const session: AuthSession = {
+    username: payload.user.username,
+    role: payload.user.role,
+    csrfToken: payload.csrfToken,
+  }
+  saveAuthSession(session)
+  return { verificationRequired: false, session }
+}
+
+export async function verifyLoginEmail(challengeId: string, code: string): Promise<AuthSession> {
+  const response = await fetch(buildApiUrl('/api/v1/auth/verify-email'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ challengeId, code }),
+  })
+  if (!response.ok) {
+    throw new Error(await readApiError(response, 'Email verification failed'))
+  }
+  const payload = await response.json() as {
     user: { username: string; role: AuthSession['role'] }
-    sessionToken: string
     csrfToken: string
   }
   const session: AuthSession = {
     username: payload.user.username,
     role: payload.user.role,
-    sessionToken: payload.sessionToken,
     csrfToken: payload.csrfToken,
   }
-  saveAuthSession(session, rememberMe)
+  saveAuthSession(session)
   return session
 }
 
 export async function getAuthSession(): Promise<AuthSession> {
-  const stored = getStoredAuthSession()
-  if (!stored) throw new Error('No authenticated session')
   const response = await fetch(buildApiUrl('/api/v1/auth/session'))
-  if (!response.ok) throw new Error('Session is invalid or has expired')
-  const payload = await response.json() as { username: string; role: AuthSession['role'] }
-  return { ...stored, username: payload.username, role: payload.role }
+  if (!response.ok) {
+    saveAuthSession(null)
+    throw new Error('Session is invalid or has expired')
+  }
+  const payload = await response.json() as {
+    username: string
+    role: AuthSession['role']
+    csrfToken: string
+  }
+  if (typeof payload.csrfToken !== 'string') throw new Error('Session response was invalid')
+  const session: AuthSession = {
+    username: payload.username,
+    role: payload.role,
+    csrfToken: payload.csrfToken,
+  }
+  saveAuthSession(session)
+  return session
 }
 
 export async function logoutUser(): Promise<void> {
@@ -324,6 +386,42 @@ export async function logoutUser(): Promise<void> {
   } finally {
     saveAuthSession(null)
   }
+}
+
+export async function requestPasswordRecovery(username: string): Promise<{ recoveryId: string; message: string }> {
+  const response = await fetch(buildApiUrl('/api/v1/auth/recovery/request'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username }),
+  })
+  if (!response.ok) throw new Error(await readApiError(response, 'Could not request password recovery'))
+  return await response.json() as { recoveryId: string; message: string }
+}
+
+export async function completePasswordRecovery(
+  recoveryId: string,
+  code: string,
+  newPassword: string,
+): Promise<void> {
+  const response = await fetch(buildApiUrl('/api/v1/auth/recovery/complete'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ recoveryId, code, newPassword }),
+  })
+  if (!response.ok) throw new Error(await readApiError(response, 'Password recovery failed'))
+}
+
+export async function changeAccountPassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<void> {
+  const response = await fetch(buildApiUrl('/api/v1/auth/password/change'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ currentPassword, newPassword }),
+  })
+  if (!response.ok) throw new Error(await readApiError(response, 'Password change failed'))
+  saveAuthSession(null)
 }
 
 export type StrategyReview = {

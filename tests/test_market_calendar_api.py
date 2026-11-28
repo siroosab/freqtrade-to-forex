@@ -41,7 +41,7 @@ def _headers(test_client, role):
     assert response.status_code == 200, response.text
     session = response.json()
     return {
-        "X-Session-Token": session["sessionToken"],
+        "X-Session-Token": response.cookies.get("fx-control-session"),
         "X-User-Role": role,
         "X-CSRF-Token": session["csrfToken"],
     }

@@ -49,16 +49,18 @@ Start the local API after installation:
 
 ```bash
 source .venv/bin/activate
-python -m uvicorn freqtrade.forex.api:app --host 0.0.0.0 --port 8090
+python -m uvicorn freqtrade.forex.api:app --host 127.0.0.1 --port 8090
 ```
 
 The API serves the production React build from the same port, so a separate
-Vite process is not required on the VPS.
+Vite process is not required on the VPS. For public access, put the API behind
+a reverse proxy with TLS/HTTPS and do not expose port `8090` directly. The
+session cookie is `Secure` for non-local hosts and will not work over HTTP.
 
 ### Gmail SMTP email event notifications
 
-An administrator can configure Gmail SMTP from **Settings → Email delivery
-settings**. Enable 2-Step Verification for the Google account, create a
+An administrator can configure Gmail SMTP on `/setup` under **GMAIL SMTP →
+Email delivery settings**. Enable 2-Step Verification for the Google account, create a
 16-character App Password at
 <https://myaccount.google.com/apppasswords>, then enter the recipient address,
 the Gmail account used to authenticate, and the App Password. Use
@@ -80,7 +82,18 @@ Saving and testing settings require an authenticated administrator session.
 Settings from the previous email provider are discarded and notifications are
 disabled until a Gmail App Password is configured.
 
-Open `http://SERVER_IP:8090/setup` in a browser. Choose Practice or Live and
+When email delivery is enabled, the configured recipient also receives
+one-time sign-in verification codes after a seven-day session expires and
+password-recovery codes. If sending a required sign-in code fails, login is
+blocked. Codes expire after 10 minutes. A successful login from a new IP sends
+a security warning with the event time in the Europe/London timezone; the first
+successful IP becomes the baseline. Users can change their password in the
+Account security section of `/setup`; changing or recovering a password
+revokes existing sessions. Set `FOREX_TRUSTED_PROXIES` to the trusted proxy
+CIDRs only when the API is behind a proxy and needs the forwarded client IP.
+
+Open `https://YOUR_DOMAIN/setup` in a browser through the TLS reverse proxy.
+Choose Practice or Live and
 enter the token for that environment. Account discovery uses GET requests only;
 for Live it lists supported CFD (`003`) and Spread Betting (`002`) accounts.
 Practice accounts whose API response omits type tags are listed as
