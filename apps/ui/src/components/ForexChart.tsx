@@ -13,6 +13,21 @@ type ChartSignal = {
   signalType: ChartSignalType
   repeat?: boolean
 }
+
+function matchesSupertrendDirection(
+  signal: ChartSignal,
+  enabled: boolean,
+  directionByTime: Map<number, ChartSupertrendPoint['side']>,
+): boolean {
+  if (!enabled || signal.signalType === 'exit_long' || signal.signalType === 'exit_short') {
+    return true
+  }
+  const direction = directionByTime.get(Date.parse(signal.time))
+  return signal.signalType === 'entry_long'
+    ? direction === 'LONG'
+    : direction === 'SHORT'
+}
+
 type ChartTrade = { time?: string; createdAt?: string; side: 'BUY' | 'SELL'; price?: number; pnl?: string; source?: string; markerType: 'entry' | 'exit' }
 type ChartSupertrendZone = {
   side: 'LONG' | 'SHORT' | 'NEUTRAL'
@@ -107,7 +122,8 @@ export function ForexChart({
   const padding = 28
   const plotRight = width - 78
   const plotWidth = plotRight - padding
-  const [visible, setVisible] = useState({ candles: true, close: false, ema20: false, ema50: false, ema100: false, supertrend: true, buy: false, sell: false, exitLong: false, exitShort: false, trades: false })
+  const [visible, setVisible] = useState({ candles: true, close: false, ema20: false, ema50: false, ema100: false, supertrend: false, buy: false, sell: false, exitLong: false, exitShort: false, trades: false })
+  const [filterOppositeSignals, setFilterOppositeSignals] = useState(false)
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
   const [zoomLevel, setZoomLevel] = useState(0)
   const [panOffset, setPanOffset] = useState(0)
@@ -131,6 +147,13 @@ export function ForexChart({
   const maxPanOffset = Math.max(0, data.candles.length - visibleCount)
   const visibleStartIndex = Math.max(0, data.candles.length - visibleCount - Math.min(panOffset, maxPanOffset))
   const visibleEndIndex = Math.max(visibleStartIndex, Math.min(data.candles.length - 1, visibleStartIndex + visibleCount - 1))
+  const supertrendDirectionByTime = useMemo(
+    () => new Map((supertrend?.points ?? []).map((point) => [
+      Date.parse(point.time),
+      point.side,
+    ])),
+    [supertrend],
+  )
   const chart = useMemo(() => {
     const closes = data.candles.map((candle) => candle.close)
     const visibleCandles = data.candles.slice(visibleStartIndex, visibleEndIndex + 1)
@@ -164,7 +187,13 @@ export function ForexChart({
     const endTime = Date.parse(visibleCandles[visibleCandles.length - 1]?.time ?? '')
     const visibleSignals = data.signals.filter((signal) => {
       const time = Date.parse(signal.time)
-      return time >= startTime && time <= endTime
+      return time >= startTime
+        && time <= endTime
+        && matchesSupertrendDirection(
+          signal,
+          filterOppositeSignals,
+          supertrendDirectionByTime,
+        )
     })
     const visibleTrades = data.trades.filter((trade) => {
       const time = Date.parse(trade.time ?? trade.createdAt ?? '')
@@ -254,13 +283,20 @@ export function ForexChart({
       }]
     })
     return { line, ema20, ema50, ema100, supertrendLongValues, supertrendShortValues, signalMarkers, tradeMarkers, scaleX, scaleY, priceAtY, percentageTicks, min, max, candleWidth, overlaySeries, lowerPanels, nearestCandleIndex }
-  }, [data, height, plotWidth, selectedIndicators, supertrend, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex])
+  }, [data, filterOppositeSignals, height, plotWidth, selectedIndicators, supertrend, supertrendDirectionByTime, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex])
 
   const hoveredCandle = hoveredIndex === null ? null : data.candles[hoveredIndex]
   const hoveredSupertrendPoint = hoveredCandle
     ? supertrend?.points.find((point) => Date.parse(point.time) === Date.parse(hoveredCandle.time))
     : undefined
-  const hoveredSignal = hoveredCandle ? data.signals.find((signal) => signal.time === hoveredCandle.time) : undefined
+  const hoveredSignal = hoveredCandle
+    ? data.signals.find((signal) => signal.time === hoveredCandle.time
+      && matchesSupertrendDirection(
+        signal,
+        filterOppositeSignals,
+        supertrendDirectionByTime,
+      ))
+    : undefined
   const hoveredIndicatorValues = hoveredIndex === null
     ? []
     : selectedIndicators.flatMap((name) => {
@@ -406,7 +442,7 @@ export function ForexChart({
           }
           if (!isReferenceDragging.current && hoveredCandle) onPriceSelect?.(hoveredCandle.close)
         }} onPointerLeave={() => { if (!isReferenceDragging.current && !panStart.current) setHoveredIndex(null) }}>
-          {supertrend?.zones.map((zone) => {
+          {visible.supertrend && supertrend?.zones.map((zone) => {
             const bounds = visibleZoneBounds(zone)
             if (!bounds) return null
             return (
@@ -626,6 +662,7 @@ export function ForexChart({
         <button type="button" aria-pressed={visible.ema50} className={`legend-toggle${visible.ema50 ? ' active' : ''}`} onClick={() => toggle('ema50')}><i className="legend-line ema50" />EMA 50</button>
         <button type="button" aria-pressed={visible.ema100} className={`legend-toggle${visible.ema100 ? ' active' : ''}`} onClick={() => toggle('ema100')}><i className="legend-line ema100" />EMA 100</button>
         {supertrend && <button type="button" aria-pressed={visible.supertrend} className={`legend-toggle${visible.supertrend ? ' active' : ''}`} onClick={() => toggle('supertrend')}><i className="legend-line supertrend-line" />Supertrend · {supertrend.timeframe}</button>}
+        {supertrend && <button type="button" aria-pressed={filterOppositeSignals} className={`legend-toggle${filterOppositeSignals ? ' active' : ''}`} onClick={() => setFilterOppositeSignals((current) => !current)} title="Only show LONG entries in LONG zones and SHORT entries in SHORT zones"><i className="legend-signal-filter" />Hide counter-trend entries</button>}
         <button type="button" aria-pressed={visible.trades} className={`legend-toggle${visible.trades ? ' active' : ''}`} onClick={() => toggle('trades')}><i className="legend-dot trade" />Trades</button>
         <button type="button" aria-pressed={visible.buy} className={`legend-toggle${visible.buy ? ' active' : ''}`} onClick={() => toggle('buy')}><i className="legend-dot buy" />Buy</button>
         <button type="button" aria-pressed={visible.sell} className={`legend-toggle${visible.sell ? ' active' : ''}`} onClick={() => toggle('sell')}><i className="legend-dot sell" />Sell</button>
@@ -634,7 +671,7 @@ export function ForexChart({
         {supertrend && onSupertrendTimeframeChange && <section className="supertrend-chart-controls" aria-label="Supertrend filter settings">
           <div className="supertrend-chart-heading">
             <strong>Supertrend direction filter</strong>
-            <small>Standard Supertrend (ATR 10, multiplier 3): uptrend approves LONG and downtrend approves SHORT. Automatic entries use this filter when Allowed side is Supertrend-filtered.</small>
+            <small>Standard Supertrend (ATR 10, multiplier 3): uptrend approves LONG and downtrend approves SHORT. Automatic entries use this filter when Allowed side is Supertrend-filtered. Hide counter-trend entries to show only entries matching the plotted direction; exit signals remain visible.</small>
           </div>
           <label className="field-block">
             <span>Supertrend timeframe</span>

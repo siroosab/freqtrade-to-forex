@@ -4265,6 +4265,23 @@
 .legend-line.ema { background: #fbbf24; border-top: 1px dashed #fbbf24; }
 .legend-line.ema50 { background: #c084fc; border-top: 1px dashed #c084fc; }
 .legend-line.ema100 { background: #f97316; border-top: 1px dashed #f97316; }
+.chart-legend .legend-signal-filter {
+  width: 14px;
+  height: 12px;
+  border-radius: 0;
+  background: linear-gradient(
+    to bottom,
+    transparent 1px,
+    #34d399 1px,
+    #34d399 3px,
+    transparent 3px,
+    transparent 8px,
+    #fb7185 8px,
+    #fb7185 10px,
+    transparent 10px
+  );
+  box-shadow: none;
+}
 .legend-dot.trade { background: #e2e8f0; transform: rotate(45deg); }
 .legend-exit-long,
 .legend-exit-short { width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; }
