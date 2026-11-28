@@ -67,7 +67,7 @@ def _auth_headers(client, role: str = "operator") -> dict[str, str]:
     assert response.status_code == 200, response.text
     session = response.json()
     return {
-        "X-Session-Token": response.cookies.get("fx-control-session"),
+        "X-Session-Token": session["sessionToken"],
         "X-User-Role": session["user"]["role"],
         "X-CSRF-Token": session["csrfToken"],
     }

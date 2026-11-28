@@ -24,13 +24,6 @@ from freqtrade.forex.models import OandaInstrument
 client = TestClient(app)
 
 
-@pytest.fixture(autouse=True)
-def clear_auth_cookies_between_tests():
-    client.cookies.clear()
-    yield
-    client.cookies.clear()
-
-
 def test_trade_history_selects_granularity_and_returns_real_candle_extremes(
     tmp_path,
     monkeypatch,
@@ -509,13 +502,11 @@ def _auth_headers(test_client, role="operator"):
         json={"username": role, "password": password},
     )
     assert response.status_code == 200, response.text
-    session_token = response.cookies.get("fx-control-session")
-    csrf_token = response.json()["csrfToken"]
-    test_client.cookies.delete("fx-control-session")
+    session = response.json()
     return {
-        "X-Session-Token": session_token,
+        "X-Session-Token": session["sessionToken"],
         "X-User-Role": role,
-        "X-CSRF-Token": csrf_token,
+        "X-CSRF-Token": session["csrfToken"],
     }
 
 
@@ -2891,7 +2882,7 @@ def test_backtest_run_uses_requested_candles(monkeypatch, tmp_path):
     login = client.post(
         "/api/v1/auth/login", json={"username": "operator", "password": "test-operator-password"}
     )
-    token = login.cookies.get("fx-control-session")
+    token = login.json()["sessionToken"]
     csrf_token = login.json()["csrfToken"]
 
     response = client.post(
@@ -4472,18 +4463,12 @@ def test_login_returns_session_and_session_validation_works():
     )
     assert login.status_code == 200, login.text
     payload = login.json()
-    assert "sessionToken" not in payload
+    assert "sessionToken" in payload
     assert payload["user"]["role"] == "operator"
-    session_token = login.cookies.get("fx-control-session")
-    assert session_token
-    cookie = login.headers["set-cookie"].lower()
-    assert "httponly" in cookie
-    assert "samesite=lax" in cookie
-    assert "max-age=604800" in cookie
 
     session = client.get(
         "/api/v1/auth/session",
-        headers={"Authorization": f"Bearer {session_token}"},
+        headers={"Authorization": f"Bearer {payload['sessionToken']}"},
     )
     assert session.status_code == 200, session.text
     assert session.json()["role"] == "operator"
@@ -4491,7 +4476,7 @@ def test_login_returns_session_and_session_validation_works():
     denied = client.post(
         "/api/v1/orders/market",
         json={"symbol": "EUR/USD", "side": "BUY", "volume": "1200"},
-        headers={"X-Session-Token": session_token, "X-CSRF-Token": payload["csrfToken"]},
+        headers={"X-Session-Token": payload["sessionToken"], "X-CSRF-Token": payload["csrfToken"]},
     )
     assert denied.status_code == 403, denied.text
 
@@ -4499,7 +4484,7 @@ def test_login_returns_session_and_session_validation_works():
         "/api/v1/ops/validation",
         json={"environment": "practice", "executionMode": "Practice", "instrument": "EUR/USD"},
         headers={
-            "X-Session-Token": session_token,
+            "X-Session-Token": payload["sessionToken"],
             "X-User-Role": "operator",
             "X-CSRF-Token": payload["csrfToken"],
         },
@@ -4514,9 +4499,9 @@ def test_logout_revokes_session_and_expired_sessions_are_rejected(monkeypatch):
     )
     assert login.status_code == 200, login.text
     payload = login.json()
-    assert payload["expiresIn"] == 7 * 24 * 60 * 60
+    assert payload["expiresIn"] == 8 * 60 * 60
     headers = {
-        "X-Session-Token": login.cookies.get("fx-control-session"),
+        "X-Session-Token": payload["sessionToken"],
         "X-CSRF-Token": payload["csrfToken"],
     }
     invalid_logout = client.post(
@@ -4535,7 +4520,7 @@ def test_logout_revokes_session_and_expired_sessions_are_rejected(monkeypatch):
     )
     renewed = renewed_login.json()
     headers = {
-        "X-Session-Token": renewed_login.cookies.get("fx-control-session"),
+        "X-Session-Token": renewed["sessionToken"],
         "X-CSRF-Token": renewed["csrfToken"],
     }
 
@@ -4546,7 +4531,7 @@ def test_logout_revokes_session_and_expired_sessions_are_rejected(monkeypatch):
     class FutureDatetime(datetime):
         @classmethod
         def now(cls, tz=None):
-            return real_datetime.now(tz) + timedelta(days=8)
+            return real_datetime.now(tz) + timedelta(hours=9)
 
     monkeypatch.setattr(api_module, "datetime", FutureDatetime)
     expired = client.get("/api/v1/auth/session", headers=headers)
@@ -4605,7 +4590,7 @@ def test_operation_preflight_validation_accepts_valid_session_and_rejects_invali
         "/api/v1/auth/login",
         json={"username": "operator", "password": "test-operator-password"},
     )
-    token = login.cookies.get("fx-control-session")
+    token = login.json()["sessionToken"]
 
     valid = client.post(
         "/api/v1/ops/validation",
@@ -4724,7 +4709,7 @@ def test_practice_order_submit_uses_real_oanda_gateway(monkeypatch):
     login = client.post(
         "/api/v1/auth/login", json={"username": "operator", "password": "test-operator-password"}
     )
-    token = login.cookies.get("fx-control-session")
+    token = login.json()["sessionToken"]
     csrf_token = login.json()["csrfToken"]
 
     response = client.post(
@@ -4813,7 +4798,7 @@ def test_market_order_exposes_oanda_cancel_reason(monkeypatch):
     login = client.post(
         "/api/v1/auth/login", json={"username": "operator", "password": "test-operator-password"}
     )
-    token = login.cookies.get("fx-control-session")
+    token = login.json()["sessionToken"]
     csrf_token = login.json()["csrfToken"]
 
     response = client.post(
@@ -4892,7 +4877,7 @@ def test_market_order_rejects_non_tradeable_instrument(monkeypatch):
     login = client.post(
         "/api/v1/auth/login", json={"username": "operator", "password": "test-operator-password"}
     )
-    token = login.cookies.get("fx-control-session")
+    token = login.json()["sessionToken"]
     csrf_token = login.json()["csrfToken"]
 
     response = client.post(
@@ -4933,7 +4918,7 @@ def test_live_release_gate_requires_explicit_approval():
         "/api/v1/auth/login",
         json={"username": "admin", "password": "test-admin-password"},
     )
-    token = login.cookies.get("fx-control-session")
+    token = login.json()["sessionToken"]
 
     denied = client.post(
         "/api/v1/ops/validation",

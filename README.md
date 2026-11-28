@@ -136,17 +136,11 @@ python -c "import freqtrade; print('Forex platform is ready')"
 ### 5. اجرای API
 
 ```bash
-python -m uvicorn freqtrade.forex.api:app --host 127.0.0.1 --port 8090
+python -m uvicorn freqtrade.forex.api:app --host 0.0.0.0 --port 8090
 ```
 
 این API build production رابط React را نیز از همان پورت سرو می‌کند؛ بنابراین
 برای استفاده معمول روی VPS نیازی به اجرای جداگانه Vite یا پورت `5173` نیست.
-برای دسترسی از اینترنت، API را پشت reverse proxy با TLS/HTTPS قرار دهید و
-پورت `8090` را مستقیماً در اینترنت منتشر نکنید. دامنه را به سرور متصل کنید و
-TLS را فعال کنید؛ برنامه باید scheme اصلی HTTPS را از proxy دریافت کند.
-احراز هویت عمومی روی HTTP مسدود است. استفاده از IP عمومی با HTTP، مانند
-`http://<server-ip>:8090`، پشتیبانی نمی‌شود؛ کوکی ورود `Secure` است و مرورگر
-آن را در HTTP نمی‌پذیرد.
 
 ## آپدیت کردن پروژه از داخل سایت
 
@@ -323,8 +317,7 @@ Google یک رمز ۱۶ کاراکتری نمایش می‌دهد. آن را ه�
 
 #### ۳. پیکربندی اعلان‌ها در پنل
 
-با حساب admin وارد `/login` شوید و در صفحهٔ `/setup`، بخش **GMAIL SMTP →
-Email delivery settings**
+با حساب admin وارد `/login` شوید و از **Settings → Email delivery settings**
 این موارد را وارد کنید:
 
 - **Recipient email**: آدرسی که اعلان‌ها باید به آن ارسال شوند.
@@ -343,15 +336,6 @@ disable email** را انتخاب کنید.
 `user_data/oanda/email-notifications.json` ذخیره می‌شود. در صورت نیاز می‌توانید
 مسیر آن را با متغیر محیطی `EMAIL_NOTIFICATION_SETTINGS_PATH` تغییر دهید. فایل
 را در Git commit یا در اختیار دیگران قرار ندهید.
-
-وقتی Email delivery فعال است، همین **Recipient email** برای کد تأیید ورود و
-بازیابی گذرواژه استفاده می‌شود. ورود از IP جدید با تاریخ و زمان Europe/London
-هشدار ایمیلی می‌فرستد؛ اولین IP فقط به‌عنوان مبنا ثبت می‌شود. پس از ۷ روز،
-ورود بعدی به کد یک‌بارمصرف ایمیلی نیاز دارد. اگر ارسال کد در آن مرحله شکست
-بخورد، ورود مسدود می‌ماند تا ارسال ایمیل درست شود. کدها پس از ۱۰ دقیقه منقضی
-می‌شوند. تغییر گذرواژه از بخش **Account security** در `/setup` و بازیابی آن از
-پیوند **Forgot password?** در `/login` در دسترس است. تغییر/بازیابی گذرواژه
-نشست‌های قبلی را باطل می‌کند.
 
 ### احراز هویت رابط و API
 
@@ -385,10 +369,8 @@ disable email** را انتخاب کنید.
 
 مقدار JSON را در secret manager یا فایل محیطی خارج از مخزن نگه دارید و آن را
 commit نکنید، به‌ویژه در تنظیمات production. گذرواژه‌های اولیهٔ بالا ضعیف‌اند؛
-پس از اولین ورود از بخش **Account security** آن‌ها را به گذرواژه‌ای با حداقل
-۱۲ نویسه تغییر دهید. نقش‌های مجاز `viewer`، `operator` و `admin` هستند. نشست
-در کوکی `HttpOnly`, `SameSite=Lax` و در محیط غیرمحلی `Secure` نگه‌داری می‌شود،
-تا ۷ روز اعتبار دارد و بین صفحه‌ها/تب‌های مرورگر مشترک است. عملیات تغییردهنده
+پیش از دسترسی شبکه‌ای به API، آن‌ها را تغییر دهید. نقش‌های مجاز `viewer`،
+`operator` و `admin` هستند. نشست پس از ۸ ساعت منقضی می‌شود و عملیات تغییردهنده
 علاوه بر نقش به نشست معتبر و CSRF همان نشست نیاز دارند.
 
 پس از ورود به `/login`، در صورت نیاز به راه‌اندازی اولیه به صفحه `/setup`
@@ -398,12 +380,10 @@ commit نکنید، به‌ویژه در تنظیمات production. گذرواژ
 حالا در مرورگر باز کنید:
 
 ```text
-https://YOUR_DOMAIN/login
+http://SERVER_IP:8090/login
 ```
 
-دامنه باید به reverse proxy دارای TLS اشاره کند؛ ورود عمومی با HTTP پشتیبانی
-نمی‌شود. برای IP واقعی کاربر پشت proxy، فقط CIDRهای proxy مورد اعتماد را در
-`FOREX_TRUSTED_PROXIES` تنظیم کنید. در `/setup`، محیط Practice یا
+به‌جای `SERVER_IP`، آدرس IP سرور را قرار دهید. در `/setup`، محیط Practice یا
 Live و token همان محیط را انتخاب کنید. دکمه کشف حساب فقط درخواست‌های GET
 می‌فرستد؛ برای Live فقط CFD با کد `003` و Spread Betting با کد `002` قابل
 انتخاب‌اند. در Practice اگر OANDA tag نوع حساب را برنگرداند، حساب فقط وقتی با
@@ -514,7 +494,7 @@ npm --prefix apps/ui install
 npm --prefix apps/ui run build
 
 pkill -f "uvicorn freqtrade.forex.api:app" || true
-python -m uvicorn freqtrade.forex.api:app --host 127.0.0.1 --port 8090
+python -m uvicorn freqtrade.forex.api:app --host 0.0.0.0 --port 8090
 ```
 
 اگر فقط از ترمینال می‌خواهید اجرا کنید، همین دستور آخر بدون systemd کافی است.
@@ -612,7 +592,7 @@ sudo loginctl enable-linger "$USER"
   reverse proxy مانند Nginx و HTTPS استفاده کنید.
 
 ```text
-https://YOUR_DOMAIN/health
+http://SERVER_IP:8090/health
 ```
 
 ## CLI دانلود داده، Hyperopt و بک‌تست

@@ -302,9 +302,7 @@ def test_email_notification_api_saves_app_password_without_returning_it(monkeypa
         ),
     )
     monkeypatch.setattr(forex_api, "send_gmail_email", lambda *_args: None)
-    auth_app = forex_api.create_app(tmp_path / "paper.sqlite")
-    client = TestClient(auth_app)
-    anonymous_client = TestClient(auth_app)
+    client = TestClient(forex_api.create_app(tmp_path / "paper.sqlite"))
     login = client.post(
         "/api/v1/auth/login",
         json={"username": "admin", "password": "test-admin-password"},
@@ -312,11 +310,11 @@ def test_email_notification_api_saves_app_password_without_returning_it(monkeypa
     assert login.status_code == 200
     session = login.json()
     headers = {
-        "X-Session-Token": login.cookies.get("fx-control-session"),
+        "X-Session-Token": session["sessionToken"],
         "X-User-Role": "admin",
         "X-CSRF-Token": session["csrfToken"],
     }
-    assert anonymous_client.get("/api/v1/notifications/email").status_code == 401
+    assert client.get("/api/v1/notifications/email").status_code == 401
     app_password = "abcdefghijklmnop"
     saved = client.post(
         "/api/v1/notifications/email",

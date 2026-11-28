@@ -5,7 +5,6 @@ import { clearHyperoptDatabase, controlRuntime, controlSystemdService, controlSe
 import { useUiStore } from '../store/useUiStore'
 import { ThemeCustomizer } from '../components/ThemeCustomizer'
 import { GmailSmtpSettingsPanel } from '../components/GmailSmtpSettingsPanel'
-import { AccountSecurityPanel } from '../components/AccountSecurityPanel'
 
 function normalizeSetupInstrument(instrument: string) {
   return instrument.trim().toUpperCase().replace(/\//g, '_')
@@ -441,7 +440,6 @@ export function SetupPage() {
           <p className="setup-intro">Account discovery uses read-only requests. No order is created or changed. Your token is stored only after you confirm a supported account.</p>
 
           <GmailSmtpSettingsPanel className="setup-email-notification-panel" />
-          <AccountSecurityPanel />
 
           <form className="setup-form" onSubmit={submit}>
             <div className="setup-section-heading"><span>01</span><div><strong>Choose your trading mode</strong><small>Mode, API environment, and order execution are linked.</small></div></div>

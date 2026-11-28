@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import hmac
-import ipaddress
 import json
 import logging
 import math
@@ -27,15 +25,13 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import ROUND_DOWN, ROUND_UP, Decimal, InvalidOperation
 from functools import partial
-from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 import psutil
-from fastapi import FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from freqtrade.forex.auto_execution import (
     AutoExecutionError,
@@ -130,73 +126,6 @@ from freqtrade.timeframe import timeframe_to_seconds
 
 
 logger = logging.getLogger(__name__)
-
-AUTH_SESSION_COOKIE = "fx-control-session"
-LOCAL_AUTH_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "testserver"})
-AUTH_PASSWORD_MIN_LENGTH = 12
-AUTH_PASSWORD_HASH_N = 16_384
-AUTH_PASSWORD_HASH_R = 8
-AUTH_PASSWORD_HASH_P = 1
-AUTH_SESSION_LIFETIME = timedelta(days=7)
-AUTH_EMAIL_CODE_LIFETIME = timedelta(minutes=10)
-
-
-def _hash_auth_password(password: str) -> str:
-    salt = secrets.token_bytes(16)
-    derived_key = hashlib.scrypt(
-        password.encode("utf-8"),
-        salt=salt,
-        n=AUTH_PASSWORD_HASH_N,
-        r=AUTH_PASSWORD_HASH_R,
-        p=AUTH_PASSWORD_HASH_P,
-        dklen=32,
-    )
-    return "$".join(
-        (
-            "scrypt",
-            str(AUTH_PASSWORD_HASH_N),
-            str(AUTH_PASSWORD_HASH_R),
-            str(AUTH_PASSWORD_HASH_P),
-            base64.urlsafe_b64encode(salt).decode("ascii"),
-            base64.urlsafe_b64encode(derived_key).decode("ascii"),
-        )
-    )
-
-
-def _verify_auth_password(stored_password: str, supplied_password: str) -> bool:
-    if not stored_password.startswith("scrypt$"):
-        try:
-            return hmac.compare_digest(
-                stored_password.encode("utf-8"), supplied_password.encode("utf-8")
-            )
-        except UnicodeEncodeError:
-            return False
-    try:
-        _, n_text, r_text, p_text, salt_text, expected_text = stored_password.split("$", 5)
-        n = int(n_text)
-        r = int(r_text)
-        p = int(p_text)
-        salt = base64.urlsafe_b64decode(salt_text.encode("ascii"))
-        expected = base64.urlsafe_b64decode(expected_text.encode("ascii"))
-    except (ValueError, UnicodeEncodeError):
-        return False
-    if (n, r, p) != (AUTH_PASSWORD_HASH_N, AUTH_PASSWORD_HASH_R, AUTH_PASSWORD_HASH_P):
-        return False
-    if len(salt) != 16 or len(expected) != 32:
-        return False
-    try:
-        supplied_bytes = supplied_password.encode("utf-8")
-        actual = hashlib.scrypt(
-            supplied_bytes,
-            salt=salt,
-            n=n,
-            r=r,
-            p=p,
-            dklen=32,
-        )
-    except UnicodeEncodeError:
-        return False
-    return hmac.compare_digest(actual, expected)
 
 
 SYSTEMD_SERVICE_NAME = "freqtrade-forex"
@@ -896,62 +825,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         allow_methods=["*"],
         allow_headers=["*"],
     )
-
-    @app.middleware("http")
-    async def accept_auth_session_cookie(request: Request, call_next):
-        auth_path = request.url.path.startswith("/api/v1/auth/")
-        hostname = (request.url.hostname or "").lower()
-        if (
-            auth_path
-            and request.url.scheme != "https"
-            and hostname not in LOCAL_AUTH_HOSTS
-        ):
-            response = JSONResponse(
-                status_code=426,
-                content={
-                    "detail": (
-                        "HTTPS is required for authentication on public hosts. "
-                        "Configure a TLS reverse proxy and use its HTTPS address."
-                    )
-                },
-            )
-            response.headers["Cache-Control"] = "no-store"
-            response.headers["Pragma"] = "no-cache"
-            return response
-
-        cookies = SimpleCookie()
-        cookie_header = next(
-            (
-                value
-                for name, value in request.scope["headers"]
-                if name.lower() == b"cookie"
-            ),
-            b"",
-        )
-        try:
-            cookies.load(cookie_header.decode("latin-1"))
-        except CookieError:
-            cookies = SimpleCookie()
-        session_cookie = cookies.get(AUTH_SESSION_COOKIE)
-        token = session_cookie.value if session_cookie else None
-        has_session_header = any(
-            name.lower() == b"x-session-token" for name, _ in request.scope["headers"]
-        )
-        if token and token.isascii() and len(token) <= 256 and not has_session_header:
-            request.scope["headers"] = [
-                *request.scope["headers"],
-                (b"x-session-token", token.encode("ascii")),
-            ]
-        response = await call_next(request)
-        if auth_path:
-            response.headers["Cache-Control"] = "no-store"
-            response.headers["Pragma"] = "no-cache"
-        return response
-
     ledger = PaperLedger(ledger_path)
     SESSION_USERS = _load_session_users()
     ACTIVE_SESSIONS: dict[str, dict[str, str]] = {}
-    session_lifetime = AUTH_SESSION_LIFETIME
+    session_lifetime = timedelta(hours=8)
     AUDIT_LOGS: list[dict] = []
     ORDER_HISTORY: list[dict] = []
     chart_cache: dict[tuple[str, str, int, str], tuple[float, dict]] = {}
@@ -1174,71 +1051,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     def create_session_token() -> str:
         return secrets.token_urlsafe(32)
 
-    trusted_proxy_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
-    for configured_network in os.environ.get("FOREX_TRUSTED_PROXIES", "").split(","):
-        configured_network = configured_network.strip()
-        if configured_network:
-            trusted_proxy_networks.append(ipaddress.ip_network(configured_network, strict=False))
-
-    def request_client_ip(request: Request) -> str:
-        peer = request.client.host if request.client else "unknown"
-        try:
-            peer_ip = ipaddress.ip_address(peer)
-        except ValueError:
-            return peer
-        if not any(peer_ip in network for network in trusted_proxy_networks):
-            return peer_ip.compressed
-
-        forwarded_for = request.headers.get("x-forwarded-for", "")
-        try:
-            forwarded_ips = [
-                ipaddress.ip_address(value.strip())
-                for value in forwarded_for.split(",")
-                if value.strip()
-            ]
-        except ValueError:
-            return peer_ip.compressed
-        for forwarded_ip in reversed(forwarded_ips):
-            if not any(forwarded_ip in network for network in trusted_proxy_networks):
-                return forwarded_ip.compressed
-        return peer_ip.compressed
-
-    def session_token_hash(session_token: str) -> str:
-        return hashlib.sha256(session_token.encode()).hexdigest()
-
     def resolve_session_user(session_token: str | None) -> dict[str, str] | None:
         if not session_token:
             return None
         session_user = ACTIVE_SESSIONS.get(session_token)
-        if session_user is None or session_user.get("persistent") == "true":
-            with AUTO_HYPEROPT_DB_LOCK:
-                row = revision_db.execute(
-                    "SELECT username, role, csrf_token, expires_at FROM auth_sessions "
-                    "WHERE session_hash = ?",
-                    (session_token_hash(session_token),),
-                ).fetchone()
-            if row:
-                configured_user = SESSION_USERS.get(str(row[0]))
-                if configured_user is None or configured_user["role"] != str(row[1]):
-                    with AUTO_HYPEROPT_DB_LOCK:
-                        revision_db.execute(
-                            "DELETE FROM auth_sessions WHERE session_hash = ?",
-                            (session_token_hash(session_token),),
-                        )
-                        revision_db.commit()
-                    ACTIVE_SESSIONS.pop(session_token, None)
-                    return None
-                session_user = {
-                    "username": str(row[0]),
-                    "role": str(row[1]),
-                    "csrfToken": str(row[2]),
-                    "expiresAt": str(row[3]),
-                    "persistent": "true",
-                }
-                ACTIVE_SESSIONS[session_token] = session_user
-            elif session_user is None or session_user.get("persistent") == "true":
-                ACTIVE_SESSIONS.pop(session_token, None)
-                return None
         if session_user is None:
             return None
         try:
@@ -1248,268 +1064,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             return None
         if datetime.now(timezone.utc).timestamp() >= expires_at:
             ACTIVE_SESSIONS.pop(session_token, None)
-            if session_user.get("persistent") == "true":
-                with AUTO_HYPEROPT_DB_LOCK:
-                    revision_db.execute(
-                        "DELETE FROM auth_sessions WHERE session_hash = ?",
-                        (session_token_hash(session_token),),
-                    )
-                    revision_db.commit()
             return None
         return session_user
-
-    def effective_session_user(username: str) -> dict[str, str] | None:
-        user = SESSION_USERS.get(username)
-        if user is None:
-            return None
-        with AUTO_HYPEROPT_DB_LOCK:
-            row = revision_db.execute(
-                "SELECT password_hash FROM auth_user_security "
-                "WHERE username = ? AND password_hash != ''",
-                (username,),
-            ).fetchone()
-        if row:
-            user["password"] = str(row[0])
-        return user
-
-    def csrf_token_matches(session_user: dict[str, str], csrf_token: str | None) -> bool:
-        expected_csrf = session_user.get("csrfToken", "")
-        return bool(
-            csrf_token
-            and expected_csrf
-            and hmac.compare_digest(csrf_token, expected_csrf)
-        )
-
-    def enforce_auth_rate_limit(
-        scope: str,
-        request: Request,
-        identity: str,
-        *,
-        ip_limit: int,
-        identity_limit: int,
-        window_seconds: int,
-    ) -> None:
-        now = stdlib_time.time()
-        ip = request_client_ip(request)
-        bucket_values = [(f"{scope}:ip", ip, ip_limit)]
-        if identity:
-            bucket_values.append(
-                (f"{scope}:identity", identity.strip().casefold(), identity_limit)
-            )
-        with AUTO_HYPEROPT_DB_LOCK:
-            revision_db.execute(
-                "DELETE FROM auth_rate_limits WHERE window_start < ?",
-                (now - 86_400,),
-            )
-            for bucket_scope, value, limit in bucket_values:
-                bucket_hash = hashlib.sha256(
-                    f"{bucket_scope}\0{value}".encode("utf-8")
-                ).hexdigest()
-                row = revision_db.execute(
-                    "SELECT window_start, attempts FROM auth_rate_limits WHERE bucket_hash = ?",
-                    (bucket_hash,),
-                ).fetchone()
-                if row and now - float(row[0]) < window_seconds:
-                    if int(row[1]) >= limit:
-                        revision_db.commit()
-                        raise HTTPException(
-                            status_code=429,
-                            detail="Too many authentication attempts. Try again later.",
-                        )
-                    revision_db.execute(
-                        "UPDATE auth_rate_limits SET attempts = attempts + 1 "
-                        "WHERE bucket_hash = ?",
-                        (bucket_hash,),
-                    )
-                else:
-                    revision_db.execute(
-                        "INSERT OR REPLACE INTO auth_rate_limits "
-                        "(bucket_hash, window_start, attempts) VALUES (?, ?, 1)",
-                        (bucket_hash, now),
-                    )
-            revision_db.commit()
-
-    def clear_auth_identity_rate_limit(scope: str, identity: str) -> None:
-        bucket_hash = hashlib.sha256(
-            f"{scope}:identity\0{identity.strip().casefold()}".encode("utf-8")
-        ).hexdigest()
-        with AUTO_HYPEROPT_DB_LOCK:
-            revision_db.execute(
-                "DELETE FROM auth_rate_limits WHERE bucket_hash = ?",
-                (bucket_hash,),
-            )
-            revision_db.commit()
-
-    def clear_auth_ip_rate_limit(scope: str, request: Request) -> None:
-        bucket_hash = hashlib.sha256(
-            f"{scope}:ip\0{request_client_ip(request)}".encode("utf-8")
-        ).hexdigest()
-        with AUTO_HYPEROPT_DB_LOCK:
-            revision_db.execute(
-                "DELETE FROM auth_rate_limits WHERE bucket_hash = ?",
-                (bucket_hash,),
-            )
-            revision_db.commit()
-
-    def auth_security_state(username: str) -> tuple[float | None, str | None]:
-        with AUTO_HYPEROPT_DB_LOCK:
-            row = revision_db.execute(
-                "SELECT last_login_at, last_ip FROM auth_user_security WHERE username = ?",
-                (username,),
-            ).fetchone()
-        if not row:
-            return None, None
-        last_login = float(row[0]) if row[0] is not None else None
-        last_ip = str(row[1]) if row[1] else None
-        return last_login, last_ip
-
-    def record_successful_login(username: str, client_ip: str) -> None:
-        with AUTO_HYPEROPT_DB_LOCK:
-            revision_db.execute(
-                "INSERT INTO auth_user_security(username, password_hash, last_login_at, last_ip) "
-                "VALUES (?, '', ?, ?) ON CONFLICT(username) DO UPDATE SET "
-                "last_login_at = excluded.last_login_at, last_ip = excluded.last_ip",
-                (username, stdlib_time.time(), client_ip),
-            )
-            revision_db.commit()
-
-    def update_auth_ip(username: str, client_ip: str) -> None:
-        with AUTO_HYPEROPT_DB_LOCK:
-            revision_db.execute(
-                "INSERT INTO auth_user_security(username, password_hash, last_login_at, last_ip) "
-                "VALUES (?, '', NULL, ?) ON CONFLICT(username) DO UPDATE SET "
-                "last_ip = excluded.last_ip",
-                (username, client_ip),
-            )
-            revision_db.commit()
-
-    def persist_password_override(username: str, password_hash: str) -> None:
-        with AUTO_HYPEROPT_DB_LOCK:
-            revision_db.execute(
-                "INSERT INTO auth_user_security(username, password_hash) VALUES (?, ?) "
-                "ON CONFLICT(username) DO UPDATE SET password_hash = excluded.password_hash",
-                (username, password_hash),
-            )
-            revision_db.commit()
-        SESSION_USERS[username]["password"] = password_hash
-
-    def revoke_user_sessions(username: str) -> None:
-        with AUTO_HYPEROPT_DB_LOCK:
-            revision_db.execute("DELETE FROM auth_sessions WHERE username = ?", (username,))
-            revision_db.commit()
-        for token, session_user in list(ACTIVE_SESSIONS.items()):
-            if session_user.get("username") == username:
-                ACTIVE_SESSIONS.pop(token, None)
-
-    def set_auth_cookie(response: Response, request: Request, session_token: str) -> None:
-        hostname = (request.url.hostname or "").lower()
-        secure = request.url.scheme == "https" or hostname not in LOCAL_AUTH_HOSTS
-        response.set_cookie(
-            AUTH_SESSION_COOKIE,
-            session_token,
-            max_age=int(session_lifetime.total_seconds()),
-            httponly=True,
-            secure=secure,
-            samesite="lax",
-            path="/",
-        )
-
-    def clear_auth_cookie(response: Response, request: Request) -> None:
-        hostname = (request.url.hostname or "").lower()
-        secure = request.url.scheme == "https" or hostname not in LOCAL_AUTH_HOSTS
-        response.delete_cookie(
-            AUTH_SESSION_COOKIE,
-            httponly=True,
-            secure=secure,
-            samesite="lax",
-            path="/",
-        )
-
-    def create_authenticated_session(
-        username: str,
-        role: str,
-        request: Request,
-        response: Response,
-    ) -> tuple[str, str]:
-        session_token = create_session_token()
-        csrf_token = create_session_token()
-        expires_at = datetime.now(timezone.utc) + session_lifetime
-        session_user = {
-            "username": username,
-            "role": role,
-            "csrfToken": csrf_token,
-            "expiresAt": str(expires_at.timestamp()),
-            "persistent": "true",
-        }
-        with AUTO_HYPEROPT_DB_LOCK:
-            revision_db.execute(
-                "DELETE FROM auth_sessions WHERE expires_at <= ?",
-                (stdlib_time.time(),),
-            )
-            revision_db.execute(
-                "INSERT INTO auth_sessions(session_hash, username, role, csrf_token, expires_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (
-                    session_token_hash(session_token),
-                    username,
-                    role,
-                    csrf_token,
-                    expires_at.timestamp(),
-                ),
-            )
-            revision_db.commit()
-        ACTIVE_SESSIONS[session_token] = session_user
-        set_auth_cookie(response, request, session_token)
-        return session_token, csrf_token
-
-    def email_security_enabled() -> bool:
-        return email_notification_settings.get("enabled") is True
-
-    def london_timestamp() -> str:
-        return datetime.now(ZoneInfo("Europe/London")).strftime("%Y-%m-%d %H:%M:%S %Z")
-
-    async def send_auth_email(subject: str, title: str, details: dict[str, object]) -> None:
-        settings = email_notification_settings
-        recipient = settings.get("recipientEmail")
-        smtp_username = settings.get("smtpUsername")
-        app_password = settings.get("smtpAppPassword")
-        if (
-            settings.get("enabled") is not True
-            or not isinstance(recipient, str)
-            or not recipient
-            or not isinstance(smtp_username, str)
-            or not smtp_username
-            or not isinstance(app_password, str)
-            or not app_password
-        ):
-            raise EmailNotificationError("Email delivery is not ready")
-        try:
-            await asyncio.to_thread(
-                send_gmail_email,
-                smtp_username,
-                app_password,
-                recipient,
-                subject,
-                build_email_notification_html(title, details, event_type="auth"),
-            )
-        except EmailNotificationError:
-            logger.exception("Authentication email delivery failed")
-            raise
-
-    def validate_new_password(value: object) -> str:
-        if (
-            not isinstance(value, str)
-            or not AUTH_PASSWORD_MIN_LENGTH <= len(value) <= 256
-        ):
-            raise HTTPException(
-                status_code=400,
-                detail=f"Password must be {AUTH_PASSWORD_MIN_LENGTH}-256 characters",
-            )
-        try:
-            value.encode("utf-8")
-        except UnicodeEncodeError as exc:
-            raise HTTPException(status_code=400, detail="Password contains invalid characters") from exc
-        return value
 
     def validate_write_access(
         user_role: str | None,
@@ -1525,9 +1081,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             )
         if user_role not in {"operator", "admin"}:
             raise HTTPException(status_code=403, detail="Forbidden: invalid role for write actions")
+        expected_csrf = session_user.get("csrfToken", "")
         if not csrf_token:
             raise HTTPException(status_code=403, detail="Missing CSRF token")
-        if not csrf_token_matches(session_user, csrf_token):
+        if not hmac.compare_digest(csrf_token, expected_csrf):
             raise HTTPException(status_code=403, detail="Invalid CSRF token")
 
     def validate_service_admin_access(
@@ -2692,43 +2249,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     revision_db.execute(
         "CREATE TABLE IF NOT EXISTS auto_hyperopt_state (id INTEGER PRIMARY KEY CHECK (id = 1), state_json TEXT NOT NULL)"
     )
-    revision_db.execute(
-        "CREATE TABLE IF NOT EXISTS auth_sessions ("
-        "session_hash TEXT PRIMARY KEY, username TEXT NOT NULL, role TEXT NOT NULL, "
-        "csrf_token TEXT NOT NULL, expires_at REAL NOT NULL)"
-    )
-    revision_db.execute(
-        "CREATE INDEX IF NOT EXISTS auth_sessions_username_idx ON auth_sessions(username)"
-    )
-    revision_db.execute(
-        "CREATE TABLE IF NOT EXISTS auth_user_security ("
-        "username TEXT PRIMARY KEY, password_hash TEXT NOT NULL, last_login_at REAL, last_ip TEXT)"
-    )
-    revision_db.execute(
-        "CREATE TABLE IF NOT EXISTS auth_rate_limits ("
-        "bucket_hash TEXT PRIMARY KEY, window_start REAL NOT NULL, attempts INTEGER NOT NULL)"
-    )
-    revision_db.execute(
-        "CREATE TABLE IF NOT EXISTS auth_email_challenges ("
-        "challenge_hash TEXT PRIMARY KEY, purpose TEXT NOT NULL, username TEXT NOT NULL, "
-        "client_ip TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at REAL NOT NULL, "
-        "attempts INTEGER NOT NULL DEFAULT 0)"
-    )
-    revision_db.execute(
-        "CREATE INDEX IF NOT EXISTS auth_email_challenges_user_idx "
-        "ON auth_email_challenges(username, purpose)"
-    )
-    revision_db.execute(
-        "CREATE INDEX IF NOT EXISTS auth_rate_limits_window_idx ON auth_rate_limits(window_start)"
-    )
     revision_db.commit()
-    with AUTO_HYPEROPT_DB_LOCK:
-        for username, password_hash in revision_db.execute(
-            "SELECT username, password_hash FROM auth_user_security "
-            "WHERE password_hash != ''"
-        ):
-            if username in SESSION_USERS:
-                SESSION_USERS[username]["password"] = password_hash
 
     legacy_scope_table = revision_db.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ai_scope_revisions'"
@@ -5290,220 +4811,29 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         )
         return response
 
-    def create_email_challenge(purpose: str, username: str, client_ip: str, code: str) -> str:
-        challenge_id = create_session_token()
-        now = stdlib_time.time()
-        with AUTO_HYPEROPT_DB_LOCK:
-            revision_db.execute(
-                "DELETE FROM auth_email_challenges WHERE expires_at <= ? "
-                "OR (username = ? AND purpose = ?)",
-                (now, username, purpose),
-            )
-            revision_db.execute(
-                "INSERT INTO auth_email_challenges "
-                "(challenge_hash, purpose, username, client_ip, code_hash, expires_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    session_token_hash(challenge_id),
-                    purpose,
-                    username,
-                    client_ip,
-                    hashlib.sha256(f"{challenge_id}\0{code}".encode()).hexdigest(),
-                    now + AUTH_EMAIL_CODE_LIFETIME.total_seconds(),
-                ),
-            )
-            revision_db.commit()
-        return challenge_id
-
-    def new_email_code() -> str:
-        return f"{secrets.randbelow(100_000_000):08d}"
-
-    def clear_user_challenges(username: str, purpose: str) -> None:
-        with AUTO_HYPEROPT_DB_LOCK:
-            revision_db.execute(
-                "DELETE FROM auth_email_challenges WHERE username = ? AND purpose = ?",
-                (username, purpose),
-            )
-            revision_db.commit()
-
-    def remove_email_challenge(challenge_id: str) -> None:
-        with AUTO_HYPEROPT_DB_LOCK:
-            revision_db.execute(
-                "DELETE FROM auth_email_challenges WHERE challenge_hash = ?",
-                (session_token_hash(challenge_id),),
-            )
-            revision_db.commit()
-
-    def consume_email_challenge(
-        challenge_id: str, purpose: str, code: object
-    ) -> dict[str, str] | None:
-        if not challenge_id or len(challenge_id) > 256:
-            return None
-        challenge_hash = session_token_hash(challenge_id)
-        now = stdlib_time.time()
-        with AUTO_HYPEROPT_DB_LOCK:
-            row = revision_db.execute(
-                "SELECT purpose, username, client_ip, code_hash, expires_at, attempts "
-                "FROM auth_email_challenges WHERE challenge_hash = ?",
-                (challenge_hash,),
-            ).fetchone()
-            if (
-                not row
-                or row[0] != purpose
-                or float(row[4]) <= now
-                or int(row[5]) >= 5
-            ):
-                revision_db.execute(
-                    "DELETE FROM auth_email_challenges WHERE challenge_hash = ?",
-                    (challenge_hash,),
-                )
-                revision_db.commit()
-                return None
-            valid_code = (
-                isinstance(code, str)
-                and re.fullmatch(r"\d{8}", code) is not None
-                and hmac.compare_digest(
-                    str(row[3]),
-                    hashlib.sha256(f"{challenge_id}\0{code}".encode("utf-8")).hexdigest(),
-                )
-            )
-            if not valid_code:
-                attempts = int(row[5]) + 1
-                if attempts >= 5:
-                    revision_db.execute(
-                        "DELETE FROM auth_email_challenges WHERE challenge_hash = ?",
-                        (challenge_hash,),
-                    )
-                else:
-                    revision_db.execute(
-                        "UPDATE auth_email_challenges SET attempts = ? "
-                        "WHERE challenge_hash = ?",
-                        (attempts, challenge_hash),
-                    )
-                revision_db.commit()
-                return None
-            revision_db.execute(
-                "DELETE FROM auth_email_challenges WHERE challenge_hash = ?",
-                (challenge_hash,),
-            )
-            revision_db.commit()
-        return {
-            "purpose": str(row[0]),
-            "username": str(row[1]),
-            "clientIp": str(row[2]),
-        }
-
     @app.post("/api/v1/auth/login")
-    async def login(payload: dict, request: Request, response: Response) -> dict[str, object]:
-        raw_username = payload.get("username")
-        username = raw_username.strip() if isinstance(raw_username, str) else ""
+    async def login(payload: dict) -> dict:
+        username = str(payload.get("username", "")).strip()
         password = payload.get("password")
-        try:
-            username.encode("utf-8")
-        except UnicodeEncodeError:
-            username = ""
-        if len(username) > 128:
-            username = ""
-        enforce_auth_rate_limit(
-            "login",
-            request,
-            username,
-            ip_limit=10,
-            identity_limit=10,
-            window_seconds=900,
-        )
         if not SESSION_USERS:
             raise HTTPException(status_code=503, detail="No API users are configured")
-        user = effective_session_user(username)
-        password_matches = False
-        if user and isinstance(password, str) and len(password) <= 1024:
-            password_matches = await asyncio.to_thread(
-                _verify_auth_password, user["password"], password
-            )
-        if not password_matches:
-            record_audit_event(
-                "auth.login_failed",
-                details={"username": username[:128]},
-                username=username[:128] or None,
-                allowed=False,
-            )
+        user = SESSION_USERS.get(username)
+        if (
+            not user
+            or not isinstance(password, str)
+            or not hmac.compare_digest(user["password"], password)
+        ):
             raise HTTPException(status_code=401, detail="Invalid username or password")
 
-        clear_auth_identity_rate_limit("login", username)
-        client_ip = request_client_ip(request)
-        last_login_at, previous_ip = auth_security_state(username)
-        verification_due = (
-            email_security_enabled()
-            and last_login_at is not None
-            and stdlib_time.time() - last_login_at >= session_lifetime.total_seconds()
-        )
-        ip_changed = previous_ip is not None and previous_ip != client_ip
-        if verification_due:
-            enforce_auth_rate_limit(
-                "email_challenge",
-                request,
-                username,
-                ip_limit=10,
-                identity_limit=5,
-                window_seconds=900,
-            )
-            code = new_email_code()
-            challenge_id = create_email_challenge("login", username, client_ip, code)
-            details: dict[str, object] = {
-                "User": username,
-                "Verification code": code,
-                "Expires in": "10 minutes",
-                "IP address": client_ip,
-                "Date and time (London)": london_timestamp(),
-            }
-            if ip_changed:
-                details["New IP notice"] = "This sign-in attempt is from a new IP address."
-            try:
-                await send_auth_email(
-                    "FX Control sign-in verification",
-                    "Verify your FX Control sign-in",
-                    details,
-                )
-            except EmailNotificationError as exc:
-                remove_email_challenge(challenge_id)
-                raise HTTPException(
-                    status_code=503,
-                    detail=(
-                        "Email verification could not be sent. "
-                        "Sign-in is blocked until email delivery works."
-                    ),
-                ) from exc
-            record_audit_event(
-                "auth.email_verification_sent",
-                details={"username": username},
-                username=username,
-                role=user["role"],
-                allowed=True,
-            )
-            return {
-                "verificationRequired": True,
-                "challengeId": challenge_id,
-                "expiresIn": int(AUTH_EMAIL_CODE_LIFETIME.total_seconds()),
-            }
-
-        if ip_changed and email_security_enabled():
-            try:
-                await send_auth_email(
-                    "New FX Control sign-in",
-                    "A sign-in was detected from a new IP address",
-                    {
-                        "User": username,
-                        "IP address": client_ip,
-                        "Date and time (London)": london_timestamp(),
-                    },
-                )
-            except EmailNotificationError:
-                logger.error("New-IP login alert could not be delivered for user %s", username)
-
-        record_successful_login(username, client_ip)
-        clear_auth_ip_rate_limit("login", request)
-        clear_user_challenges(username, "login")
-        _, csrf_token = create_authenticated_session(username, user["role"], request, response)
+        session_token = create_session_token()
+        csrf_token = create_session_token()
+        expires_at = datetime.now(timezone.utc) + session_lifetime
+        ACTIVE_SESSIONS[session_token] = {
+            "username": username,
+            "role": user["role"],
+            "csrfToken": csrf_token,
+            "expiresAt": str(expires_at.timestamp()),
+        }
         record_audit_event(
             "auth.login",
             details={"username": username, "role": user["role"], "sessionCreated": True},
@@ -5513,59 +4843,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         )
         return {
             "user": {"username": username, "role": user["role"]},
-            "csrfToken": csrf_token,
-            "expiresIn": int(session_lifetime.total_seconds()),
-        }
-
-    @app.post("/api/v1/auth/verify-email")
-    async def verify_login_email(
-        payload: dict, request: Request, response: Response
-    ) -> dict[str, object]:
-        challenge_id = payload.get("challengeId")
-        challenge_id = challenge_id if isinstance(challenge_id, str) else ""
-        enforce_auth_rate_limit(
-            "verify_email",
-            request,
-            challenge_id,
-            ip_limit=20,
-            identity_limit=5,
-            window_seconds=900,
-        )
-        challenge = consume_email_challenge(
-            challenge_id, "login", payload.get("code")
-        )
-        if challenge is None:
-            raise HTTPException(status_code=400, detail="Verification code is invalid or expired")
-        username = challenge["username"]
-        user = effective_session_user(username)
-        if user is None:
-            raise HTTPException(status_code=400, detail="Verification code is invalid or expired")
-        client_ip = request_client_ip(request)
-        record_successful_login(username, client_ip)
-        clear_auth_ip_rate_limit("login", request)
-        clear_auth_ip_rate_limit("verify_email", request)
-        clear_auth_identity_rate_limit("verify_email", challenge_id)
-        clear_user_challenges(username, "login")
-        _, csrf_token = create_authenticated_session(username, user["role"], request, response)
-        record_audit_event(
-            "auth.login",
-            details={"username": username, "role": user["role"], "emailVerified": True},
-            username=username,
-            role=user["role"],
-            allowed=True,
-        )
-        return {
-            "user": {"username": username, "role": user["role"]},
+            "sessionToken": session_token,
             "csrfToken": csrf_token,
             "expiresIn": int(session_lifetime.total_seconds()),
         }
 
     @app.get("/api/v1/auth/session")
     async def session(
-        request: Request,
         authorization: str | None = Header(default=None, alias="Authorization"),
         session_token: str | None = Header(default=None, alias="X-Session-Token"),
-    ) -> dict[str, object]:
+    ) -> dict:
         token = None
         if authorization and authorization.lower().startswith("bearer "):
             token = authorization.split(" ", 1)[1]
@@ -5579,58 +4866,24 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         if session_user is None:
             raise HTTPException(status_code=401, detail="Invalid or expired session token")
 
-        client_ip = request_client_ip(request)
-        _, previous_ip = auth_security_state(session_user["username"])
-        if previous_ip is not None and previous_ip != client_ip:
-            if email_security_enabled():
-                try:
-                    await send_auth_email(
-                        "New FX Control sign-in",
-                        "Your session was used from a new IP address",
-                        {
-                            "User": session_user["username"],
-                            "IP address": client_ip,
-                            "Date and time (London)": london_timestamp(),
-                        },
-                    )
-                except EmailNotificationError:
-                    logger.error(
-                        "New-IP session alert could not be delivered for user %s",
-                        session_user["username"],
-                    )
-            update_auth_ip(session_user["username"], client_ip)
-
         return {
             "username": session_user["username"],
             "role": session_user["role"],
-            "csrfToken": session_user.get("csrfToken", ""),
-            "expiresIn": max(
-                0,
-                int(float(session_user["expiresAt"]) - stdlib_time.time()),
-            ),
+            "sessionToken": token,
         }
 
     @app.post("/api/v1/auth/logout")
     async def logout(
-        request: Request,
-        response: Response,
         session_token: str | None = Header(default=None, alias="X-Session-Token"),
         csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
-    ) -> dict[str, bool]:
-        token = session_token or request.cookies.get(AUTH_SESSION_COOKIE)
-        session_user = resolve_session_user(token)
+    ) -> dict:
+        session_user = resolve_session_user(session_token)
         if session_user is None:
             raise HTTPException(status_code=401, detail="Missing or invalid session token")
-        if not csrf_token_matches(session_user, csrf_token):
+        expected_csrf = session_user.get("csrfToken", "")
+        if not csrf_token or not hmac.compare_digest(csrf_token, expected_csrf):
             raise HTTPException(status_code=403, detail="Invalid CSRF token")
-        ACTIVE_SESSIONS.pop(token, None)
-        with AUTO_HYPEROPT_DB_LOCK:
-            revision_db.execute(
-                "DELETE FROM auth_sessions WHERE session_hash = ?",
-                (session_token_hash(token),),
-            )
-            revision_db.commit()
-        clear_auth_cookie(response, request)
+        ACTIVE_SESSIONS.pop(session_token, None)
         record_audit_event(
             "auth.logout",
             username=session_user["username"],
@@ -5638,145 +4891,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             allowed=True,
         )
         return {"loggedOut": True}
-
-    @app.post("/api/v1/auth/password/change")
-    async def change_password(
-        payload: dict,
-        request: Request,
-        response: Response,
-        user_role: str | None = Header(default=None, alias="X-User-Role"),
-        csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
-        session_token: str | None = Header(default=None, alias="X-Session-Token"),
-    ) -> dict[str, bool]:
-        token = session_token or request.cookies.get(AUTH_SESSION_COOKIE)
-        session_user = resolve_session_user(token)
-        if session_user is None:
-            raise HTTPException(status_code=401, detail="Missing or invalid session token")
-        if user_role != session_user["role"]:
-            raise HTTPException(
-                status_code=403, detail="Forbidden: session role does not match request role"
-            )
-        if not csrf_token_matches(session_user, csrf_token):
-            raise HTTPException(status_code=403, detail="Invalid CSRF token")
-        username = session_user["username"]
-        enforce_auth_rate_limit(
-            "password_change",
-            request,
-            username,
-            ip_limit=20,
-            identity_limit=10,
-            window_seconds=900,
-        )
-        current_password = payload.get("currentPassword")
-        new_password = validate_new_password(payload.get("newPassword"))
-        user = effective_session_user(username)
-        if (
-            not user
-            or not isinstance(current_password, str)
-            or len(current_password) > 1024
-            or not await asyncio.to_thread(
-                _verify_auth_password, user["password"], current_password
-            )
-        ):
-            raise HTTPException(status_code=401, detail="Current password is incorrect")
-        if hmac.compare_digest(
-            current_password.encode("utf-8"), new_password.encode("utf-8")
-        ):
-            raise HTTPException(status_code=400, detail="New password must be different")
-        password_hash = await asyncio.to_thread(_hash_auth_password, new_password)
-        persist_password_override(username, password_hash)
-        revoke_user_sessions(username)
-        clear_auth_cookie(response, request)
-        record_audit_event(
-            "auth.password_changed",
-            username=username,
-            role=session_user["role"],
-            allowed=True,
-        )
-        return {"passwordChanged": True}
-
-    @app.post("/api/v1/auth/recovery/request")
-    async def request_password_recovery(
-        payload: dict, request: Request
-    ) -> dict[str, str]:
-        raw_username = payload.get("username")
-        username = raw_username.strip() if isinstance(raw_username, str) else ""
-        try:
-            username.encode("utf-8")
-        except UnicodeEncodeError:
-            username = ""
-        if len(username) > 128:
-            username = ""
-        enforce_auth_rate_limit(
-            "password_recovery",
-            request,
-            username,
-            ip_limit=10,
-            identity_limit=3,
-            window_seconds=3600,
-        )
-        recovery_id = create_session_token()
-        user = effective_session_user(username)
-        if user and email_security_enabled():
-            code = new_email_code()
-            recovery_id = create_email_challenge(
-                "password_recovery", username, request_client_ip(request), code
-            )
-            try:
-                await send_auth_email(
-                    "FX Control password recovery",
-                    "Password recovery code",
-                    {
-                        "User": username,
-                        "Recovery code": code,
-                        "Expires in": "10 minutes",
-                        "Date and time (London)": london_timestamp(),
-                    },
-                )
-            except EmailNotificationError:
-                remove_email_challenge(recovery_id)
-        return {
-            "recoveryId": recovery_id,
-            "message": (
-                "If the account exists and email delivery is enabled, "
-                "a recovery code has been sent."
-            ),
-        }
-
-    @app.post("/api/v1/auth/recovery/complete")
-    async def complete_password_recovery(payload: dict, request: Request) -> dict[str, bool]:
-        recovery_id = payload.get("recoveryId")
-        recovery_id = recovery_id if isinstance(recovery_id, str) else ""
-        enforce_auth_rate_limit(
-            "recovery_code",
-            request,
-            recovery_id,
-            ip_limit=20,
-            identity_limit=5,
-            window_seconds=900,
-        )
-        new_password = validate_new_password(payload.get("newPassword"))
-        challenge = consume_email_challenge(
-            recovery_id, "password_recovery", payload.get("code")
-        )
-        if challenge is None:
-            raise HTTPException(status_code=400, detail="Recovery code is invalid or expired")
-        username = challenge["username"]
-        user = effective_session_user(username)
-        if user is None:
-            raise HTTPException(status_code=400, detail="Recovery code is invalid or expired")
-        password_hash = await asyncio.to_thread(_hash_auth_password, new_password)
-        persist_password_override(username, password_hash)
-        revoke_user_sessions(username)
-        clear_user_challenges(username, "login")
-        clear_user_challenges(username, "password_recovery")
-        record_audit_event(
-            "auth.password_recovered",
-            username=username,
-            role=user["role"],
-            allowed=True,
-        )
-        return {"passwordChanged": True}
 
     async def enforce_live_portfolio_risk(client: "OandaClient") -> dict[str, object]:
         summary = await live_portfolio_risk(client)
