@@ -442,7 +442,7 @@ export function ForexChart({
           }
           if (!isReferenceDragging.current && hoveredCandle) onPriceSelect?.(hoveredCandle.close)
         }} onPointerLeave={() => { if (!isReferenceDragging.current && !panStart.current) setHoveredIndex(null) }}>
-          {visible.supertrend && supertrend?.zones.map((zone) => {
+          {supertrend?.zones.map((zone) => {
             const bounds = visibleZoneBounds(zone)
             if (!bounds) return null
             return (
