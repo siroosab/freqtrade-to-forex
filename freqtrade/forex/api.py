@@ -88,15 +88,6 @@ from freqtrade.forex.oanda import (
     discover_oanda_accounts,
 )
 from freqtrade.forex.provider import OandaMarketDataProvider
-from freqtrade.forex.sma_filter import (
-    DEFAULT_FILTER_TIMEFRAME,
-    DEFAULT_SMA_PERIOD,
-    analyze_sma_filter,
-    required_filter_candle_count,
-    sma_filter_settings,
-    validate_filter_timeframe,
-    validate_sma_period,
-)
 from freqtrade.forex.strategy_catalog import discover_strategy_files, validate_strategy_upload
 from freqtrade.forex.strategy_execution import (
     FreqtradeStrategyAdapter,
@@ -112,6 +103,14 @@ from freqtrade.forex.strategy_hyperopt import (
     hyperopt_max_workers,
     hyperopt_worker_limit,
     run_strategy_hyperopt,
+)
+from freqtrade.forex.supertrend_filter import (
+    DEFAULT_SUPERTREND_TIMEFRAME,
+    analyze_supertrend_filter,
+    required_supertrend_candle_count,
+    supertrend_filter_settings,
+    supertrend_granularity,
+    validate_supertrend_timeframe,
 )
 from freqtrade.forex.trailing_manager import (
     PeakProtectionDecision,
@@ -1462,21 +1461,21 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     normalized_saved_pair = str(saved_pair).replace("_", "/").upper()
                     saved_config = dict(config)
                     for key in tuple(saved_config):
-                        if key.startswith("autoSide"):
+                        if key.startswith("autoSide") or key in {
+                            "smaFilterTimeframe",
+                            "smaFilterPeriod",
+                        }:
                             saved_config.pop(key)
                     try:
-                        saved_config["smaFilterTimeframe"] = validate_filter_timeframe(
+                        saved_config["supertrendTimeframe"] = validate_supertrend_timeframe(
                             saved_config.get(
-                                "smaFilterTimeframe", DEFAULT_FILTER_TIMEFRAME
+                                "supertrendTimeframe", DEFAULT_SUPERTREND_TIMEFRAME
                             )
-                        )
-                        saved_config["smaFilterPeriod"] = validate_sma_period(
-                            saved_config.get("smaFilterPeriod", DEFAULT_SMA_PERIOD)
                         )
                     except ValueError as exc:
                         raise HTTPException(
                             status_code=500,
-                            detail=f"Persisted SMA filter settings are invalid: {exc}",
+                            detail=f"Persisted Supertrend filter settings are invalid: {exc}",
                         ) from exc
                     if (
                         saved_config.get("source") == "default-policy"
@@ -1492,8 +1491,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxExposure": "10",
             "maxExposureMode": "margin_percent",
             "side": "BOTH",
-            "smaFilterTimeframe": DEFAULT_FILTER_TIMEFRAME,
-            "smaFilterPeriod": DEFAULT_SMA_PERIOD,
+            "supertrendTimeframe": DEFAULT_SUPERTREND_TIMEFRAME,
             "stopLoss": None,
             "stopLossMode": "price",
             "trailingProfitBufferPips": "3",
@@ -1874,10 +1872,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 )
             elif str(risk.get("side", "")).upper() == "AUTO":
                 try:
-                    sma_filter_settings(risk)
+                    supertrend_filter_settings(risk)
                 except ValueError:
                     issues.append(
-                        f"Configure a valid SMA filter timeframe and period for {pair}"
+                        f"Configure a valid Supertrend timeframe for {pair}"
                     )
             if not risk.get("maxExposure"):
                 issues.append(f"Configure maximum exposure for {pair}")
@@ -2073,19 +2071,18 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 "Time": state["lastCycleAt"],
                             },
                         )
-                    elif status == "blocked" and result.get("smaFilterRejected") is True:
+                    elif status == "blocked" and result.get("supertrendRejected") is True:
                         queue_email_notification(
-                            "sma_filter_rejected",
-                            "SMA filter rejected a trade signal",
+                            "supertrend_filter_rejected",
+                            "Supertrend filter rejected a trade signal",
                             {
                                 "Pair": result.get("pair", "—"),
                                 "Signal": result.get("signal", "—"),
-                                "Filter timeframe": result.get("filterTimeframe", "—"),
-                                "SMA period": result.get("smaPeriod", "—"),
-                                "SMA value": result.get("currentSma", "Unavailable"),
+                                "Supertrend timeframe": result.get("supertrendTimeframe", "—"),
+                                "Supertrend": result.get("currentSupertrend", "Unavailable"),
                                 "Reason": result.get(
                                     "reason",
-                                    "The higher-timeframe SMA filter did not approve the signal.",
+                                    "The Supertrend direction did not approve the signal.",
                                 ),
                                 "Time": state["lastCycleAt"],
                             },
@@ -3798,31 +3795,26 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     async def risk_config(pair: str = "EUR/USD") -> dict:
         return effective_risk_config_for_pair(pair)
 
-    @app.get("/api/v1/account/risk/sma-filter")
-    async def risk_sma_filter(
+    @app.get("/api/v1/account/risk/supertrend-filter")
+    async def risk_supertrend_filter(
         pair: str = "EUR/USD",
         timeframe: str = "15m",
         count: int = Query(default=500, ge=1, le=5000),
-        filter_timeframe: str | None = None,
-        sma_period: int | None = Query(default=None, ge=1, le=500),
+        supertrend_timeframe: str | None = None,
     ) -> dict:
         normalized_pair = normalize_pair(pair)
         instrument = normalized_pair.replace("/", "_")
         risk = risk_config_for_pair(normalized_pair)
         try:
-            configured_timeframe, configured_period = sma_filter_settings(risk)
-            selected_filter_timeframe = validate_filter_timeframe(
-                filter_timeframe or configured_timeframe
-            )
-            selected_period = validate_sma_period(
-                sma_period if sma_period is not None else configured_period
+            configured_timeframe = supertrend_filter_settings(risk)
+            selected_timeframe = validate_supertrend_timeframe(
+                supertrend_timeframe or configured_timeframe
             )
             normalized_primary_timeframe = freqtrade_timeframe(timeframe)
             primary_granularity = oanda_granularity(normalized_primary_timeframe)
-            filter_count = required_filter_candle_count(
+            filter_count = required_supertrend_candle_count(
                 normalized_primary_timeframe,
-                selected_filter_timeframe,
-                selected_period,
+                selected_timeframe,
                 count,
             )
         except ValueError as exc:
@@ -3832,7 +3824,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         if not settings.token or not settings.account_id:
             raise HTTPException(
                 status_code=503,
-                detail="Complete and confirm the OANDA account in Setup to load SMA filter data.",
+                detail="Complete and confirm the OANDA account in Setup to load Supertrend data.",
             )
         try:
             async with OandaClient(
@@ -3844,9 +3836,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     instrument, primary_granularity, count=count
                 )
                 filter_raw = await client.get_candles(
-                    instrument,
-                    selected_filter_timeframe,
-                    count=filter_count,
+                    instrument, supertrend_granularity(selected_timeframe), count=filter_count
                 )
                 primary = _candle_frame(
                     [candle for candle in primary_raw if candle.complete]
@@ -3854,17 +3844,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 higher = _candle_frame(
                     [candle for candle in filter_raw if candle.complete]
                 )
-                analysis = analyze_sma_filter(
+                analysis = analyze_supertrend_filter(
                     primary,
                     higher,
                     normalized_primary_timeframe,
-                    selected_filter_timeframe,
-                    selected_period,
+                    selected_timeframe,
                 )
         except (OandaAPIError, OSError, ValueError) as exc:
             raise HTTPException(
                 status_code=503,
-                detail=f"SMA filter analysis unavailable for {normalized_pair}: {exc}",
+                detail=f"Supertrend analysis unavailable for {normalized_pair}: {exc}",
             ) from exc
         return {
             "pair": normalized_pair,
@@ -3906,8 +3895,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxExposure",
             "maxExposureMode",
             "side",
-            "smaFilterTimeframe",
-            "smaFilterPeriod",
+            "supertrendTimeframe",
             "stopLoss",
             "stopLossMode",
             "takeProfit",
@@ -3936,11 +3924,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 detail="Risk side must be LONG, SHORT, BOTH, NONE, or AUTO",
             )
         try:
-            candidate["smaFilterTimeframe"] = validate_filter_timeframe(
-                candidate["smaFilterTimeframe"]
-            )
-            candidate["smaFilterPeriod"] = validate_sma_period(
-                candidate["smaFilterPeriod"]
+            candidate["supertrendTimeframe"] = validate_supertrend_timeframe(
+                candidate["supertrendTimeframe"]
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -5594,7 +5579,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "elapsedSeconds": elapsed_seconds,
                 "nextMarketOpenAt": None,
                 "message": (
-                    "The pair's higher-timeframe SMA filter controls trailing activation. "
+                    "The pair's Supertrend filter controls trailing activation. "
                     "It starts on an approved adverse direction while the loss remains below 50 pips."
                 ),
             }
@@ -10599,9 +10584,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 return {
                     "approvedSide": None,
                     "enabled": False,
-                    "source": "Pair SMA filter is not set to AUTO",
+                    "source": "Pair Supertrend filter is not set to AUTO",
                 }
-            filter_timeframe, period = sma_filter_settings(risk)
+            filter_timeframe = supertrend_filter_settings(risk)
             primary_timeframe = str(
                 strategy_config_for_pair(normalize_pair(instrument_name))["timeframe"]
             )
@@ -10610,38 +10595,35 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 await client.get_candles(
                     instrument_name,
                     oanda_granularity(normalized_primary_timeframe),
-                    count=period + 2,
+                    count=2,
                 )
             )
-            filter_count = required_filter_candle_count(
+            filter_count = required_supertrend_candle_count(
                 normalized_primary_timeframe,
                 filter_timeframe,
-                period,
                 2,
             )
             higher = completed_candle_frame(
                 await client.get_candles(
                     instrument_name,
-                    filter_timeframe,
+                    supertrend_granularity(filter_timeframe),
                     count=filter_count,
                 )
             )
-            analysis = analyze_sma_filter(
+            analysis = analyze_supertrend_filter(
                 primary,
                 higher,
                 normalized_primary_timeframe,
                 filter_timeframe,
-                period,
             )
             app.state.trailing_direction_retry_after.pop(instrument_name, None)
             return {
                 "approvedSide": analysis["currentSide"],
                 "isNeutral": analysis["currentSide"] == "NEUTRAL",
                 "enabled": True,
-                "filterTimeframe": filter_timeframe,
-                "smaPeriod": period,
-                "currentSma": analysis["currentSma"],
-                "source": "Pair SMA filter",
+                "supertrendTimeframe": filter_timeframe,
+                "currentSupertrend": analysis["currentSupertrend"],
+                "source": "Pair Supertrend filter",
             }
 
         async def close_near_peak_profitable_trade(
@@ -10884,14 +10866,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             instrument_name
                                         ] = stdlib_time.monotonic() + 300
                                         logger.warning(
-                                            "Pair SMA trailing filter unavailable "
+                                            "Pair Supertrend trailing filter unavailable "
                                             "for %s: %s",
                                             instrument_name,
                                             exc,
                                         )
                                         queue_email_notification(
                                             "trailing_direction_changed",
-                                            "Pair SMA trailing filter unavailable",
+                                            "Pair Supertrend trailing filter unavailable",
                                             {
                                                 "Pair": instrument_name.replace("_", "/"),
                                                 "Status": "Existing fixed protection retained",
@@ -10924,7 +10906,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         "side": trade_side,
                                         "phase": initial_phase,
                                         "direction": previous_direction,
-                                        "directionSource": "pair-sma-filter",
+                                        "directionSource": "pair-supertrend-filter",
                                         "fixedStopPrice": (
                                             (trade.get("stopLossOrder") or {}).get("price")
                                             if isinstance(trade.get("stopLossOrder"), dict)
@@ -10934,7 +10916,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     }
                                     trade_states[trade_id] = trade_state
                                     persist_trailing_direction_state()
-                                elif trade_state.get("directionSource") != "pair-sma-filter":
+                                elif trade_state.get("directionSource") != "pair-supertrend-filter":
                                     trade_state.update({
                                         "instrument": instrument_name,
                                         "side": trade_side,
@@ -10944,7 +10926,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             if trailing_order and current_direction == trade_side
                                             else trade_side
                                         ),
-                                        "directionSource": "pair-sma-filter",
+                                        "directionSource": "pair-supertrend-filter",
                                         "fixedStopPrice": (
                                             (trade.get("stopLossOrder") or {}).get("price")
                                             if isinstance(trade.get("stopLossOrder"), dict)
@@ -11013,7 +10995,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             "Updated stop price": extended_stop,
                                             "Filter direction": (
                                                 "NEUTRAL"
-                                                if                                                 isinstance(filter_state, dict)
+                                                if isinstance(filter_state, dict)
                                                 and filter_state.get("isNeutral") is True
                                                 else current_direction
                                             ),

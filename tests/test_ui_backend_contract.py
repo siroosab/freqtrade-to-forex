@@ -1496,6 +1496,8 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
                 "side": "BOTH",
                 "source": "operator-config",
                 "trailingProfitBufferPips": "2.5",
+                "smaFilterTimeframe": "H4",
+                "smaFilterPeriod": 14,
             }
         }),
         encoding="utf-8",
@@ -1511,8 +1513,7 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
             json={
                 "pair": "EUR/USD",
                 "trailingProfitBufferPips": "2.5",
-                "smaFilterTimeframe": "H4",
-                "smaFilterPeriod": 14,
+                "supertrendTimeframe": "H4",
             },
         )
         invalid_settings = client.post(
@@ -1520,7 +1521,7 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
             headers=_auth_headers(client),
             json={
                 "pair": "EUR/USD",
-                "smaFilterTimeframe": "M15",
+                "supertrendTimeframe": "5m",
             },
         )
         gbp = client.post(
@@ -1541,22 +1542,20 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
         restored_gbp = restarted.get("/api/v1/account/risk/config?pair=GBP%2FUSD")
 
     assert default.json()["trailingProfitBufferPips"] == "2"
-    assert default.json()["smaFilterTimeframe"] == "H1"
-    assert default.json()["smaFilterPeriod"] == 9
+    assert default.json()["supertrendTimeframe"] == "H1"
+    assert "smaFilterTimeframe" not in default.json()
+    assert "smaFilterPeriod" not in default.json()
     assert eur.json()["trailingProfitBufferPips"] == "2"
-    assert eur.json()["smaFilterTimeframe"] == "H4"
-    assert eur.json()["smaFilterPeriod"] == 14
+    assert eur.json()["supertrendTimeframe"] == "H4"
     assert invalid_settings.status_code == 400
     assert gbp.json()["trailingProfitBufferPips"] == "2"
     assert global_save.json()["trailingProfitBufferPips"] == "4.25"
     assert eur_after_gbp_save.json()["trailingProfitBufferPips"] == "4.25"
     assert gbp_after_save.json()["trailingProfitBufferPips"] == "4.25"
-    assert gbp_after_save.json()["smaFilterTimeframe"] == "H1"
-    assert gbp_after_save.json()["smaFilterPeriod"] == 9
+    assert gbp_after_save.json()["supertrendTimeframe"] == "H1"
     assert restored_eur.json()["trailingProfitBufferPips"] == "4.25"
     assert restored_gbp.json()["trailingProfitBufferPips"] == "4.25"
-    assert restored_eur.json()["smaFilterTimeframe"] == "H4"
-    assert restored_eur.json()["smaFilterPeriod"] == 14
+    assert restored_eur.json()["supertrendTimeframe"] == "H4"
 
 
 def test_risk_default_side_allows_entries_and_preserves_operator_pause(tmp_path, monkeypatch):
@@ -1591,7 +1590,7 @@ def test_risk_default_side_allows_entries_and_preserves_operator_pause(tmp_path,
         assert reloaded_response.json()["side"] == "NONE"
 
 
-def test_sma_filter_endpoint_returns_chart_regions_for_selected_timeframe(
+def test_supertrend_endpoint_returns_chart_regions_for_selected_timeframe(
     tmp_path,
     monkeypatch,
 ):
@@ -1644,47 +1643,37 @@ def test_sma_filter_endpoint_returns_chart_regions_for_selected_timeframe(
             assert granularity == "H1"
             return [
                 SimpleNamespace(
-                    time="2026-01-01T09:00:00Z",
+                    time=(datetime(2025, 12, 31, 23, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
                     complete=True,
                     open=Decimal("10"),
                     high=Decimal("11"),
                     low=Decimal("9"),
                     close=Decimal("10"),
                     volume=0,
-                ),
-                SimpleNamespace(
-                    time="2026-01-01T10:00:00Z",
-                    complete=False,
-                    open=Decimal("99"),
-                    high=Decimal("100"),
-                    low=Decimal("99"),
-                    close=Decimal("99"),
-                    volume=0,
-                ),
+                )
+                for index in range(11)
             ]
 
     monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
-    with TestClient(create_app(tmp_path / "sma-filter.sqlite")) as client:
+    with TestClient(create_app(tmp_path / "supertrend-filter.sqlite")) as client:
         response = client.get(
-            "/api/v1/account/risk/sma-filter",
+            "/api/v1/account/risk/supertrend-filter",
             params={
                 "pair": "EUR/USD",
                 "timeframe": "15m",
                 "count": 1,
-                "filter_timeframe": "H1",
-                "sma_period": 1,
+                "supertrend_timeframe": "H1",
             },
         )
 
     assert response.status_code == 200, response.text
-    assert requests == [("EUR_USD", "M15", 1), ("EUR_USD", "H1", 4)]
+    assert requests == [("EUR_USD", "M15", 1), ("EUR_USD", "H1", 13)]
     assert response.json()["timeframe"] == "15m"
-    assert response.json()["filterTimeframe"] == "H1"
-    assert response.json()["smaPeriod"] == 1
+    assert response.json()["supertrendTimeframe"] == "H1"
+    assert response.json()["atrPeriod"] == 10
+    assert response.json()["multiplier"] == 3.0
     assert response.json()["currentSide"] == "LONG"
-    assert response.json()["points"][0]["sma"] == 10
-    assert response.json()["points"][0]["primarySmaLow"] == 10.5
-    assert response.json()["points"][0]["primarySmaHigh"] == 11
+    assert response.json()["points"][0]["supertrend"] == 4
     assert response.json()["zones"][0]["side"] == "LONG"
 
 
@@ -3638,7 +3627,7 @@ def test_near_peak_monitor_observes_cycle_gate_for_profitable_near_high_trades(
 
 
 @pytest.mark.parametrize("scenario", ["activate", "pause"])
-def test_account_trailing_monitor_responds_to_sma_direction_reversals(
+def test_account_trailing_monitor_responds_to_supertrend_direction_reversals(
     monkeypatch,
     tmp_path,
     scenario,
@@ -3723,9 +3712,13 @@ def test_account_trailing_monitor_responds_to_sma_direction_reversals(
                     SimpleNamespace(
                         time=(start + candle_step * index).isoformat(),
                         complete=True,
-                        high=Decimal("1.1010") if scenario == "activate" else Decimal("1.1000"),
-                        low=Decimal("1.0990") if scenario == "activate" else Decimal("1.0980"),
-                        close=Decimal("1.2") if scenario == "activate" else Decimal("1.0"),
+                        high=Decimal("1.1010"),
+                        low=Decimal("1.0990"),
+                        close=Decimal(
+                            "1.09"
+                            if scenario == "activate" and index == candle_count - 1
+                            else "1.1"
+                        ),
                     )
                     for index in range(candle_count)
                 ]
@@ -3768,8 +3761,7 @@ def test_account_trailing_monitor_responds_to_sma_direction_reversals(
             "EUR/USD": {
                 "pair": "EUR/USD",
                 "side": "AUTO",
-                "smaFilterTimeframe": "H1",
-                "smaFilterPeriod": 9,
+                "supertrendTimeframe": "H1",
             }
         }),
         encoding="utf-8",
@@ -3803,12 +3795,13 @@ def test_account_trailing_monitor_responds_to_sma_direction_reversals(
         lambda: settings,
     )
 
-    with TestClient(create_app(tmp_path / "directional-trailing.sqlite")):
+    trailing_app = create_app(tmp_path / "directional-trailing.sqlite")
+    with TestClient(trailing_app):
         deadline = time.monotonic() + 3
         while not modifications and time.monotonic() < deadline:
             time.sleep(0.01)
 
-    assert len(modifications) == 1
+    assert len(modifications) == 1, trailing_app.state.trailing_management_status
     assert modifications[0][0] == "manual-long"
     if scenario == "activate":
         assert modifications[0][1] is None
@@ -3826,7 +3819,7 @@ def test_account_trailing_monitor_responds_to_sma_direction_reversals(
     )
 
 
-def test_global_stop_loss_extends_once_when_sma_filter_is_neutral(
+def test_global_stop_loss_extends_once_when_supertrend_filter_is_neutral(
     monkeypatch,
     tmp_path,
 ):
@@ -3942,8 +3935,7 @@ def test_global_stop_loss_extends_once_when_sma_filter_is_neutral(
             "EUR/USD": {
                 "pair": "EUR/USD",
                 "side": "AUTO",
-                "smaFilterTimeframe": "H1",
-                "smaFilterPeriod": 9,
+                "supertrendTimeframe": "H1",
             }
         }),
         encoding="utf-8",
@@ -3978,7 +3970,7 @@ def test_global_stop_loss_extends_once_when_sma_filter_is_neutral(
     assert saved_trade_state["globalStopLossExtendedPips"] == "65"
 
 
-def test_non_auto_trailing_does_not_use_sma_filter_or_change_allowed_side(
+def test_non_auto_trailing_does_not_use_supertrend_filter_or_change_allowed_side(
     monkeypatch,
     tmp_path,
 ):

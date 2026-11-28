@@ -9,7 +9,7 @@ import {
   getBrokerPositions,
   getMarketQuote,
   getOrdersChart,
-  getSmaFilterAnalysis,
+  getSupertrendAnalysis,
   getRiskConfig,
   getRiskSummary,
   getPortfolioRiskConfig,
@@ -74,18 +74,6 @@ function displayedValues(priceText: string | null, reference: number, pipSize: n
     percent: `${(difference / reference * 100).toFixed(3)}%`,
     pips: Number.isFinite(pipSize) && pipSize > 0 ? (difference / pipSize).toFixed(1) : '—',
   }
-}
-
-function emaLast(values: number[], period: number): number {
-  if (values.length < period || values.some((value) => !Number.isFinite(value))) {
-    return Number.NaN
-  }
-  const multiplier = 2 / (period + 1)
-  let ema = values.slice(0, period).reduce((total, value) => total + value, 0) / period
-  for (let index = period; index < values.length; index += 1) {
-    ema += (values[index] - ema) * multiplier
-  }
-  return ema
 }
 
 function normalizePair(pair: string): string {
@@ -196,18 +184,6 @@ export function RiskPage() {
     refetchInterval: 30000,
     enabled: !setupQuery.isLoading && Boolean(selectedPair),
   })
-  const volatilityQuery = useQuery({
-    queryKey: ['risk-volatility', selectedPair],
-    queryFn: () => getOrdersChart(selectedPair, 'D', 30),
-    refetchInterval: 300000,
-    enabled: Boolean(selectedPair),
-  })
-  const hourlyVolatilityQuery = useQuery({
-    queryKey: ['risk-hourly-volatility', selectedPair],
-    queryFn: () => getOrdersChart(selectedPair, 'H1', 30),
-    refetchInterval: 60000,
-    enabled: Boolean(selectedPair),
-  })
   const quoteQuery = useQuery({
     queryKey: ['risk-live-quote', selectedPair],
     queryFn: () => getMarketQuote(selectedPair),
@@ -232,7 +208,7 @@ export function RiskPage() {
         queryKey: ['risk-config', savedConfig.pair],
       })
       await queryClient.invalidateQueries({
-        queryKey: ['risk-sma-filter', savedConfig.pair],
+        queryKey: ['risk-supertrend', savedConfig.pair],
       })
     },
   })
@@ -291,29 +267,25 @@ export function RiskPage() {
     const config = current[selectedPair] ?? form ?? configQuery.data
     return config ? { ...current, [selectedPair]: { ...config, [key]: value } } : current
   })
-  const smaFilterTimeframe = form?.smaFilterTimeframe ?? 'H1'
-  const smaFilterPeriod = form?.smaFilterPeriod ?? 9
-  const smaFilterQuery = useQuery({
-    queryKey: ['risk-sma-filter', selectedPair, timeframe, countMultiplier, smaFilterTimeframe, smaFilterPeriod],
-    queryFn: () => getSmaFilterAnalysis(
+  const supertrendTimeframe = form?.supertrendTimeframe ?? 'H1'
+  const supertrendQuery = useQuery({
+    queryKey: ['risk-supertrend', selectedPair, timeframe, countMultiplier, supertrendTimeframe],
+    queryFn: () => getSupertrendAnalysis(
       selectedPair,
       timeframe,
       chartCandleCount(countMultiplier),
-      smaFilterTimeframe,
-      smaFilterPeriod,
+      supertrendTimeframe,
     ),
     enabled: Boolean(selectedPair && form),
     refetchInterval: 60000,
     staleTime: 15000,
     retry: false,
   })
-  const smaFilterAnalysisMatchesDraft = smaFilterQuery.data !== undefined
-    && normalizeTimeframe(smaFilterQuery.data.timeframe) === normalizeTimeframe(timeframe)
-    && smaFilterQuery.data.filterTimeframe === smaFilterTimeframe
-    && smaFilterQuery.data.smaPeriod === smaFilterPeriod
-  const smaFilterSettingsUnsaved = Boolean(pairConfig && form
-    && (pairConfig.smaFilterTimeframe !== form.smaFilterTimeframe
-      || pairConfig.smaFilterPeriod !== form.smaFilterPeriod))
+  const supertrendAnalysisMatchesDraft = supertrendQuery.data !== undefined
+    && normalizeTimeframe(supertrendQuery.data.timeframe) === normalizeTimeframe(timeframe)
+    && supertrendQuery.data.supertrendTimeframe === supertrendTimeframe
+  const supertrendSettingsUnsaved = Boolean(pairConfig && form
+    && pairConfig.supertrendTimeframe !== form.supertrendTimeframe)
   const trades = useMemo(
     () => (positionsQuery.data?.open ?? []).filter((trade) => normalizePair(trade.symbol) === normalizePair(selectedPair)),
     [selectedPair, positionsQuery.data?.open],
@@ -434,61 +406,7 @@ export function RiskPage() {
   const takeProfitValues = displayedValues(takeProfitPrice, protectionReference, pipSize, precision)
   const averageValues = displayedValues(averagePrice, averageReference, pipSize, precision)
   const trailingDistance = convertTrailingStopPipsToDistance(trailingStopPips, pipSize, precision)
-  const volatilityCandles = volatilityQuery.data?.candles
-    .filter((candle) => candle.complete !== false)
-    .slice(-7) ?? []
-  const volatilityHigh = volatilityCandles.length ? Math.max(...volatilityCandles.map((candle) => candle.high)) : Number.NaN
-  const volatilityLow = volatilityCandles.length ? Math.min(...volatilityCandles.map((candle) => candle.low)) : Number.NaN
   const latestPrice = quote ? (Number(quote.bid) + Number(quote.ask)) / 2 : Number.NaN
-  const volatilityRange = volatilityHigh - volatilityLow
-  const pricePositionPercent = Number.isFinite(latestPrice)
-    && Number.isFinite(volatilityLow)
-    && Number.isFinite(volatilityHigh)
-    && volatilityRange > 0
-    ? (latestPrice - volatilityLow) / volatilityRange * 100
-    : Number.NaN
-  const rangeMarkerPosition = Number.isFinite(pricePositionPercent)
-    ? Math.min(100, Math.max(0, pricePositionPercent))
-    : 0
-  const rangeLabelPosition = Math.min(92, Math.max(8, rangeMarkerPosition))
-  const priceRangeStatus = Number.isFinite(pricePositionPercent)
-    ? pricePositionPercent < 0
-      ? 'Below 7-day low'
-      : pricePositionPercent > 100
-        ? 'Above 7-day high'
-        : 'Inside 7-day range'
-    : 'Price/range unavailable'
-  const volatilityPercent = Number.isFinite(volatilityHigh) && Number.isFinite(volatilityLow) && volatilityLow > 0
-    ? (volatilityHigh - volatilityLow) / volatilityLow * 100
-    : Number.NaN
-  const hourlyCandles = hourlyVolatilityQuery.data?.candles
-    .filter((candle) => candle.complete !== false) ?? []
-  const hourlyEmaHigh = emaLast(hourlyCandles.map((candle) => candle.high), 4)
-  const hourlyEmaLow = emaLast(hourlyCandles.map((candle) => candle.low), 4)
-  const hourlyBandWidth = hourlyEmaHigh - hourlyEmaLow
-  const hourlyPositionPercent = Number.isFinite(latestPrice)
-    && Number.isFinite(hourlyEmaLow)
-    && Number.isFinite(hourlyEmaHigh)
-    && hourlyBandWidth > 0
-    ? (latestPrice - hourlyEmaLow) / hourlyBandWidth * 100
-    : Number.NaN
-  const hourlyMarkerPosition = Number.isFinite(hourlyPositionPercent)
-    ? Math.min(100, Math.max(0, hourlyPositionPercent))
-    : 0
-  const hourlyLabelPosition = Math.min(92, Math.max(8, hourlyMarkerPosition))
-  const hourlyPriceStatus = Number.isFinite(hourlyPositionPercent)
-    ? hourlyPositionPercent < 0
-      ? 'Below EMA(4) low'
-      : hourlyPositionPercent > 100
-        ? 'Above EMA(4) high'
-        : 'Inside EMA(4) range'
-    : 'Live price unavailable'
-  const hourlyVolatilityPercent = Number.isFinite(hourlyEmaHigh)
-    && Number.isFinite(hourlyEmaLow)
-    && hourlyEmaLow > 0
-    && hourlyBandWidth > 0
-    ? hourlyBandWidth / hourlyEmaLow * 100
-    : Number.NaN
   const pairProfitLoss = trades.reduce((total, trade) => total + Number(trade.pnl || 0), 0)
   const accountCurrency = positionsQuery.data?.accountCurrency ?? quote?.accountCurrency ?? ''
   const getTradeActionDisabledMessage = (isPending: boolean): string | null => {
@@ -783,7 +701,7 @@ export function RiskPage() {
                 </span>
               </label>
               <p className="portfolio-risk-global-stop-note">
-                When enabled, the default is 50 pips. If a trade comes within 10 pips of this stop while the SMA filter approves its direction or is neutral, it is extended once by 15 pips.
+                When enabled, the default is 50 pips. If a trade comes within 10 pips of this stop while the Supertrend filter approves its direction or is neutral, it is extended once by 15 pips.
               </p>
             </section>
             <div className="portfolio-risk-control portfolio-risk-price-control">
@@ -941,34 +859,30 @@ export function RiskPage() {
         <div className="chart-controls risk-click-controls"><button type="button" className={`risk-guide-stop${selection === 'stopLoss' ? ' selected' : ''}`} onClick={() => setSelection('stopLoss')}>🛑 Set stop loss</button><button type="button" className={`risk-guide-target${selection === 'takeProfit' ? ' selected' : ''}`} onClick={() => setSelection('takeProfit')}>🎯 Set take profit</button><button type="button" className={`risk-guide-average${selection === 'averageEntry' ? ' selected' : ''}`} onClick={() => setSelection('averageEntry')}>⚖️ Set average entry</button></div>
         {chartQuery.isLoading && <p>Loading OANDA chart…</p>}
         {chartQuery.isError && <p role="alert">{chartQuery.error instanceof Error ? chartQuery.error.message : 'Risk chart data unavailable from OANDA.'}</p>}
-        {form && smaFilterQuery.isLoading && <p className="risk-helper" role="status">Loading completed candles for the SMA filter…</p>}
-        {form && smaFilterQuery.isError && <p className="risk-helper risk-trade-status--error" role="alert">{smaFilterQuery.error instanceof Error ? smaFilterQuery.error.message : 'SMA filter analysis is unavailable.'}</p>}
+        {form && supertrendQuery.isLoading && <p className="risk-helper" role="status">Loading completed candles for Supertrend…</p>}
+        {form && supertrendQuery.isError && <p className="risk-helper risk-trade-status--error" role="alert">{supertrendQuery.error instanceof Error ? supertrendQuery.error.message : 'Supertrend analysis is unavailable.'}</p>}
         {chartQuery.data && <ForexChart
           data={chartQuery.data}
           activePriceGuide={selection ?? undefined}
           priceGuides={priceGuides}
-          smaFilter={form
+          supertrend={form
             ? {
-              timeframe: smaFilterTimeframe,
-              period: smaFilterPeriod,
-              currentSma: smaFilterAnalysisMatchesDraft ? smaFilterQuery.data?.currentSma ?? null : null,
-              currentPrimarySmaLow: smaFilterAnalysisMatchesDraft ? smaFilterQuery.data?.currentPrimarySmaLow ?? null : null,
-              currentPrimarySmaHigh: smaFilterAnalysisMatchesDraft ? smaFilterQuery.data?.currentPrimarySmaHigh ?? null : null,
-              currentSide: smaFilterAnalysisMatchesDraft ? smaFilterQuery.data?.currentSide ?? 'NEUTRAL' : 'NEUTRAL',
-              points: smaFilterAnalysisMatchesDraft ? smaFilterQuery.data?.points ?? [] : [],
-              zones: smaFilterAnalysisMatchesDraft ? smaFilterQuery.data?.zones ?? [] : [],
+              timeframe: supertrendTimeframe,
+              atrPeriod: supertrendQuery.data?.atrPeriod ?? 10,
+              multiplier: supertrendQuery.data?.multiplier ?? 3,
+              currentSupertrend: supertrendAnalysisMatchesDraft ? supertrendQuery.data?.currentSupertrend ?? null : null,
+              currentSide: supertrendAnalysisMatchesDraft ? supertrendQuery.data?.currentSide ?? 'NEUTRAL' : 'NEUTRAL',
+              points: supertrendAnalysisMatchesDraft ? supertrendQuery.data?.points ?? [] : [],
+              zones: supertrendAnalysisMatchesDraft ? supertrendQuery.data?.zones ?? [] : [],
             }
             : undefined}
-          onSmaFilterTimeframeChange={form
-            ? (value) => update('smaFilterTimeframe', value)
-            : undefined}
-          onSmaFilterPeriodChange={form
-            ? (value) => update('smaFilterPeriod', value)
+          onSupertrendTimeframeChange={form
+            ? (value) => update('supertrendTimeframe', value)
             : undefined}
           height={546}
           onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)}
         />}
-        {smaFilterSettingsUnsaved && <small className="sma-filter-unsaved" role="status">SMA settings are not saved yet. Save the Risk policy to persist them; they gate automatic entries when Allowed side is SMA-filtered.</small>}
+        {supertrendSettingsUnsaved && <small className="supertrend-unsaved" role="status">Supertrend timeframe is not saved yet. Save the Risk policy to persist it; it gates automatic entries when Allowed side is Supertrend-filtered.</small>}
         </>}
       </section>
 
@@ -1081,7 +995,7 @@ export function RiskPage() {
                     { value: 'LONG', label: 'Long only', icon: '🟢', detail: 'Buy / LONG' },
                     { value: 'SHORT', label: 'Short only', icon: '🔴', detail: 'Sell / SHORT' },
                     { value: 'NONE', label: 'Pause entries', icon: '⏸️', detail: 'No new trades' },
-                    { value: 'AUTO', label: 'SMA-filtered', icon: '🧭', detail: 'Higher-timeframe SMA' },
+                    { value: 'AUTO', label: 'Supertrend-filtered', icon: '🧭', detail: 'Supertrend direction' },
                   ] as const).map((option) => (
                     <button
                       key={option.value}
@@ -1098,32 +1012,30 @@ export function RiskPage() {
                   ))}
                 </div>
               </fieldset>
-              {form.side === 'AUTO' && <section className="sma-filter-settings" aria-label="Higher-timeframe SMA filter settings">
-                <div className="sma-filter-settings-heading">
-                  <strong>Higher-timeframe SMA filter</strong>
-                  <small>For each primary chart candle, compare the selected-timeframe close SMA with the same-period primary low/high SMAs: LONG below the low SMA, SHORT above the high SMA, otherwise NEUTRAL. NEUTRAL or opposite-direction signals are blocked.</small>
+              {form.side === 'AUTO' && <section className="supertrend-settings" aria-label="Supertrend filter settings">
+                <div className="supertrend-settings-heading">
+                  <strong>Supertrend direction filter</strong>
+                  <small>Uses the standard Supertrend (ATR 10, multiplier 3). Uptrend approves LONG, downtrend approves SHORT, and unavailable warm-up history is neutral.</small>
                 </div>
-                <div className="sma-filter-settings-fields">
+                <div className="supertrend-settings-fields">
                   <label className="field-block">
-                    <span>SMA timeframe</span>
-                    <select value={smaFilterTimeframe} onChange={(event) => update('smaFilterTimeframe', event.target.value as RiskConfig['smaFilterTimeframe'])}>
-                      <option value="D">1 day</option>
-                      <option value="H4">4 hours</option>
+                    <span>Supertrend timeframe</span>
+                    <select value={supertrendTimeframe} onChange={(event) => update('supertrendTimeframe', event.target.value as RiskConfig['supertrendTimeframe'])}>
+                      <option value="M15">15 minutes</option>
+                      <option value="M30">30 minutes</option>
                       <option value="H1">1 hour</option>
+                      <option value="H4">4 hours</option>
+                      <option value="H12">12 hours</option>
+                      <option value="D">1 day</option>
+                      <option value="W">1 week</option>
+                      <option value="M">1 month</option>
                     </select>
                   </label>
-                  <label className="field-block">
-                    <span>SMA period</span>
-                    <input type="number" min="1" max="500" step="1" value={smaFilterPeriod} onChange={(event) => {
-                      const value = Number(event.target.value)
-                      if (Number.isInteger(value) && value >= 1 && value <= 500) update('smaFilterPeriod', value)
-                    }} />
-                  </label>
                 </div>
-                {smaFilterSettingsUnsaved && <small className="sma-filter-unsaved" role="status">SMA settings are not saved yet. Save the Risk policy to apply them to automatic entries.</small>}
+                {supertrendSettingsUnsaved && <small className="supertrend-unsaved" role="status">Supertrend timeframe is not saved yet. Save the Risk policy to apply it to automatic entries.</small>}
               </section>}
             </div>
-            <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. Exposure and direction limits apply before an automatic order. Open-trade trailing is managed independently of approved Hyperopt settings for all OANDA open trades. Profit trailing uses the account-wide activation and gap settings; loss-side trailing also requires the pair's SMA filter to be set to AUTO and approve the direction opposite to the trade.</p>
+            <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. Exposure and direction limits apply before an automatic order. Open-trade trailing is managed independently of approved Hyperopt settings for all OANDA open trades. Profit trailing uses the account-wide activation and gap settings; loss-side trailing also requires the pair's Supertrend filter to be set to AUTO and approve the direction opposite to the trade.</p>
             <section className="risk-margin-panel" aria-label="OANDA margin usage">
               <div className="risk-margin-heading">
                 <div><span>Account margin</span><small>Live OANDA account · {quote?.accountCurrency ?? '—'}</small></div>
@@ -1180,87 +1092,6 @@ export function RiskPage() {
         <div className="panel risk-parent-panel risk-parent-panel--market">
           <div className="panel-header compact"><div><p className="eyebrow">📊 MARKET &amp; EXECUTION</p><h3>Market data &amp; trade actions</h3></div></div>
           <div className="risk-parent-stack">
-              <div className="panel risk-child-panel risk-child-panel--market">
-                <div className="panel-header compact"><div><p className="eyebrow">🌡️ MARKET RANGE · OANDA</p><h3>Daily volatility estimate</h3></div><span className="pill neutral">D1 · 7 days</span></div>
-                {volatilityQuery.isLoading && <p>Loading daily candles from OANDA…</p>}
-                {volatilityQuery.isError && <p role="alert">{volatilityQuery.error instanceof Error ? volatilityQuery.error.message : 'Daily OANDA candles unavailable.'}</p>}
-                {!volatilityQuery.isLoading && !volatilityQuery.isError && (Number.isFinite(volatilityPercent)
-                  ? <>
-                    <div
-                      className="volatility-range-visual"
-                      role="meter"
-                      aria-label={`${selectedPair} latest price relative to its seven-day high and low`}
-                      aria-valuemin={volatilityLow}
-                      aria-valuemax={volatilityHigh}
-                      aria-valuenow={Number.isFinite(latestPrice)
-                        ? Math.min(volatilityHigh, Math.max(volatilityLow, latestPrice))
-                        : undefined}
-                      aria-valuetext={`${Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}; ${Number.isFinite(latestPrice) ? `${rangeMarkerPosition.toFixed(1)}% of range` : 'Range position unavailable'}; ${priceRangeStatus}`}
-                    >
-                      <strong className="volatility-range-price" style={{ left: `${rangeLabelPosition}%` }}>
-                        {Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}
-                      </strong>
-                      <div className="volatility-range-track">
-                        <span className="volatility-range-midpoint" />
-                        {Number.isFinite(latestPrice) && <span className="volatility-range-marker" style={{ left: `${rangeMarkerPosition}%` }} />}
-                      </div>
-                      <div className="volatility-range-labels risk-volatility-range-labels">
-                        <span><strong>0%</strong><small>7-day low · {volatilityLow.toFixed(precision)}</small></span>
-                        <span><strong>100%</strong><small>7-day high · {volatilityHigh.toFixed(precision)}</small></span>
-                      </div>
-                      <small className={`volatility-range-status ${pricePositionPercent < 0 || pricePositionPercent > 100 ? 'outside' : ''}`}>
-                        {priceRangeStatus} · {Number.isFinite(latestPrice) ? `${rangeMarkerPosition.toFixed(1)}% of range` : 'Range position unavailable'}
-                      </small>
-                    </div>
-                    <div className="risk-summary"><div><span>High-low range</span><strong>{volatilityPercent.toFixed(2)}%</strong></div><div><span>Daily candles</span><strong>{volatilityCandles.length} / 7</strong></div></div>
-                  </>
-                  : <p>Not enough OANDA daily candles to calculate the 7-day range.</p>)}
-              </div>
-
-              <div className="panel risk-child-panel risk-child-panel--market">
-                <div className="panel-header compact">
-                  <div><p className="eyebrow">🌡️ MARKET RANGE · OANDA</p><h3>Hourly volatility estimate</h3></div>
-                  <span className="pill neutral">H1 · EMA(4)</span>
-                </div>
-                {hourlyVolatilityQuery.isLoading && <p>Loading hourly candles from OANDA…</p>}
-                {hourlyVolatilityQuery.isError && <p role="alert">{hourlyVolatilityQuery.error instanceof Error ? hourlyVolatilityQuery.error.message : 'Hourly OANDA candles unavailable.'}</p>}
-                {!hourlyVolatilityQuery.isLoading && !hourlyVolatilityQuery.isError && (Number.isFinite(hourlyVolatilityPercent)
-                  ? <>
-                    <div
-                      className="volatility-range-visual hourly-range-visual"
-                      role="meter"
-                      aria-label={`${selectedPair} live price relative to its one-hour EMA(4) high and low`}
-                      aria-valuemin={hourlyEmaLow}
-                      aria-valuemax={hourlyEmaHigh}
-                      aria-valuenow={Number.isFinite(latestPrice)
-                        ? Math.min(hourlyEmaHigh, Math.max(hourlyEmaLow, latestPrice))
-                        : undefined}
-                      aria-valuetext={`${Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}; ${Number.isFinite(latestPrice) ? `${hourlyMarkerPosition.toFixed(1)}% of range` : 'Range position unavailable'}; ${hourlyPriceStatus}`}
-                    >
-                      <strong className="volatility-range-price" style={{ left: `${hourlyLabelPosition}%` }}>
-                        {Number.isFinite(latestPrice) ? latestPrice.toFixed(precision) : 'Price unavailable'}
-                      </strong>
-                      <div className="volatility-range-track">
-                        <span className="volatility-range-midpoint" />
-                        {Number.isFinite(latestPrice) && <span className="volatility-range-marker" style={{ left: `${hourlyMarkerPosition}%` }} />}
-                      </div>
-                      <div className="volatility-range-labels risk-volatility-range-labels">
-                        <span><strong>0%</strong><small>EMA(4) low · {hourlyEmaLow.toFixed(precision)}</small></span>
-                        <span><strong>100%</strong><small>EMA(4) high · {hourlyEmaHigh.toFixed(precision)}</small></span>
-                      </div>
-                      <small className={`volatility-range-status ${hourlyPositionPercent < 0 || hourlyPositionPercent > 100 ? 'outside' : ''}`}>
-                        {hourlyPriceStatus} · {Number.isFinite(latestPrice) ? `${hourlyMarkerPosition.toFixed(1)}% of range` : 'Range position unavailable'}
-                      </small>
-                    </div>
-                    <div className="risk-summary">
-                      <div><span>EMA band width</span><strong>{hourlyVolatilityPercent.toFixed(3)}%</strong></div>
-                      <div><span>Hourly candles</span><strong>{hourlyCandles.length} / 30</strong></div>
-                    </div>
-                    <small className="hourly-range-note">EMA boundaries use H1 candle highs and lows; the marker uses the live OANDA midpoint.</small>
-                  </>
-                  : <p>Not enough valid hourly OANDA candles to calculate the EMA(4) range.</p>)}
-              </div>
-
               <div className="panel risk-child-panel risk-child-panel--average">
                 <div className="panel-header compact">
                   <div><p className="eyebrow">➕ POST-TRADE · AVERAGE ENTRY</p><h3>Place average-entry limit on OANDA</h3></div>

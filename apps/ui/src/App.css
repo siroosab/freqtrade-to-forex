@@ -868,7 +868,7 @@
   font-size: 0.66rem;
 }
 
-.sma-filter-settings {
+.supertrend-settings {
   display: grid;
   grid-column: 1 / -1;
   gap: 12px;
@@ -879,35 +879,35 @@
   background: rgba(2, 12, 12, 0.32);
 }
 
-.sma-filter-settings-heading,
-.sma-filter-chart-heading {
+.supertrend-settings-heading,
+.supertrend-chart-heading {
   display: grid;
   gap: 4px;
 }
 
-.sma-filter-settings-heading strong,
-.sma-filter-chart-heading strong {
+.supertrend-settings-heading strong,
+.supertrend-chart-heading strong {
   color: #dbeafe;
   font-size: 0.82rem;
 }
 
-.sma-filter-settings-heading small,
-.sma-filter-chart-heading small,
-.sma-filter-unsaved {
+.supertrend-settings-heading small,
+.supertrend-chart-heading small,
+.supertrend-unsaved {
   color: #a7b3c5;
   font-size: 0.74rem;
   line-height: 1.5;
 }
 
-.sma-filter-settings-fields {
+.supertrend-settings-fields {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 
-.sma-filter-chart-controls {
+.supertrend-chart-controls {
   display: grid;
-  grid-template-columns: minmax(210px, 1.6fr) repeat(2, minmax(130px, 0.8fr)) auto;
+  grid-template-columns: minmax(210px, 1.6fr) minmax(130px, 0.8fr) auto;
   align-items: end;
   gap: 12px;
   flex: 1 1 100%;
@@ -919,32 +919,24 @@
   background: rgba(2, 12, 12, 0.3);
 }
 
-.sma-filter-chart-controls .field-block {
+.supertrend-chart-controls .field-block {
   min-width: 0;
   margin: 0;
 }
 
-.sma-filter-current {
+.supertrend-current {
   align-self: center;
   color: #fcd34d;
   font-size: 0.78rem;
   white-space: nowrap;
 }
 
-.sma-filter-current.long { color: #6ee7b7; }
-.sma-filter-current.short { color: #fda4af; }
-.sma-filter-current.neutral { color: #fcd34d; }
+.supertrend-current.long { color: #6ee7b7; }
+.supertrend-current.short { color: #fda4af; }
+.supertrend-current.neutral { color: #fcd34d; }
 
-.legend-line.sma-filter-line {
-  border-top: 2px solid #c084fc;
-}
-
-.legend-line.sma-primary-low-line {
-  border-top: 2px dashed #22d3ee;
-}
-
-.legend-line.sma-primary-high-line {
-  border-top: 2px dashed #fb923c;
+.legend-line.supertrend-line {
+  border-top: 2px solid #34d399;
 }
 
 .risk-margin-panel {
@@ -3805,22 +3797,6 @@
   text-align: right;
 }
 
-.risk-volatility-range-labels > span {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.risk-volatility-range-labels strong {
-  color: #e2e8f0;
-  font-variant-numeric: tabular-nums;
-}
-
-.risk-volatility-range-labels small {
-  color: inherit;
-  font-size: inherit;
-}
-
 .volatility-range-status {
   display: block;
   margin-top: 8px;
@@ -3831,24 +3807,6 @@
 
 .volatility-range-status.outside {
   color: #fcd34d;
-}
-
-.hourly-range-visual .volatility-range-price {
-  border-color: rgba(52, 211, 153, 0.5);
-  color: #d1fae5;
-  background: #064e3b;
-  font-variant-numeric: tabular-nums;
-}
-
-.hourly-range-visual .volatility-range-track {
-  background: linear-gradient(90deg, rgba(96, 165, 250, 0.72), rgba(52, 211, 153, 0.72));
-}
-
-.hourly-range-note {
-  display: block;
-  margin-top: 10px;
-  color: #94a3b8;
-  line-height: 1.5;
 }
 
 .risk-click-controls {
@@ -9617,7 +9575,7 @@
 .dashboard-risk-stop-banner.armed { color:#4ade80; background:rgba(16,185,129,.08); }.dashboard-risk-stop-banner.stopped { color:#fb7185; background:rgba(190,24,93,.12); border-color:rgba(251,113,133,.25); }
 .dashboard-risk-stop-banner strong { color:#cbd5e1; font-size:.78rem; }
 @media(max-width:760px){ .portfolio-risk-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.portfolio-risk-metric:nth-child(odd){border-left:0}.portfolio-risk-metric:nth-child(n+3){border-top:1px solid rgba(148,163,184,.1)}.portfolio-risk-settings-strip{grid-template-columns:repeat(3,minmax(0,1fr))}.portfolio-risk-global-stop-control{grid-template-columns:repeat(2,minmax(0,1fr))}.portfolio-risk-correlation-control{grid-template-columns:repeat(2,minmax(0,1fr))}.portfolio-risk-global-stop-intro{grid-column:1 / -1} }
-@media(max-width:560px){ .portfolio-risk-controls{grid-template-columns:1fr}.portfolio-risk-global-stop-control,.portfolio-risk-correlation-control{grid-template-columns:minmax(0,1fr)}.portfolio-risk-global-stop-intro,.portfolio-risk-global-stop-note{grid-column:auto}.portfolio-risk-stop-banner,.dashboard-risk-stop-banner{flex-direction:column}.sma-filter-settings-fields,.sma-filter-chart-controls{grid-template-columns:minmax(0,1fr)} }
+@media(max-width:560px){ .portfolio-risk-controls{grid-template-columns:1fr}.portfolio-risk-global-stop-control,.portfolio-risk-correlation-control{grid-template-columns:minmax(0,1fr)}.portfolio-risk-global-stop-intro,.portfolio-risk-global-stop-note{grid-column:auto}.portfolio-risk-stop-banner,.dashboard-risk-stop-banner{flex-direction:column}.supertrend-settings-fields,.supertrend-chart-controls{grid-template-columns:minmax(0,1fr)} }
 
 /* Hyperopt strategy analytics dashboard */
 .hyperopt-dashboard-page {

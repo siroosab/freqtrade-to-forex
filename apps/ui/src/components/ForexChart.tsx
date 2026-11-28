@@ -14,17 +14,15 @@ type ChartSignal = {
   repeat?: boolean
 }
 type ChartTrade = { time?: string; createdAt?: string; side: 'BUY' | 'SELL'; price?: number; pnl?: string; source?: string; markerType: 'entry' | 'exit' }
-type ChartSmaFilterZone = {
+type ChartSupertrendZone = {
   side: 'LONG' | 'SHORT' | 'NEUTRAL'
   startTime: string
   endTime: string
 }
-type ChartSmaFilterPoint = {
+type ChartSupertrendPoint = {
   time: string
   endTime: string
-  sma: number | null
-  primarySmaLow: number | null
-  primarySmaHigh: number | null
+  supertrend: number | null
   side: 'LONG' | 'SHORT' | 'NEUTRAL'
 }
 export type StrategyChartIndicator = { panel: 'overlay' | 'lower'; values: Array<number | null> }
@@ -79,9 +77,8 @@ export function ForexChart({
   selectedIndicators = [],
   large = false,
   priceGuides = [],
-  smaFilter,
-  onSmaFilterTimeframeChange,
-  onSmaFilterPeriodChange,
+  supertrend,
+  onSupertrendTimeframeChange,
   activePriceGuide,
   onPriceGuideChange,
   height: chartHeight,
@@ -91,18 +88,16 @@ export function ForexChart({
   selectedIndicators?: string[]
   large?: boolean
   priceGuides?: PriceGuide[]
-  smaFilter?: {
-    timeframe: 'H1' | 'H4' | 'D'
-    period: number
-    currentSma: number | null
-    currentPrimarySmaLow: number | null
-    currentPrimarySmaHigh: number | null
+  supertrend?: {
+    timeframe: 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M'
+    atrPeriod: number
+    multiplier: number
+    currentSupertrend: number | null
     currentSide: 'LONG' | 'SHORT' | 'NEUTRAL'
-    points: ChartSmaFilterPoint[]
-    zones: ChartSmaFilterZone[]
+    points: ChartSupertrendPoint[]
+    zones: ChartSupertrendZone[]
   }
-  onSmaFilterTimeframeChange?: (timeframe: 'H1' | 'H4' | 'D') => void
-  onSmaFilterPeriodChange?: (period: number) => void
+  onSupertrendTimeframeChange?: (timeframe: 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M') => void
   activePriceGuide?: string
   onPriceGuideChange?: (id: string, price: number) => void
   height?: number
@@ -112,7 +107,7 @@ export function ForexChart({
   const padding = 28
   const plotRight = width - 78
   const plotWidth = plotRight - padding
-  const [visible, setVisible] = useState({ candles: true, close: false, ema20: false, ema50: false, ema100: false, smaFilter: true, smaPrimaryLow: true, smaPrimaryHigh: true, buy: false, sell: false, exitLong: false, exitShort: false, trades: false })
+  const [visible, setVisible] = useState({ candles: true, close: false, ema20: false, ema50: false, ema100: false, supertrend: true, buy: false, sell: false, exitLong: false, exitShort: false, trades: false })
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
   const [zoomLevel, setZoomLevel] = useState(0)
   const [panOffset, setPanOffset] = useState(0)
@@ -140,23 +135,21 @@ export function ForexChart({
     const closes = data.candles.map((candle) => candle.close)
     const visibleCandles = data.candles.slice(visibleStartIndex, visibleEndIndex + 1)
     const values = visibleCandles.flatMap((candle) => [candle.high, candle.low])
-    const filterValuesByTime = new Map(
-      (smaFilter?.points ?? []).map((point) => [Date.parse(point.time), point.sma]),
+    const supertrendPointsByTime = new Map(
+      (supertrend?.points ?? []).map((point) => [Date.parse(point.time), point]),
     )
-    const primarySmaLowByTime = new Map(
-      (smaFilter?.points ?? []).map((point) => [Date.parse(point.time), point.primarySmaLow]),
-    )
-    const primarySmaHighByTime = new Map(
-      (smaFilter?.points ?? []).map((point) => [Date.parse(point.time), point.primarySmaHigh]),
-    )
-    const smaValues = data.candles.map((candle) => (
-      filterValuesByTime.get(Date.parse(candle.time)) ?? null
+    const supertrendValues = data.candles.map((candle) => (
+      supertrendPointsByTime.get(Date.parse(candle.time))?.supertrend ?? null
     ))
-    const primarySmaLowValues = data.candles.map((candle) => (
-      primarySmaLowByTime.get(Date.parse(candle.time)) ?? null
+    const supertrendLongValues = supertrendValues.map((value, index) => (
+      supertrendPointsByTime.get(Date.parse(data.candles[index].time))?.side === 'LONG'
+        ? value
+        : null
     ))
-    const primarySmaHighValues = data.candles.map((candle) => (
-      primarySmaHighByTime.get(Date.parse(candle.time)) ?? null
+    const supertrendShortValues = supertrendValues.map((value, index) => (
+      supertrendPointsByTime.get(Date.parse(data.candles[index].time))?.side === 'SHORT'
+        ? value
+        : null
     ))
     const ema20 = data.indicators.ema.length === closes.length ? data.indicators.ema : ChartIndicatorSet.ema(closes, 20)
     const ema50 = ChartIndicatorSet.ema(closes, 50)
@@ -192,16 +185,8 @@ export function ForexChart({
       ...(visible.ema20 ? ema20.slice(visibleStartIndex, visibleEndIndex + 1) : []),
       ...(visible.ema50 ? ema50.slice(visibleStartIndex, visibleEndIndex + 1) : []),
       ...(visible.ema100 ? ema100.slice(visibleStartIndex, visibleEndIndex + 1) : []),
-      ...(visible.smaFilter
-        ? smaValues.slice(visibleStartIndex, visibleEndIndex + 1)
-          .filter((value): value is number => value !== null && Number.isFinite(value))
-        : []),
-      ...(visible.smaPrimaryLow
-        ? primarySmaLowValues.slice(visibleStartIndex, visibleEndIndex + 1)
-          .filter((value): value is number => value !== null && Number.isFinite(value))
-        : []),
-      ...(visible.smaPrimaryHigh
-        ? primarySmaHighValues.slice(visibleStartIndex, visibleEndIndex + 1)
+      ...(visible.supertrend
+        ? supertrendValues.slice(visibleStartIndex, visibleEndIndex + 1)
           .filter((value): value is number => value !== null && Number.isFinite(value))
         : []),
       ...overlaySeries.flatMap((indicator) => indicator.values.slice(visibleStartIndex, visibleEndIndex + 1).filter((value): value is number => value !== null && Number.isFinite(value))),
@@ -268,12 +253,12 @@ export function ForexChart({
         isRsi,
       }]
     })
-    return { line, ema20, ema50, ema100, smaValues, primarySmaLowValues, primarySmaHighValues, signalMarkers, tradeMarkers, scaleX, scaleY, priceAtY, percentageTicks, min, max, candleWidth, overlaySeries, lowerPanels, nearestCandleIndex }
-  }, [data, height, plotWidth, selectedIndicators, smaFilter, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex])
+    return { line, ema20, ema50, ema100, supertrendLongValues, supertrendShortValues, signalMarkers, tradeMarkers, scaleX, scaleY, priceAtY, percentageTicks, min, max, candleWidth, overlaySeries, lowerPanels, nearestCandleIndex }
+  }, [data, height, plotWidth, selectedIndicators, supertrend, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex])
 
   const hoveredCandle = hoveredIndex === null ? null : data.candles[hoveredIndex]
-  const hoveredSmaPoint = hoveredCandle
-    ? smaFilter?.points.find((point) => Date.parse(point.time) === Date.parse(hoveredCandle.time))
+  const hoveredSupertrendPoint = hoveredCandle
+    ? supertrend?.points.find((point) => Date.parse(point.time) === Date.parse(hoveredCandle.time))
     : undefined
   const hoveredSignal = hoveredCandle ? data.signals.find((signal) => signal.time === hoveredCandle.time) : undefined
   const hoveredIndicatorValues = hoveredIndex === null
@@ -327,7 +312,7 @@ export function ForexChart({
     const index = visibleStartIndex + Math.round(((chartX - padding) / plotWidth) * Math.max(visibleEndIndex - visibleStartIndex, 1))
     setHoveredIndex(Math.max(visibleStartIndex, Math.min(visibleEndIndex, index)))
   }
-  const visibleZoneBounds = (zone: ChartSmaFilterZone) => {
+  const visibleZoneBounds = (zone: ChartSupertrendZone) => {
     const startTime = Date.parse(zone.startTime)
     const endTime = Date.parse(zone.endTime)
     const firstVisibleTime = Date.parse(data.candles[visibleStartIndex]?.time ?? '')
@@ -375,7 +360,7 @@ export function ForexChart({
         </div>
       </div>
       <div className="forex-chart-stage">
-        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${smaFilter ? '. Green bands indicate LONG, red bands indicate SHORT, amber bands indicate NEUTRAL. The SMA lines show higher-timeframe close and primary-timeframe low/high averages.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
+        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${supertrend ? '. Green bands indicate LONG, red bands indicate SHORT, amber bands indicate NEUTRAL, and the Supertrend line shows the selected timeframe direction.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
           if (event.button !== 0 || isReferenceDragging.current) return
           suppressClick.current = false
           const position = pointerPosition(event.currentTarget, event.clientX, event.clientY)
@@ -421,7 +406,7 @@ export function ForexChart({
           }
           if (!isReferenceDragging.current && hoveredCandle) onPriceSelect?.(hoveredCandle.close)
         }} onPointerLeave={() => { if (!isReferenceDragging.current && !panStart.current) setHoveredIndex(null) }}>
-          {smaFilter?.zones.map((zone) => {
+          {supertrend?.zones.map((zone) => {
             const bounds = visibleZoneBounds(zone)
             if (!bounds) return null
             return (
@@ -456,9 +441,10 @@ export function ForexChart({
           {visible.ema20 && <polyline points={chart.line(chart.ema20.slice(visibleStartIndex, visibleEndIndex + 1), visibleStartIndex)} fill="none" stroke="#fbbf24" strokeWidth="1.5" strokeDasharray="5 4" />}
           {visible.ema50 && <polyline points={chart.line(chart.ema50.slice(visibleStartIndex, visibleEndIndex + 1), visibleStartIndex)} fill="none" stroke="#c084fc" strokeWidth="1.5" strokeDasharray="5 4" />}
           {visible.ema100 && <polyline points={chart.line(chart.ema100.slice(visibleStartIndex, visibleEndIndex + 1), visibleStartIndex)} fill="none" stroke="#f97316" strokeWidth="1.5" strokeDasharray="5 4" />}
-          {visible.smaFilter && smaFilter && <path d={indicatorPath(chart.smaValues, visibleStartIndex, chart.scaleX, chart.scaleY)} fill="none" stroke="#c084fc" strokeWidth="1.8"><title>{`Close SMA(${smaFilter.period}) · ${smaFilter.timeframe}`}</title></path>}
-          {visible.smaPrimaryLow && smaFilter && <path d={indicatorPath(chart.primarySmaLowValues, visibleStartIndex, chart.scaleX, chart.scaleY)} fill="none" stroke="#22d3ee" strokeWidth="1.5" strokeDasharray="5 4"><title>{`Primary low SMA(${smaFilter.period})`}</title></path>}
-          {visible.smaPrimaryHigh && smaFilter && <path d={indicatorPath(chart.primarySmaHighValues, visibleStartIndex, chart.scaleX, chart.scaleY)} fill="none" stroke="#fb923c" strokeWidth="1.5" strokeDasharray="5 4"><title>{`Primary high SMA(${smaFilter.period})`}</title></path>}
+          {visible.supertrend && supertrend && <>
+            <path d={indicatorPath(chart.supertrendLongValues, visibleStartIndex, chart.scaleX, chart.scaleY)} fill="none" stroke="#34d399" strokeWidth="2"><title>{`Supertrend LONG · ${supertrend.timeframe}`}</title></path>
+            <path d={indicatorPath(chart.supertrendShortValues, visibleStartIndex, chart.scaleX, chart.scaleY)} fill="none" stroke="#fb7185" strokeWidth="2"><title>{`Supertrend SHORT · ${supertrend.timeframe}`}</title></path>
+          </>}
           {chart.overlaySeries.map((indicator, index) => {
             const selectedIndex = selectedIndicators.indexOf(indicator.name)
             return <path key={indicator.name} d={indicatorPath(indicator.values.slice(visibleStartIndex, visibleEndIndex + 1), visibleStartIndex, chart.scaleX, chart.scaleY)} fill="none" stroke={STRATEGY_INDICATOR_COLORS[(selectedIndex < 0 ? index : selectedIndex) % STRATEGY_INDICATOR_COLORS.length]} strokeWidth="1.8"><title>{indicator.name}</title></path>
@@ -540,9 +526,7 @@ export function ForexChart({
             <strong>{new Date(hoveredCandle.time).toLocaleString()}</strong>
             <span>O {formatValue(hoveredCandle.open)} · H {formatValue(hoveredCandle.high)}</span>
             <span>L {formatValue(hoveredCandle.low)} · C {formatValue(hoveredCandle.close)}</span>
-            {smaFilter && <span><i className="tooltip-color" style={{ background: '#c084fc' }} />Close SMA({smaFilter.period}) · {smaFilter.timeframe} {formatValue(hoveredSmaPoint?.sma)} · {hoveredSmaPoint?.side ?? 'NEUTRAL'}</span>}
-            {smaFilter && <span><i className="tooltip-color" style={{ background: '#22d3ee' }} />Primary low SMA({smaFilter.period}) {formatValue(hoveredSmaPoint?.primarySmaLow)}</span>}
-            {smaFilter && <span><i className="tooltip-color" style={{ background: '#fb923c' }} />Primary high SMA({smaFilter.period}) {formatValue(hoveredSmaPoint?.primarySmaHigh)}</span>}
+            {supertrend && <span><i className="tooltip-color" style={{ background: hoveredSupertrendPoint?.side === 'SHORT' ? '#fb7185' : '#34d399' }} />Supertrend({supertrend.atrPeriod}, {supertrend.multiplier}) · {supertrend.timeframe} {formatValue(hoveredSupertrendPoint?.supertrend)} · {hoveredSupertrendPoint?.side ?? 'NEUTRAL'}</span>}
             {visible.ema20 && <span><i className="tooltip-color" style={{ background: '#fbbf24' }} />EMA 20 {formatValue(chart.ema20[hoveredIndex])}</span>}
             {visible.ema50 && <span><i className="tooltip-color" style={{ background: '#c084fc' }} />EMA 50 {formatValue(chart.ema50[hoveredIndex])}</span>}
             {visible.ema100 && <span><i className="tooltip-color" style={{ background: '#f97316' }} />EMA 100 {formatValue(chart.ema100[hoveredIndex])}</span>}
@@ -641,40 +625,34 @@ export function ForexChart({
         <button type="button" aria-pressed={visible.ema20} className={`legend-toggle${visible.ema20 ? ' active' : ''}`} onClick={() => toggle('ema20')}><i className="legend-line ema" />EMA 20</button>
         <button type="button" aria-pressed={visible.ema50} className={`legend-toggle${visible.ema50 ? ' active' : ''}`} onClick={() => toggle('ema50')}><i className="legend-line ema50" />EMA 50</button>
         <button type="button" aria-pressed={visible.ema100} className={`legend-toggle${visible.ema100 ? ' active' : ''}`} onClick={() => toggle('ema100')}><i className="legend-line ema100" />EMA 100</button>
-        {smaFilter && <>
-          <button type="button" aria-pressed={visible.smaFilter} className={`legend-toggle${visible.smaFilter ? ' active' : ''}`} onClick={() => toggle('smaFilter')}><i className="legend-line sma-filter-line" />Close SMA · {smaFilter.timeframe}</button>
-          <button type="button" aria-pressed={visible.smaPrimaryLow} className={`legend-toggle${visible.smaPrimaryLow ? ' active' : ''}`} onClick={() => toggle('smaPrimaryLow')}><i className="legend-line sma-primary-low-line" />Primary low SMA</button>
-          <button type="button" aria-pressed={visible.smaPrimaryHigh} className={`legend-toggle${visible.smaPrimaryHigh ? ' active' : ''}`} onClick={() => toggle('smaPrimaryHigh')}><i className="legend-line sma-primary-high-line" />Primary high SMA</button>
-        </>}
+        {supertrend && <button type="button" aria-pressed={visible.supertrend} className={`legend-toggle${visible.supertrend ? ' active' : ''}`} onClick={() => toggle('supertrend')}><i className="legend-line supertrend-line" />Supertrend · {supertrend.timeframe}</button>}
         <button type="button" aria-pressed={visible.trades} className={`legend-toggle${visible.trades ? ' active' : ''}`} onClick={() => toggle('trades')}><i className="legend-dot trade" />Trades</button>
         <button type="button" aria-pressed={visible.buy} className={`legend-toggle${visible.buy ? ' active' : ''}`} onClick={() => toggle('buy')}><i className="legend-dot buy" />Buy</button>
         <button type="button" aria-pressed={visible.sell} className={`legend-toggle${visible.sell ? ' active' : ''}`} onClick={() => toggle('sell')}><i className="legend-dot sell" />Sell</button>
         <button type="button" aria-pressed={visible.exitLong} className={`legend-toggle${visible.exitLong ? ' active' : ''}`} onClick={() => toggle('exitLong')}><i className="legend-exit-long" />Exit long</button>
         <button type="button" aria-pressed={visible.exitShort} className={`legend-toggle${visible.exitShort ? ' active' : ''}`} onClick={() => toggle('exitShort')}><i className="legend-exit-short" />Exit short</button>
-        {smaFilter && onSmaFilterTimeframeChange && onSmaFilterPeriodChange && <section className="sma-filter-chart-controls" aria-label="SMA filter settings">
-          <div className="sma-filter-chart-heading">
-            <strong>Higher-timeframe SMA filter</strong>
-            <small>LONG when close SMA on the selected timeframe is below the same-period primary low SMA; SHORT when it is above the primary high SMA. Automatic entries use this filter when Allowed side is SMA-filtered.</small>
+        {supertrend && onSupertrendTimeframeChange && <section className="supertrend-chart-controls" aria-label="Supertrend filter settings">
+          <div className="supertrend-chart-heading">
+            <strong>Supertrend direction filter</strong>
+            <small>Standard Supertrend (ATR 10, multiplier 3): uptrend approves LONG and downtrend approves SHORT. Automatic entries use this filter when Allowed side is Supertrend-filtered.</small>
           </div>
           <label className="field-block">
-            <span>Filter timeframe</span>
-            <select aria-label="SMA filter timeframe" value={smaFilter.timeframe} onChange={(event) => onSmaFilterTimeframeChange(event.target.value as 'H1' | 'H4' | 'D')}>
-              <option value="D">1 day</option>
-              <option value="H4">4 hours</option>
+            <span>Supertrend timeframe</span>
+            <select aria-label="Supertrend timeframe" value={supertrend.timeframe} onChange={(event) => onSupertrendTimeframeChange(event.target.value as typeof supertrend.timeframe)}>
+              <option value="M15">15 minutes</option>
+              <option value="M30">30 minutes</option>
               <option value="H1">1 hour</option>
+              <option value="H4">4 hours</option>
+              <option value="H12">12 hours</option>
+              <option value="D">1 day</option>
+              <option value="W">1 week</option>
+              <option value="M">1 month</option>
             </select>
           </label>
-          <label className="field-block">
-            <span>SMA period</span>
-            <input type="number" min="1" max="500" step="1" value={smaFilter.period} aria-label="SMA period" onChange={(event) => {
-              const value = Number(event.target.value)
-              if (Number.isInteger(value) && value >= 1 && value <= 500) onSmaFilterPeriodChange(value)
-            }} />
-          </label>
-          <strong className={`sma-filter-current ${smaFilter.currentSide.toLowerCase()}`} role="status">
-            {smaFilter.currentSide}{smaFilter.currentSma === null || smaFilter.currentPrimarySmaLow === null || smaFilter.currentPrimarySmaHigh === null
-              ? ' · SMA unavailable'
-              : ` · Close SMA ${formatValue(smaFilter.currentSma)} · Low SMA ${formatValue(smaFilter.currentPrimarySmaLow)} · High SMA ${formatValue(smaFilter.currentPrimarySmaHigh)}`}
+          <strong className={`supertrend-current ${supertrend.currentSide.toLowerCase()}`} role="status">
+            {supertrend.currentSide}{supertrend.currentSupertrend === null
+              ? ' · Supertrend unavailable'
+              : ` · Supertrend ${formatValue(supertrend.currentSupertrend)}`}
           </strong>
         </section>}
       </div>

@@ -1662,21 +1662,19 @@ async def test_none_side_blocks_new_automatic_entries(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("direction", "higher_close", "sma_period", "expected_status", "expected_side"),
+    ("direction", "filter_direction", "expected_status", "expected_side"),
     [
-        ("long", Decimal("1.0"), 1, "filled", "LONG"),
-        ("short", Decimal("1.2"), 1, "filled", "SHORT"),
-        ("long", Decimal("1.1"), 1, "blocked", "NEUTRAL"),
-        ("long", Decimal("1.0"), 2, "filled", "LONG"),
-        ("short", Decimal("1.2"), 2, "filled", "SHORT"),
+        ("long", "up", "filled", "LONG"),
+        ("short", "down", "filled", "SHORT"),
+        ("long", "warmup", "blocked", "NEUTRAL"),
+        ("long", "down", "blocked", "SHORT"),
     ],
 )
-async def test_auto_sma_filter_gates_entries_using_completed_higher_timeframe_candle(
+async def test_auto_supertrend_filter_gates_entries_using_completed_filter_candles(
     tmp_path,
     monkeypatch,
     direction,
-    higher_close,
-    sma_period,
+    filter_direction,
     expected_status,
     expected_side,
 ) -> None:
@@ -1685,21 +1683,26 @@ async def test_auto_sma_filter_gates_entries_using_completed_higher_timeframe_ca
     executor = _executor(client)
     executor.risk_configs["EUR/USD"].update({
         "side": "AUTO",
-        "smaFilterTimeframe": "H1",
-        "smaFilterPeriod": sma_period,
+        "supertrendTimeframe": "H1",
     })
-    higher_candles = [
-        OandaCandle(
-            time=(datetime(2026, 10, 3, 14, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
+    filter_count = 9 if filter_direction == "warmup" else 14
+    higher_candles = []
+    for index in range(filter_count):
+        close = Decimal("1.1")
+        high = Decimal("1.101")
+        low = Decimal("1.099")
+        if filter_direction == "down" and index >= 11:
+            close = Decimal("1.076")
+            low = Decimal("1.075")
+        higher_candles.append(OandaCandle(
+            time=(datetime(2026, 10, 3, 4, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
             complete=True,
-            open=higher_close,
-            high=higher_close,
-            low=higher_close,
-            close=higher_close,
+            open=close,
+            high=high,
+            low=low,
+            close=close,
             volume=0,
-        )
-        for index in range(4)
-    ]
+        ))
 
     async def candles_by_granularity(instrument, granularity, *, count):
         client.candle_requests.append((instrument, granularity, count))
@@ -1712,7 +1715,7 @@ async def test_auto_sma_filter_gates_entries_using_completed_higher_timeframe_ca
     assert results[0]["signal"] == direction
     assert results[0]["status"] == expected_status
     if expected_status == "blocked":
-        assert results[0]["smaFilterRejected"] is True
+        assert results[0]["supertrendRejected"] is True
         assert results[0]["approvedSide"] == expected_side
         assert client.orders == []
     else:
@@ -2562,8 +2565,7 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
     assert status.json()["preCloseProtectionEnabled"] is False
     assert default_risk.status_code == 200
     assert default_risk.json()["side"] == "BOTH"
-    assert default_risk.json()["smaFilterTimeframe"] == "H1"
-    assert default_risk.json()["smaFilterPeriod"] == 9
+    assert default_risk.json()["supertrendTimeframe"] == "H1"
     assert default_risk.json()["trailingProfitBufferPips"] == "2"
     assert "riskBudget" not in default_risk.json()
     assert "riskBudgetMode" not in default_risk.json()
@@ -2605,7 +2607,7 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
     assert "worker is not running" in active_status.json()["lastError"]
 
 
-def test_sma_filter_settings_default_save_and_validate(tmp_path, monkeypatch) -> None:
+def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(tmp_path / "risk-config.json"))
 
     with TestClient(create_app(tmp_path / "risk-config.sqlite")) as client:
@@ -2617,31 +2619,21 @@ def test_sma_filter_settings_default_save_and_validate(tmp_path, monkeypatch) ->
             json={
                 "pair": "EUR/USD",
                 "side": "AUTO",
-                "smaFilterTimeframe": "H4",
-                "smaFilterPeriod": 14,
+                "supertrendTimeframe": "H12",
             },
         )
         invalid_timeframe = client.post(
             "/api/v1/account/risk/config",
             headers=headers,
-            json={"pair": "EUR/USD", "smaFilterTimeframe": "M15"},
-        )
-        invalid_period = client.post(
-            "/api/v1/account/risk/config",
-            headers=headers,
-            json={"pair": "EUR/USD", "smaFilterPeriod": 0},
+            json={"pair": "EUR/USD", "supertrendTimeframe": "5m"},
         )
         reloaded = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
 
-    assert default.json()["smaFilterTimeframe"] == "H1"
-    assert default.json()["smaFilterPeriod"] == 9
+    assert default.json()["supertrendTimeframe"] == "H1"
     assert saved.status_code == 200, saved.text
-    assert saved.json()["smaFilterTimeframe"] == "H4"
-    assert saved.json()["smaFilterPeriod"] == 14
+    assert saved.json()["supertrendTimeframe"] == "H12"
     assert invalid_timeframe.status_code == 400
-    assert invalid_period.status_code == 400
-    assert reloaded.json()["smaFilterTimeframe"] == "H4"
-    assert reloaded.json()["smaFilterPeriod"] == 14
+    assert reloaded.json()["supertrendTimeframe"] == "H12"
 
 
 def test_broker_positions_show_the_live_trailing_stop_price(tmp_path, monkeypatch) -> None:
@@ -2877,8 +2869,7 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
             json={
                 "pair": "EUR/USD",
                 "side": "AUTO",
-                "smaFilterTimeframe": "D",
-                "smaFilterPeriod": 13,
+                "supertrendTimeframe": "M",
                 "maxExposure": "$10,000",
                 "maxExposureMode": "absolute",
                 "stopLoss": "10",
@@ -2890,7 +2881,7 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
             "/api/v1/account/risk/config",
             json={
                 "pair": "EUR/USD",
-                "smaFilterPeriod": 501,
+                "supertrendTimeframe": "MN2",
             },
             headers=headers,
         )
@@ -2912,8 +2903,7 @@ def test_auto_execution_runs_ready_pairs_while_stopping_unready_pairs(
     assert risk_response.status_code == 200, risk_response.text
     assert invalid_threshold.status_code == 400
     assert risk_response.json()["side"] == "AUTO"
-    assert risk_response.json()["smaFilterTimeframe"] == "D"
-    assert risk_response.json()["smaFilterPeriod"] == 13
+    assert risk_response.json()["supertrendTimeframe"] == "M"
     assert enable.status_code == 200, enable.text
     assert executed_instruments
     assert executed_instruments[0] == ("EUR_USD",)

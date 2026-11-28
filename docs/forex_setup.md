@@ -108,18 +108,16 @@ in unsupported modes, including money, must be replaced with a pips or percent
 value in Risk controls before execution can start. The start check reports all
 pair-level blockers together, and keeps the last failed-start reason visible
 in Setup until the next start attempt or a later execution error replaces it.
-When **Allowed side** is **SMA-filtered**, choose a completed-candle timeframe
-(1 hour, 4 hours, or 1 day) and an SMA period (default 9). For each completed
-primary strategy candle, the filter compares the close SMA on the selected
-timeframe with the same-period low and high SMAs on the primary timeframe.
-LONG is approved only when the selected-timeframe close SMA is below the primary
-low SMA; SHORT is approved only when it is above the primary high SMA. Values
-within that band, exact equality, or unavailable warm-up history are NEUTRAL and
-block automatic entries. The chart shades LONG, SHORT, and NEUTRAL regions and
-plots all three SMAs; timeframe and period controls are available below the
-chart and in the per-pair Risk policy. Save the Risk policy to apply the
-settings to automatic entries. The **SMA filter rejected a signal** email event
-is enabled by default.
+When **Allowed side** is **Supertrend-filtered**, choose a completed-candle
+timeframe: 15 minutes, 30 minutes, 1 hour, 4 hours, 12 hours, 1 day, 1 week, or
+1 month. The filter uses the standard Supertrend with ATR period 10 and
+multiplier 3; these calculation values are fixed and are not user settings.
+Uptrend approves LONG and downtrend approves SHORT. Missing warm-up history is
+NEUTRAL and blocks automatic entries. The chart draws the selected-timeframe
+Supertrend and shades LONG, SHORT, and NEUTRAL regions. The timeframe selector
+is available below the chart and in the per-pair Risk policy. Save the Risk
+policy to apply it to automatic entries. The **Supertrend filter rejected a
+signal** email event is enabled by default.
 Automatic order sizing uses OANDA's account pricing endpoint with
 `includeHomeConversions=true` for account-home currency conversion factors;
 it does not infer conversions from inverse instrument names. If OANDA does not
@@ -179,17 +177,14 @@ cycle ends; only then may it be market-closed, and only while it is still
 profitable and near its best favorable price. Before cycle end, the existing
 stop remains in place.
 
-The `/risk` page's **Higher-timeframe SMA filter** uses the selected 1H, 4H,
-or 1D timeframe (default 1H) and SMA period (default 9). It compares the
-completed-candle close SMA from that timeframe with same-period low and high
-SMAs from the pair's primary strategy timeframe.
-For each completed strategy-timeframe candle, LONG is approved only when the
-SMA is below that candle's low; SHORT is approved only when it is above that
-candle's high. A value within the candle range, including equality, is
-NEUTRAL. The chart shows these regions, and the same filter gates automatic
-entries and trailing direction when **Allowed side** is `AUTO`. Missing SMA
-history is neutral, so automatic entries are blocked until enough candles are
-available.
+The `/risk` page's **Supertrend direction filter** defaults to 1H and supports
+15m, 30m, 1h, 4h, 12h, 1d, 1w, and 1M. Its fixed calculation uses ATR(10) and a
+multiplier of 3. For each completed strategy-timeframe candle, the latest
+completed selected-timeframe Supertrend approves LONG while it is in an
+uptrend and SHORT while it is in a downtrend. Missing warm-up history is
+NEUTRAL. The chart displays the Supertrend line and direction regions; the
+filter gates automatic entries and trailing direction when **Allowed side** is
+`AUTO`.
 
 The first observed direction establishes a baseline. A transition from a
 direction matching the position to the opposite direction starts OANDA's
@@ -203,7 +198,7 @@ adverse reversal may resume trailing, but only if it tightens that fixed
 level. This avoids closing simply because a timer expired and prevents a
 temporary favorable reversal from leaving an actively moving trailing order.
 The worker checks about every 15 seconds and emits the
-**Trailing SMA direction changed** email event when the filter changes
+**Trailing Supertrend direction changed** email event when the filter changes
 direction, activates, pauses, or resumes trailing.
 
 An existing fixed stop remains in place until an adverse reversal qualifies.
@@ -212,7 +207,7 @@ If the quote is not tradeable, no protection change is submitted. The
 account-wide **Global Stop Loss** distance defaults to 50 pips; its
 enabled/disabled setting is unchanged. For trades protected by this fixed
 global stop, when executable price comes within 10 pips of the original stop
-and the SMA filter approves the trade's direction or is neutral, the stop is
+and the Supertrend filter approves the trade's direction or is neutral, the stop is
 moved 15 pips farther from entry once per trade. The **Global stop loss
 extended** email event can be enabled in Email
 delivery settings, and the dashboard marks the updated stop as **Fixed SL ·

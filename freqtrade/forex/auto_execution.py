@@ -16,11 +16,6 @@ from freqtrade.forex.market_hours import market_schedule
 from freqtrade.forex.models import OandaHomeConversion, OandaInstrument, OandaPrice
 from freqtrade.forex.oanda import OandaAPIError, OandaClient, OandaMarketNotTradeableError
 from freqtrade.forex.risk import units_for_fixed_risk
-from freqtrade.forex.sma_filter import (
-    analyze_sma_filter,
-    required_filter_candle_count,
-    sma_filter_settings,
-)
 from freqtrade.forex.strategy_execution import (
     FreqtradeStrategyAdapter,
     approved_stop_distance_pips,
@@ -31,6 +26,12 @@ from freqtrade.forex.strategy_execution import (
     strategy_required_informative_timeframes,
 )
 from freqtrade.forex.strategy_loop import Signal
+from freqtrade.forex.supertrend_filter import (
+    analyze_supertrend_filter,
+    required_supertrend_candle_count,
+    supertrend_filter_settings,
+    supertrend_granularity,
+)
 
 
 _AUTO_TRADE_TAG = "auto"
@@ -671,7 +672,7 @@ class OandaAutoStrategyExecutor:
             side,
             risk,
             str(last_candle["close"]),
-            candles,
+            candles.tail(1),
         )
         if side_rejection is not None:
             self._mark_processed(instrument, candle_time)
@@ -817,27 +818,23 @@ class OandaAutoStrategyExecutor:
     ) -> dict[str, object] | None:
         allowed_side = str(risk.get("side", "NONE")).upper()
         if allowed_side == "AUTO":
-            filter_timeframe, period = sma_filter_settings(risk)
-            filter_count = required_filter_candle_count(
-                timeframe,
-                filter_timeframe,
-                period,
-                1,
+            filter_timeframe = supertrend_filter_settings(risk)
+            filter_count = required_supertrend_candle_count(
+                timeframe, filter_timeframe, 1
             )
             filter_raw = await self.client.get_candles(
                 instrument,
-                filter_timeframe,
+                supertrend_granularity(filter_timeframe),
                 count=filter_count,
             )
             filter_candles = _candle_frame(
                 [candle for candle in filter_raw if candle.complete]
             )
-            analysis = analyze_sma_filter(
+            analysis = analyze_supertrend_filter(
                 primary_candles,
                 filter_candles,
                 timeframe,
                 filter_timeframe,
-                period,
             )
             approved_side = analysis["currentSide"]
             if approved_side == side.upper():
@@ -847,19 +844,11 @@ class OandaAutoStrategyExecutor:
             )
             primary_high = float(primary_candle["high"]) if primary_candle is not None else None
             primary_low = float(primary_candle["low"]) if primary_candle is not None else None
-            current_sma = analysis["currentSma"]
-            primary_sma_low = analysis["currentPrimarySmaLow"]
-            primary_sma_high = analysis["currentPrimarySmaHigh"]
+            current_supertrend = analysis["currentSupertrend"]
             details = (
-                f"SMA({period}) comparison is unavailable"
-                if current_sma is None
-                or primary_sma_low is None
-                or primary_sma_high is None
-                else (
-                    f"SMA({period}) close on {filter_timeframe} is {current_sma:.8g}; "
-                    f"primary SMA({period}) low/high are "
-                    f"{primary_sma_low:.8g}/{primary_sma_high:.8g}"
-                )
+                f"Supertrend is unavailable on {filter_timeframe}"
+                if current_supertrend is None
+                else f"Supertrend on {filter_timeframe} is {current_supertrend:.8g}"
             )
             return {
                 "pair": pair,
@@ -868,17 +857,14 @@ class OandaAutoStrategyExecutor:
                 "candleTime": candle_time,
                 "signalPrice": signal_price,
                 "status": "blocked",
-                "smaFilterRejected": True,
+                "supertrendRejected": True,
                 "approvedSide": approved_side,
-                "filterTimeframe": filter_timeframe,
-                "smaPeriod": period,
-                "currentSma": current_sma,
-                "currentPrimarySmaLow": primary_sma_low,
-                "currentPrimarySmaHigh": primary_sma_high,
+                "supertrendTimeframe": filter_timeframe,
+                "currentSupertrend": current_supertrend,
                 "primaryHigh": primary_high,
                 "primaryLow": primary_low,
                 "reason": (
-                    f"{pair} SMA filter rejected {side} entry: {details}; "
+                    f"{pair} Supertrend filter rejected {side} entry: {details}; "
                     f"{approved_side} is currently approved."
                 ),
             }

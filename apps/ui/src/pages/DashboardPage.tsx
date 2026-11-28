@@ -1,6 +1,6 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getRiskConfig, getSetupStatus, getTradePriceHistory, getSmaFilterAnalysis, modifyManualPosition, modifyPendingOrder, setAutoExecution, setFastTrade, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade, type TradePriceHistory } from '../api/mockApi'
+import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getRiskConfig, getSetupStatus, getTradePriceHistory, getSupertrendAnalysis, modifyManualPosition, modifyPendingOrder, setAutoExecution, setFastTrade, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade, type TradePriceHistory } from '../api/mockApi'
 import type { AccountPerformancePoint } from '../types'
 import { convertTrailingStopPipsToDistance, validateTrailingStopInput } from '../utils/trailingStopLoss'
 import { useForexSocket } from '../hooks/useForexSocket'
@@ -587,15 +587,15 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
         ? `⏳ Waiting for the configured profit buffer (${activationOffset}); current favorable move: ${profit}. Historical peak data is unavailable, so the near-high rule has not been applied.`
         : `⏳ Waiting for the configured profit buffer (${activationOffset}); current favorable move: ${profit}.`
     case 'loss_trailing_active':
-      return `🛡️ SMA filter approves ${approvedSide ?? oppositeSide}, opposite this ${tradeSide} trade. Broker trailing is active (${gap}); still open until its stop is reached.${stopText}`
+      return `🛡️ Supertrend approves ${approvedSide ?? oppositeSide}, opposite this ${tradeSide} trade. Broker trailing is active (${gap}); still open until its stop is reached.${stopText}`
     case 'existing_trailing_active':
       return `🛡️ Broker trailing is active (${gap}); this trade remains open until price reaches its stop.${stopText}`
     case 'loss_filter_disabled':
-      return '⚠️ Loss trailing is waiting because this pair is not using the AUTO SMA filter.'
+      return '⚠️ Loss trailing is waiting because this pair is not using the AUTO Supertrend filter.'
     case 'loss_filter_unavailable':
-      return '⚠️ Loss trailing is waiting because the Pair SMA filter is unavailable.'
+      return '⚠️ Loss trailing is waiting because the Pair Supertrend filter is unavailable.'
     case 'loss_waiting_approval':
-      return `⏳ The SMA filter is NEUTRAL; waiting for ${oppositeSide} approval before trailing this losing trade.`
+      return `⏳ The Supertrend is NEUTRAL; waiting for ${oppositeSide} approval before trailing this losing trade.`
     case 'loss_waiting_reversal':
       return `⏳ ${approvedSide ?? tradeSide} entries are still approved; waiting for the filter to switch to ${oppositeSide} before trailing this losing trade.`
     case 'loss_limit_exceeded':
@@ -775,20 +775,19 @@ export function DashboardPage() {
   })
   const fastTradeEnabled = fastTradeSelected ?? autoExecution?.fastTradeEnabled ?? false
   const pairStatuses = autoExecution?.pairStatuses ?? []
-  const pairSmaFilterQueries = useQueries({
+  const pairSupertrendQueries = useQueries({
     queries: pairStatuses.map(({ pair }) => ({
-      queryKey: ['dashboard-pair-sma-filter', pair],
+      queryKey: ['dashboard-pair-supertrend', pair],
       queryFn: async () => {
         const riskConfig = await getRiskConfig(pair)
         if (riskConfig.side !== 'AUTO') return null
         const pairKey = pair.replace(/\//g, '_').toUpperCase()
         const timeframe = setupQuery.data?.pairTimeframes[pairKey] ?? '15m'
-        return getSmaFilterAnalysis(
+        return getSupertrendAnalysis(
           pair,
           timeframe,
           100,
-          riskConfig.smaFilterTimeframe,
-          riskConfig.smaFilterPeriod,
+          riskConfig.supertrendTimeframe,
         )
       },
       enabled: Boolean(setupQuery.data),
@@ -1901,7 +1900,7 @@ export function DashboardPage() {
               </div>
               <div className="strategy-pair-status-list" aria-live="polite">
                 {pairStatuses.map((pair, index) => {
-                  const pairSmaFilterQuery = pairSmaFilterQueries[index]
+                  const pairSupertrendQuery = pairSupertrendQueries[index]
                   const openSides = [...new Set(
                     (positionsQuery.data?.open ?? [])
                       .filter((position) => (
@@ -1921,7 +1920,7 @@ export function DashboardPage() {
                           {pair.status === 'running' ? 'Running' : 'Stopped'}
                         </span>
                       </div>
-                      {(openSides.length > 0 || pairSmaFilterQuery?.data || pairSmaFilterQuery?.isError) && (
+                      {(openSides.length > 0 || pairSupertrendQuery?.data || pairSupertrendQuery?.isError) && (
                         <div className="strategy-pair-live-details">
                           {openSides.length > 0 && (
                             <div className="strategy-pair-live-detail">
@@ -1931,20 +1930,20 @@ export function DashboardPage() {
                               </strong>
                             </div>
                           )}
-                          {pairSmaFilterQuery?.data && (
+                          {pairSupertrendQuery?.data && (
                             <div className="strategy-pair-live-detail">
-                              <span>SMA filter · {pairSmaFilterQuery.data.filterTimeframe}({pairSmaFilterQuery.data.smaPeriod})</span>
-                              <strong className={`strategy-pair-approval${pairSmaFilterQuery.data.currentSide !== 'NEUTRAL' ? ` ${pairSmaFilterQuery.data.currentSide.toLowerCase()}` : ' no-direction'}`}>
-                                {pairSmaFilterQuery.data.currentSide === 'NEUTRAL'
+                              <span>Supertrend · {pairSupertrendQuery.data.supertrendTimeframe} (ATR {pairSupertrendQuery.data.atrPeriod}, ×{pairSupertrendQuery.data.multiplier})</span>
+                              <strong className={`strategy-pair-approval${pairSupertrendQuery.data.currentSide !== 'NEUTRAL' ? ` ${pairSupertrendQuery.data.currentSide.toLowerCase()}` : ' no-direction'}`}>
+                                {pairSupertrendQuery.data.currentSide === 'NEUTRAL'
                                   ? 'NEUTRAL · no direction approved'
-                                  : `${pairSmaFilterQuery.data.currentSide} entries approved`}
+                                  : `${pairSupertrendQuery.data.currentSide} entries approved`}
                               </strong>
                             </div>
                           )}
-                          {pairSmaFilterQuery?.isError && (
+                          {pairSupertrendQuery?.isError && (
                             <small className="strategy-pair-live-error" role="alert">
-                              SMA filter status unavailable: {pairSmaFilterQuery.error instanceof Error
-                                ? pairSmaFilterQuery.error.message
+                              Supertrend status unavailable: {pairSupertrendQuery.error instanceof Error
+                                ? pairSupertrendQuery.error.message
                                 : 'Unknown error'}
                             </small>
                           )}
@@ -2386,10 +2385,10 @@ export function DashboardPage() {
             <h3>Close {closeTarget.symbol} {closeTarget.side}?</h3>
             {Number(closeTarget.pnl) < 0 && (
               <>
-                <p>This position is currently losing ({closeTarget.pnl}). Keep it open to wait for the Pair SMA filter to approve the opposite direction and activate trailing protection, or close it at the broker’s current market price.</p>
+                <p>This position is currently losing ({closeTarget.pnl}). Keep it open to wait for the Pair Supertrend filter to approve the opposite direction and activate trailing protection, or close it at the broker’s current market price.</p>
                 <label className="trailing-recovery-option">
                   <input type="checkbox" checked={closeFollowEnabled} onChange={(event) => setCloseFollowEnabled(event.target.checked)} />
-                  <span>Wait for Pair SMA reversal and trail <small>(enabled by default)</small></span>
+                  <span>Wait for Pair Supertrend reversal and trail <small>(enabled by default)</small></span>
                 </label>
               </>
             )}

@@ -18,8 +18,7 @@ export type RiskConfig = {
   maxExposure: string
   maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'
   side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE' | 'AUTO'
-  smaFilterTimeframe: 'H1' | 'H4' | 'D'
-  smaFilterPeriod: number
+  supertrendTimeframe: 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M'
   stopLoss: string | null
   stopLossMode: 'percent' | 'price' | 'pips'
   trailingProfitBufferPips: string
@@ -33,22 +32,19 @@ export type RiskConfig = {
   maxAdds: string
   source: string
 }
-export type SmaFilterAnalysis = {
+export type SupertrendAnalysis = {
   pair: string
   timeframe: string
   checkedAt: string
-  filterTimeframe: 'H1' | 'H4' | 'D'
-  smaPeriod: number
-  currentSma: number | null
-  currentPrimarySmaLow: number | null
-  currentPrimarySmaHigh: number | null
+  supertrendTimeframe: RiskConfig['supertrendTimeframe']
+  atrPeriod: number
+  multiplier: number
+  currentSupertrend: number | null
   currentSide: 'LONG' | 'SHORT' | 'NEUTRAL'
   points: Array<{
     time: string
     endTime: string
-    sma: number | null
-    primarySmaLow: number | null
-    primarySmaHigh: number | null
+    supertrend: number | null
     side: 'LONG' | 'SHORT' | 'NEUTRAL'
   }>
   zones: Array<{
@@ -156,7 +152,7 @@ export const EMAIL_NOTIFICATION_EVENT_KEYS = [
   'auto_trade_opened',
   'auto_trade_closed',
   'auto_trade_failed',
-  'sma_filter_rejected',
+  'supertrend_filter_rejected',
   'auto_execution_error',
   'auto_hyperopt_started',
   'auto_hyperopt_completed',
@@ -1354,26 +1350,24 @@ export async function getRiskConfig(pair = 'EUR/USD'): Promise<RiskConfig> {
   return response.json() as Promise<RiskConfig>
 }
 
-export async function getSmaFilterAnalysis(
+export async function getSupertrendAnalysis(
   pair: string,
   timeframe: string,
   count: number,
-  filterTimeframe: RiskConfig['smaFilterTimeframe'],
-  smaPeriod: number,
-): Promise<SmaFilterAnalysis> {
+  supertrendTimeframe: RiskConfig['supertrendTimeframe'],
+): Promise<SupertrendAnalysis> {
   const params = new URLSearchParams({
     pair,
     timeframe,
     count: String(count),
-    filter_timeframe: filterTimeframe,
-    sma_period: String(smaPeriod),
+    supertrend_timeframe: supertrendTimeframe,
   })
-  const response = await fetch(buildApiUrl(`/api/v1/account/risk/sma-filter?${params.toString()}`))
+  const response = await fetch(buildApiUrl(`/api/v1/account/risk/supertrend-filter?${params.toString()}`))
   if (!response.ok) {
     const detail = (await response.json().catch(() => ({}))) as { detail?: string }
-    throw new Error(detail.detail ?? 'SMA filter analysis is unavailable')
+    throw new Error(detail.detail ?? 'Supertrend analysis is unavailable')
   }
-  return response.json() as Promise<SmaFilterAnalysis>
+  return response.json() as Promise<SupertrendAnalysis>
 }
 
 export async function saveRiskConfig(config: RiskConfig): Promise<RiskConfig> {
