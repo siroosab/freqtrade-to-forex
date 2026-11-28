@@ -5,7 +5,6 @@ import {
   getSettings,
 } from '../api/mockApi'
 import { MarketCalendarPanel } from '../components/MarketCalendarPanel'
-import { GmailSmtpSettingsPanel } from '../components/GmailSmtpSettingsPanel'
 import { useUiStore } from '../store/useUiStore'
 
 export function SettingsPage() {
@@ -100,8 +99,6 @@ export function SettingsPage() {
         </div>
         <Link to="/setup" className="secondary-action">Open setup and service controls</Link>
       </section>
-
-      <GmailSmtpSettingsPanel />
 
       <MarketCalendarPanel />
     </>
