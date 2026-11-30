@@ -682,6 +682,194 @@ def _executor(
 
 
 @pytest.mark.asyncio
+async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None:
+    client = FakeOandaClient(_candles("long"))
+    executor = _executor(client)
+    executor.risk_configs["EUR/USD"].update({
+        "side": "BOTH",
+        "globalSignalEnabled": True,
+        "globalSignalPrimaryTimeframe": "M15",
+        "globalSignalAuxiliaryTimeframe": "M30",
+        "globalSignalExitMode": "normal",
+        "globalSignalMinZoneCandles": 1,
+    })
+
+    class StrategyAdapter:
+        def signal(self, candles):
+            del candles
+            raise AssertionError("Global Signal must not evaluate strategy entries")
+
+    async def strategy_adapter(instrument, pair, timeframe, revision, candles):
+        del instrument, pair, timeframe, revision, candles
+        return StrategyAdapter()
+
+    def analyze_global_filter(primary, auxiliary, primary_timeframe, auxiliary_timeframe):
+        del auxiliary, primary_timeframe, auxiliary_timeframe
+        sides = ["LONG", "SHORT", "LONG"][-len(primary):]
+        return {
+            "currentSide": sides[-1],
+            "points": [
+                {"side": side, "endTime": f"2026-10-03T18:0{index}:00Z"}
+                for index, side in enumerate(sides)
+            ],
+        }
+
+    executed: dict[str, object] = {}
+
+    async def execute_signal(
+        pair,
+        timeframe,
+        instrument,
+        candle_time,
+        signal,
+        side,
+        risk,
+        account,
+        price,
+        *,
+        signal_price,
+    ):
+        del risk, account, price
+        executed.update({
+            "pair": pair,
+            "timeframe": timeframe,
+            "instrument": instrument,
+            "candle_time": candle_time,
+            "signal": signal,
+            "side": side,
+            "signal_price": signal_price,
+        })
+        return {"status": "filled"}
+
+    monkeypatch.setattr(executor, "_strategy_adapter", strategy_adapter)
+    monkeypatch.setattr(
+        "freqtrade.forex.auto_execution.analyze_supertrend_filter",
+        analyze_global_filter,
+    )
+    monkeypatch.setattr(executor, "_execute_signal_entry", execute_signal)
+
+    result = await executor._run_pair(
+        "EUR_USD",
+        "EUR/USD",
+        "M5",
+        {"hyperopt": {}},
+        SimpleNamespace(),
+        [],
+        [],
+    )
+
+    assert result["status"] == "filled"
+    assert executed["timeframe"] == "M15"
+    assert executed["signal"] is Signal.LONG
+    assert executed["side"] == "long"
+
+
+@pytest.mark.parametrize(
+    ("unrealized_pl", "expected_status"),
+    [("-5", "no_entry"), ("5", "closed"), ("NaN", "invalid")],
+)
+@pytest.mark.asyncio
+async def test_global_signal_exit_closes_only_finite_profitable_positions(
+    monkeypatch,
+    unrealized_pl: str,
+    expected_status: str,
+) -> None:
+    client = FakeOandaClient(_candles("long"))
+    executor = _executor(client)
+    executor.risk_configs["EUR/USD"].update({
+        "side": "BOTH",
+        "globalSignalEnabled": True,
+        "globalSignalPrimaryTimeframe": "M15",
+        "globalSignalAuxiliaryTimeframe": "M30",
+        "globalSignalExitMode": "signal",
+        "globalSignalMinZoneCandles": 10,
+    })
+    client.open_trades = [
+        {
+            "id": "global-signal-position",
+            "instrument": "EUR_USD",
+            "currentUnits": "-1000",
+            "unrealizedPL": unrealized_pl,
+            "tradeClientExtensions": {"tag": "auto"},
+        }
+    ]
+    base_time = datetime(2026, 10, 3, 17, tzinfo=UTC)
+    global_candles = [
+        OandaCandle(
+            time=(base_time + timedelta(minutes=15 * index)).isoformat(),
+            complete=True,
+            open=Decimal("1"),
+            high=Decimal("1"),
+            low=Decimal("1"),
+            close=Decimal("1"),
+            volume=0,
+        )
+        for index in range(20)
+    ]
+
+    async def get_candles(instrument, granularity, *, count):
+        del instrument, count
+        return global_candles if granularity == "M15" else client.candles
+
+    class StrategyAdapter:
+        pass
+
+    async def strategy_adapter(instrument, pair, timeframe, revision, candles):
+        del instrument, pair, timeframe, revision, candles
+        return StrategyAdapter()
+
+    def analyze_global_filter(primary, auxiliary, primary_timeframe, auxiliary_timeframe):
+        del primary, auxiliary, primary_timeframe, auxiliary_timeframe
+        sides = ["SHORT"] * 10 + ["LONG"] * 10
+        return {
+            "currentSide": "LONG",
+            "points": [
+                {
+                    "side": side,
+                    "endTime": (base_time + timedelta(minutes=15 * (index + 1))).isoformat(),
+                }
+                for index, side in enumerate(sides)
+            ],
+        }
+
+    monkeypatch.setattr(client, "get_candles", get_candles)
+    monkeypatch.setattr(executor, "_strategy_adapter", strategy_adapter)
+    monkeypatch.setattr(
+        "freqtrade.forex.auto_execution.analyze_supertrend_filter",
+        analyze_global_filter,
+    )
+
+    if expected_status == "invalid":
+        with pytest.raises(AutoExecutionError, match="not finite"):
+            await executor._run_pair(
+                "EUR_USD",
+                "EUR/USD",
+                "M5",
+                {"hyperopt": {}},
+                SimpleNamespace(),
+                client.open_trades,
+                [],
+            )
+        assert client.closed_trade_ids == []
+        return
+
+    result = await executor._run_pair(
+        "EUR_USD",
+        "EUR/USD",
+        "M5",
+        {"hyperopt": {}},
+        SimpleNamespace(),
+        client.open_trades,
+        [],
+    )
+
+    assert result["status"] == expected_status
+    assert client.closed_trade_ids == (
+        ["global-signal-position"] if expected_status == "closed" else []
+    )
+
+
+@pytest.mark.asyncio
 async def test_pre_close_protection_cancels_orders_and_tightens_profitable_trades() -> None:
     client = FakeOandaClient(_candles("long"))
     client.pending_orders = [{"id": "pending-1"}]
@@ -2623,6 +2811,11 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "pair": "EUR/USD",
                 "side": "AUTO",
                 "supertrendTimeframe": "H12",
+                "globalSignalEnabled": True,
+                "globalSignalPrimaryTimeframe": "M30",
+                "globalSignalAuxiliaryTimeframe": "H4",
+                "globalSignalExitMode": "signal",
+                "globalSignalMinZoneCandles": 10,
             },
         )
         invalid_timeframe = client.post(
@@ -2630,13 +2823,31 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
             headers=headers,
             json={"pair": "EUR/USD", "supertrendTimeframe": "5m"},
         )
+        invalid_global_timeframe = client.post(
+            "/api/v1/account/risk/config",
+            headers=headers,
+            json={
+                "pair": "EUR/USD",
+                "globalSignalPrimaryTimeframe": "H4",
+                "globalSignalAuxiliaryTimeframe": "H1",
+            },
+        )
         reloaded = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
 
     assert default.json()["supertrendTimeframe"] == "H1"
+    assert default.json()["globalSignalEnabled"] is False
+    assert default.json()["globalSignalMinZoneCandles"] == 10
     assert saved.status_code == 200, saved.text
     assert saved.json()["supertrendTimeframe"] == "H12"
+    assert saved.json()["globalSignalEnabled"] is True
+    assert saved.json()["globalSignalPrimaryTimeframe"] == "M30"
+    assert saved.json()["globalSignalAuxiliaryTimeframe"] == "H4"
+    assert saved.json()["globalSignalExitMode"] == "signal"
     assert invalid_timeframe.status_code == 400
+    assert invalid_global_timeframe.status_code == 400
     assert reloaded.json()["supertrendTimeframe"] == "H12"
+    assert reloaded.json()["globalSignalEnabled"] is True
+    assert reloaded.json()["globalSignalPrimaryTimeframe"] == "M30"
 
 
 def test_broker_positions_show_the_live_trailing_stop_price(tmp_path, monkeypatch) -> None:

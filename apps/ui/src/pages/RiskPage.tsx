@@ -36,6 +36,27 @@ const ENTRY_PRICE_SOURCES: Array<{
   { value: 'order_book', label: 'Weighted order-book depth' },
   { value: 'order_book_level', label: 'Specific order-book row' },
 ]
+const GLOBAL_SIGNAL_TIMEFRAMES = ['M15', 'M30', 'H1', 'H4', 'H12', 'D', 'W', 'M'] as const
+const GLOBAL_SIGNAL_TIMEFRAME_RANK: Record<RiskConfig['supertrendTimeframe'], number> = {
+  M15: 0,
+  M30: 1,
+  H1: 2,
+  H4: 3,
+  H12: 4,
+  D: 5,
+  W: 6,
+  M: 7,
+}
+const GLOBAL_SIGNAL_TIMEFRAME_LABELS: Record<RiskConfig['supertrendTimeframe'], string> = {
+  M15: '15 minutes',
+  M30: '30 minutes',
+  H1: '1 hour',
+  H4: '4 hours',
+  H12: '12 hours',
+  D: '1 day',
+  W: '1 week',
+  M: '1 month',
+}
 type ApprovedHyperopt = NonNullable<
   NonNullable<StrategyReview['approvedRevision']>['hyperopt']
 >
@@ -210,6 +231,9 @@ export function RiskPage() {
       await queryClient.invalidateQueries({
         queryKey: ['risk-supertrend', savedConfig.pair],
       })
+      await queryClient.invalidateQueries({
+        queryKey: ['risk-chart', savedConfig.pair],
+      })
     },
   })
   const protectionMutation = useMutation({
@@ -268,13 +292,25 @@ export function RiskPage() {
     return config ? { ...current, [selectedPair]: { ...config, [key]: value } } : current
   })
   const supertrendTimeframe = form?.supertrendTimeframe ?? 'H1'
+  const analysisPrimaryTimeframe = form?.globalSignalEnabled
+    ? form.globalSignalPrimaryTimeframe
+    : timeframe
+  const analysisSupertrendTimeframe = form?.globalSignalEnabled
+    ? form.globalSignalAuxiliaryTimeframe
+    : supertrendTimeframe
   const supertrendQuery = useQuery({
-    queryKey: ['risk-supertrend', selectedPair, timeframe, countMultiplier, supertrendTimeframe],
+    queryKey: [
+      'risk-supertrend',
+      selectedPair,
+      analysisPrimaryTimeframe,
+      countMultiplier,
+      analysisSupertrendTimeframe,
+    ],
     queryFn: () => getSupertrendAnalysis(
       selectedPair,
-      timeframe,
+      analysisPrimaryTimeframe,
       chartCandleCount(countMultiplier),
-      supertrendTimeframe,
+      analysisSupertrendTimeframe,
     ),
     enabled: Boolean(selectedPair && form),
     refetchInterval: 60000,
@@ -282,10 +318,28 @@ export function RiskPage() {
     retry: false,
   })
   const supertrendAnalysisMatchesDraft = supertrendQuery.data !== undefined
-    && normalizeTimeframe(supertrendQuery.data.timeframe) === normalizeTimeframe(timeframe)
-    && supertrendQuery.data.supertrendTimeframe === supertrendTimeframe
+    && normalizeTimeframe(supertrendQuery.data.timeframe) === normalizeTimeframe(analysisPrimaryTimeframe)
+    && supertrendQuery.data.supertrendTimeframe === analysisSupertrendTimeframe
   const supertrendSettingsUnsaved = Boolean(pairConfig && form
     && pairConfig.supertrendTimeframe !== form.supertrendTimeframe)
+  const globalSignalSettingsUnsaved = Boolean(pairConfig && form && (
+    pairConfig.globalSignalEnabled !== form.globalSignalEnabled
+    || pairConfig.globalSignalPrimaryTimeframe !== form.globalSignalPrimaryTimeframe
+    || pairConfig.globalSignalAuxiliaryTimeframe !== form.globalSignalAuxiliaryTimeframe
+    || pairConfig.globalSignalExitMode !== form.globalSignalExitMode
+    || pairConfig.globalSignalMinZoneCandles !== form.globalSignalMinZoneCandles
+  ))
+  const globalAuxiliaryOptions = GLOBAL_SIGNAL_TIMEFRAMES.filter(
+    (candidate) => GLOBAL_SIGNAL_TIMEFRAME_RANK[candidate]
+      >= GLOBAL_SIGNAL_TIMEFRAME_RANK[form?.globalSignalPrimaryTimeframe ?? 'M15'],
+  )
+  const globalSignalSettingsValid = !form?.globalSignalEnabled || (
+    Number.isInteger(form.globalSignalMinZoneCandles)
+    && form.globalSignalMinZoneCandles >= 1
+    && form.globalSignalMinZoneCandles <= 1000
+    && GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalAuxiliaryTimeframe]
+      >= GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalPrimaryTimeframe]
+  )
   const trades = useMemo(
     () => (positionsQuery.data?.open ?? []).filter((trade) => normalizePair(trade.symbol) === normalizePair(selectedPair)),
     [selectedPair, positionsQuery.data?.open],
@@ -867,7 +921,7 @@ export function RiskPage() {
           priceGuides={priceGuides}
           supertrend={form
             ? {
-              timeframe: supertrendTimeframe,
+              timeframe: analysisSupertrendTimeframe,
               atrPeriod: supertrendQuery.data?.atrPeriod ?? 10,
               multiplier: supertrendQuery.data?.multiplier ?? 3,
               currentSupertrend: supertrendAnalysisMatchesDraft ? supertrendQuery.data?.currentSupertrend ?? null : null,
@@ -877,7 +931,9 @@ export function RiskPage() {
             }
             : undefined}
           onSupertrendTimeframeChange={form
-            ? (value) => update('supertrendTimeframe', value)
+            ? form.globalSignalEnabled
+              ? undefined
+              : (value) => update('supertrendTimeframe', value)
             : undefined}
           height={546}
           onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)}
@@ -1035,6 +1091,112 @@ export function RiskPage() {
                 {supertrendSettingsUnsaved && <small className="supertrend-unsaved" role="status">Supertrend timeframe is not saved yet. Save the Risk policy to apply it to automatic entries.</small>}
               </section>}
             </div>
+            <section
+              className={`global-signal-panel${form.globalSignalEnabled ? ' is-enabled' : ''}`}
+              aria-label="Global Signal settings"
+            >
+              <div className="global-signal-heading">
+                <div>
+                  <strong>Global Signal</strong>
+                  <small>Use completed Supertrend zone changes for this pair, independently of the selected strategy.</small>
+                </div>
+                <label className={`global-signal-toggle${form.globalSignalEnabled ? ' is-enabled' : ''}`}>
+                  <input
+                    type="checkbox"
+                    checked={form.globalSignalEnabled}
+                    onChange={(event) => update('globalSignalEnabled', event.target.checked)}
+                  />
+                  <span>{form.globalSignalEnabled ? 'Enabled' : 'Off'}</span>
+                </label>
+              </div>
+              {form.globalSignalEnabled && <>
+                <div className="global-signal-fields">
+                  <label className="field-block">
+                    <span>Primary timeframe</span>
+                    <select
+                      value={form.globalSignalPrimaryTimeframe}
+                      onChange={(event) => {
+                        const nextTimeframe = event.target.value as RiskConfig['supertrendTimeframe']
+                        update('globalSignalPrimaryTimeframe', nextTimeframe)
+                        if (
+                          GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalAuxiliaryTimeframe]
+                          < GLOBAL_SIGNAL_TIMEFRAME_RANK[nextTimeframe]
+                        ) {
+                          update('globalSignalAuxiliaryTimeframe', nextTimeframe)
+                        }
+                      }}
+                    >
+                      {GLOBAL_SIGNAL_TIMEFRAMES.map((option) => (
+                        <option key={option} value={option}>
+                          {GLOBAL_SIGNAL_TIMEFRAME_LABELS[option]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field-block">
+                    <span>Auxiliary Supertrend timeframe</span>
+                    <select
+                      value={form.globalSignalAuxiliaryTimeframe}
+                      onChange={(event) => update(
+                        'globalSignalAuxiliaryTimeframe',
+                        event.target.value as RiskConfig['supertrendTimeframe'],
+                      )}
+                    >
+                      {globalAuxiliaryOptions.map((option) => (
+                        <option key={option} value={option}>
+                          {GLOBAL_SIGNAL_TIMEFRAME_LABELS[option]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field-block">
+                    <span>Exit method</span>
+                    <select
+                      value={form.globalSignalExitMode}
+                      onChange={(event) => update(
+                        'globalSignalExitMode',
+                        event.target.value as RiskConfig['globalSignalExitMode'],
+                      )}
+                    >
+                      <option value="normal">Normal strategy / ROI exit</option>
+                      <option value="signal">Global reversal signal (profit only)</option>
+                    </select>
+                  </label>
+                  <label className="field-block">
+                    <span>Minimum prior-zone candles</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={1000}
+                      step={1}
+                      value={form.globalSignalMinZoneCandles}
+                      onChange={(event) => update(
+                        'globalSignalMinZoneCandles',
+                        Number(event.target.value),
+                      )}
+                    />
+                  </label>
+                </div>
+                <p className="global-signal-rule">
+                  A reversal is eligible only after the previous zone lasts for the minimum candle count.
+                  No entry is inferred just because the available history starts inside a zone.
+                  {form.globalSignalExitMode === 'signal'
+                    ? ' Signal exits close only profitable positions; losing positions stay under current broker risk controls. '
+                    : ' Normal strategy and ROI exits remain in control. '}
+                  A full primary candle is left between exit and re-entry.
+                </p>
+              </>}
+              {!globalSignalSettingsValid && (
+                <small className="risk-trade-status--error" role="alert">
+                  Choose an integer duration from 1 to 1000 candles and an auxiliary timeframe no lower than the primary.
+                </small>
+              )}
+              {globalSignalSettingsUnsaved && (
+                <small className="supertrend-unsaved" role="status">
+                  Global Signal changes are not active yet. Save the Risk policy to apply them.
+                </small>
+              )}
+            </section>
             <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. Exposure and direction limits apply before an automatic order. Open-trade trailing is managed independently of approved Hyperopt settings for all OANDA open trades. Profit trailing uses the account-wide activation and gap settings; loss-side trailing also requires the pair's Supertrend filter to be set to AUTO and approve the direction opposite to the trade.</p>
             <section className="risk-margin-panel" aria-label="OANDA margin usage">
               <div className="risk-margin-heading">
@@ -1080,7 +1242,7 @@ export function RiskPage() {
                   onError: (error) => setSaveFeedback(error instanceof Error ? error.message : 'Risk policy was rejected by the backend.'),
                 })
               }}
-              disabled={!form || saveMutation.isPending}
+              disabled={!form || saveMutation.isPending || !globalSignalSettingsValid}
             >
               {saveMutation.isPending ? '⏳ Saving…' : '💾 Save risk policy'}
             </button>

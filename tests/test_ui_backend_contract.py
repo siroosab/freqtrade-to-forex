@@ -1730,6 +1730,158 @@ def test_websocket_market_channel_connects():
         assert "instruments" in message["data"]
 
 
+def test_global_signal_mode_replaces_chart_strategy_markers(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import freqtrade.forex.api as scoped_api
+
+    risk_config_path = tmp_path / "risk-config.json"
+    risk_config_path.write_text(
+        json.dumps({
+            "EUR/USD": {
+                "globalSignalEnabled": True,
+                "globalSignalPrimaryTimeframe": "M15",
+                "globalSignalAuxiliaryTimeframe": "H1",
+                "globalSignalExitMode": "signal",
+                "globalSignalMinZoneCandles": 10,
+            }
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_config_path))
+    monkeypatch.setenv("OANDA_CONFIG_PATH", str(tmp_path / "config.json"))
+
+    candles = [
+        SimpleNamespace(
+            time=(datetime(2026, 10, 13, tzinfo=UTC) + timedelta(minutes=15 * index))
+            .isoformat()
+            .replace("+00:00", "Z"),
+            complete=True,
+            open=Decimal("1.0"),
+            high=Decimal("1.1"),
+            low=Decimal("0.9"),
+            close=Decimal(str(1 + index / 100)),
+            volume=100,
+        )
+        for index in range(30)
+    ]
+    candle_requests = []
+
+    class FakeClient:
+        def __init__(self, token, account_id, environment):
+            del token, account_id, environment
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def get_candles(self, instrument, granularity, *, count):
+            candle_requests.append((instrument, granularity, count))
+            return candles
+
+        async def get_open_trades(self):
+            return []
+
+        async def get_closed_trades(self, *, count):
+            del count
+            return []
+
+    class FakeAdapter:
+        def __init__(self, strategy, pair, informative, *, mtf_filter=None):
+            del strategy, pair, informative, mtf_filter
+
+        def signal_series(self, frame):
+            return [SimpleNamespace(value="none") for _ in range(len(frame))]
+
+        def indicator_frame(self, frame):
+            result = frame.copy()
+            result["exit_long"] = False
+            result["exit_short"] = False
+            return result
+
+    def analyze_global_filter(primary, auxiliary, primary_timeframe, auxiliary_timeframe):
+        del auxiliary, primary_timeframe, auxiliary_timeframe
+        sides = ["SHORT"] * 10 + ["LONG"] * 10 + ["SHORT"] * 10
+        return {
+            "points": [
+                {
+                    "time": row.date.isoformat(),
+                    "endTime": (row.date + timedelta(minutes=15)).isoformat(),
+                    "side": sides[index],
+                    "supertrend": None,
+                }
+                for index, row in enumerate(primary.itertuples(index=False))
+            ],
+            "currentSide": sides[-1],
+            "currentSupertrend": None,
+        }
+
+    monkeypatch.setattr(
+        scoped_api,
+        "load_forex_config",
+        lambda path: {
+            "pair_approved_revisions": {
+                "EUR_USD": {
+                    "pair": "EUR/USD",
+                    "strategyClass": "TestStrategy",
+                    "timeframe": "M15",
+                }
+            },
+            "pair_strategies": {"EUR_USD": "TestStrategy"},
+            "pair_timeframes": {"EUR_USD": "M15"},
+        },
+    )
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaClient",
+        FakeClient,
+    )
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaSettings.from_environment",
+        lambda: SimpleNamespace(
+            token="test-token",
+            account_id="test-account",
+            environment="practice",
+        ),
+    )
+    monkeypatch.setattr(
+        "freqtrade.forex.api.FreqtradeStrategyAdapter",
+        FakeAdapter,
+    )
+    monkeypatch.setattr(
+        "freqtrade.forex.api.load_strategy",
+        lambda *args, **kwargs: SimpleNamespace(minimal_roi={}, use_exit_signal=True),
+    )
+    monkeypatch.setattr(
+        "freqtrade.forex.api.strategy_required_informative_timeframes",
+        lambda strategy, pair: [],
+    )
+    monkeypatch.setattr(
+        "freqtrade.forex.api.analyze_supertrend_filter",
+        analyze_global_filter,
+    )
+
+    with TestClient(create_app(tmp_path / "global-chart.sqlite")) as client:
+        response = client.get(
+            "/api/v1/orders/chart?pair=EUR%2FUSD&timeframe=M15&count=30"
+        )
+
+    assert response.status_code == 200, response.text
+    chart = response.json()
+    assert chart["signalMode"] == "global"
+    assert chart["approvedStrategy"] == "Global Signal"
+    assert [signal["signalType"] for signal in chart["signals"]] == [
+        "entry_long",
+        "exit_long",
+        "entry_short",
+    ]
+    assert all(signal["signalSource"] == "global" for signal in chart["signals"])
+    assert chart["signals"][1]["profitPercent"] > 0
+    assert candle_requests[-2][1:] == ("M15", 42)
+    assert candle_requests[-1][1] == "H1"
+
+
 @pytest.mark.parametrize(
     (
         "stop_distance_mode",

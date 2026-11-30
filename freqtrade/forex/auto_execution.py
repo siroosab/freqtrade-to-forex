@@ -11,6 +11,11 @@ from typing import Any
 import pandas as pd
 
 from freqtrade.forex.config import OandaSettings
+from freqtrade.forex.global_signal import (
+    global_signal_active_transition,
+    global_signal_transitions,
+    validate_global_signal_settings,
+)
 from freqtrade.forex.market_calendar import instrument_schedule
 from freqtrade.forex.market_hours import market_schedule
 from freqtrade.forex.models import OandaHomeConversion, OandaInstrument, OandaPrice
@@ -32,6 +37,7 @@ from freqtrade.forex.supertrend_filter import (
     supertrend_filter_settings,
     supertrend_granularity,
 )
+from freqtrade.timeframe import timeframe_to_seconds
 
 
 _AUTO_TRADE_TAG = "auto"
@@ -139,7 +145,7 @@ async def _profitable_open_trades(client: OandaClient) -> list[dict[str, Any]]:
             raise AutoExecutionError("OANDA returned an invalid open-trade profit value") from exc
         if not unrealized_pl.is_finite():
             raise AutoExecutionError("OANDA returned a non-finite open-trade profit value")
-        if unrealized_pl > 0:
+        if unrealized_pl.is_finite() and unrealized_pl > 0:
             profitable_trades.append(trade)
     return profitable_trades
 
@@ -327,6 +333,8 @@ class OandaAutoStrategyExecutor:
         risk_configs: dict[str, dict[str, object]],
         *,
         last_processed: dict[str, str] | None = None,
+        global_signal_last_processed: dict[str, str] | None = None,
+        global_signal_pending_entries: dict[str, dict[str, object]] | None = None,
         entry_retries: dict[str, dict[str, object]] | None = None,
         checkpoint: Callable[[], None] | None = None,
         pre_close_protection_enabled: bool = False,
@@ -348,6 +356,14 @@ class OandaAutoStrategyExecutor:
         self.setup = setup
         self.risk_configs = risk_configs
         self.last_processed = last_processed if last_processed is not None else {}
+        self.global_signal_last_processed = (
+            global_signal_last_processed if global_signal_last_processed is not None else {}
+        )
+        self.global_signal_pending_entries = (
+            global_signal_pending_entries
+            if global_signal_pending_entries is not None
+            else {}
+        )
         self.entry_retries = entry_retries if entry_retries is not None else {}
         self.checkpoint = checkpoint
         self.pre_close_protection_enabled = pre_close_protection_enabled
@@ -560,6 +576,18 @@ class OandaAutoStrategyExecutor:
         if candles.empty:
             raise AutoExecutionError(f"No completed candles returned for {pair}")
 
+        risk = self.risk_configs.get(pair, {})
+        try:
+            global_settings = validate_global_signal_settings(risk)
+        except ValueError as exc:
+            raise AutoExecutionError(str(exc)) from exc
+        if not global_settings["enabled"]:
+            pending_was_cleared = (
+                self.global_signal_pending_entries.pop(instrument, None) is not None
+            )
+            if pending_was_cleared and self.checkpoint:
+                self.checkpoint()
+
         adapter = await self._strategy_adapter(
             instrument,
             pair,
@@ -569,10 +597,73 @@ class OandaAutoStrategyExecutor:
         )
         parameters = revision.get("hyperopt")
         parameters = parameters if isinstance(parameters, dict) else {}
-        signal = adapter.signal(candles)
+        strategy_signal = (
+            adapter.signal(candles) if not global_settings["enabled"] else Signal.FLAT
+        )
         last_candle = candles.iloc[-1]
-        candle_time = pd.Timestamp(last_candle["date"]).isoformat()
-        risk = self.risk_configs.get(pair, {})
+        strategy_candle_time = pd.Timestamp(last_candle["date"]).isoformat()
+        signal = strategy_signal
+        entry_timeframe = timeframe
+        candle_time = strategy_candle_time
+        entry_candles = candles
+        entry_candle = last_candle
+        global_analysis: dict[str, Any] | None = None
+        global_transition: dict[str, object] | None = None
+        active_global_transition: dict[str, object] | None = None
+        if global_settings["enabled"]:
+            entry_timeframe = global_settings["primary_timeframe"]
+            primary_count = min(
+                max(500, global_settings["min_zone_candles"] + 5),
+                1500,
+            )
+            primary_raw = await self.client.get_candles(
+                instrument,
+                supertrend_granularity(entry_timeframe),
+                count=primary_count,
+            )
+            entry_candles = _candle_frame(primary_raw)
+            if entry_candles.empty:
+                raise AutoExecutionError(
+                    f"No completed Global Signal candles returned for {pair}"
+                )
+            auxiliary_count = min(
+                required_supertrend_candle_count(
+                    entry_timeframe,
+                    global_settings["auxiliary_timeframe"],
+                    len(entry_candles),
+                ),
+                5000,
+            )
+            auxiliary_raw = await self.client.get_candles(
+                instrument,
+                supertrend_granularity(global_settings["auxiliary_timeframe"]),
+                count=auxiliary_count,
+            )
+            auxiliary_candles = _candle_frame(auxiliary_raw)
+            global_analysis = analyze_supertrend_filter(
+                entry_candles,
+                auxiliary_candles,
+                entry_timeframe,
+                global_settings["auxiliary_timeframe"],
+            )
+            points = global_analysis["points"]
+            entry_candle = entry_candles.iloc[-1]
+            candle_time = pd.Timestamp(entry_candle["date"]).isoformat()
+            transitions = global_signal_transitions(
+                points, global_settings["min_zone_candles"]
+            )
+            active_global_transition = global_signal_active_transition(
+                points, global_settings["min_zone_candles"]
+            )
+            if transitions and transitions[-1]["index"] == len(points) - 1:
+                global_transition = transitions[-1]
+                signal = (
+                    Signal.LONG
+                    if global_transition["side"] == "LONG"
+                    else Signal.SHORT
+                )
+            else:
+                signal = Signal.FLAT
         panel_stop_loss = risk.get("stopLoss")
         if (
             panel_stop_loss is None
@@ -589,19 +680,27 @@ class OandaAutoStrategyExecutor:
             )
         closure = _calendar_closure(instrument, datetime.now(UTC))
         if closure is not None:
-            self._mark_processed(instrument, candle_time)
+            self._mark_processed(instrument, strategy_candle_time)
+            if global_settings["enabled"]:
+                self._mark_global_processed(instrument, candle_time)
             return _market_closed_result(
-                pair, timeframe, closure[0], reopens_at=closure[1], candleTime=candle_time
+                pair,
+                entry_timeframe,
+                closure[0],
+                reopens_at=closure[1],
+                candleTime=candle_time,
             )
         price_values = await self.client.get_prices((instrument,))
         if not price_values:
             raise AutoExecutionError(f"OANDA returned no current quote for {pair}")
         price = price_values[0]
         if not price.tradeable:
-            self._mark_processed(instrument, candle_time)
+            self._mark_processed(instrument, strategy_candle_time)
+            if global_settings["enabled"]:
+                self._mark_global_processed(instrument, candle_time)
             return _market_closed_result(
                 pair,
-                timeframe,
+                entry_timeframe,
                 f"{pair} is not currently tradeable (market closed or halted at OANDA).",
                 candleTime=candle_time,
             )
@@ -622,14 +721,17 @@ class OandaAutoStrategyExecutor:
             return retry_result
 
         close_result = None
-        if self.last_processed.get(instrument) != candle_time:
+        if self.last_processed.get(instrument) != strategy_candle_time and (
+            not global_settings["enabled"]
+            or global_settings["exit_mode"] == "normal"
+        ):
             close_result = await self._close_on_strategy_exit(
                 pair,
                 timeframe,
-                candle_time,
+                strategy_candle_time,
                 candles,
                 adapter,
-                signal,
+                Signal.FLAT if global_settings["enabled"] else strategy_signal,
                 price,
                 automated_trades,
                 open_trades,
@@ -638,58 +740,204 @@ class OandaAutoStrategyExecutor:
             )
         if close_result:
             close_result["signalPrice"] = str(last_candle["close"])
+            if (
+                global_settings["enabled"]
+                and close_result.get("status") == "closed"
+                and global_analysis is not None
+                and automated_trades
+            ):
+                closed_side = _trade_side(automated_trades[0]).upper()
+                current_global_side = global_analysis["currentSide"]
+                if current_global_side in {"LONG", "SHORT"} and current_global_side != closed_side:
+                    self._queue_global_gap_entry(
+                        instrument,
+                        current_global_side,
+                        candle_time,
+                        entry_timeframe,
+                        global_settings["auxiliary_timeframe"],
+                        global_settings["min_zone_candles"],
+                    )
+                self._mark_global_processed(instrument, candle_time)
             return close_result
 
-        if self.last_processed.get(instrument) == candle_time:
+        if (
+            not global_settings["enabled"]
+            and self.last_processed.get(instrument) == strategy_candle_time
+        ):
             return {
                 "pair": pair,
                 "timeframe": timeframe,
-                "signal": signal.value,
-                "candleTime": candle_time,
+                "signal": strategy_signal.value,
+                "candleTime": strategy_candle_time,
                 "signalPrice": str(last_candle["close"]),
                 "status": "already_processed",
             }
 
+        if global_settings["enabled"]:
+            if self.global_signal_last_processed.get(instrument) == candle_time:
+                return {
+                    "pair": pair,
+                    "timeframe": entry_timeframe,
+                    "signal": signal.value,
+                    "candleTime": candle_time,
+                    "signalPrice": str(entry_candle["close"]),
+                    "status": "already_processed",
+                }
+            current_side = (
+                global_analysis["currentSide"] if global_analysis is not None else "NEUTRAL"
+            )
+            pending_entry = self.global_signal_pending_entries.get(instrument)
+            if pending_entry is not None:
+                if (
+                    pending_entry.get("timeframe") != entry_timeframe
+                    or pending_entry.get("auxiliaryTimeframe")
+                    != global_settings["auxiliary_timeframe"]
+                    or pending_entry.get("minZoneCandles")
+                    != global_settings["min_zone_candles"]
+                ):
+                    self.global_signal_pending_entries.pop(instrument, None)
+                    pending_entry = None
+            if pending_entry is not None:
+                pending_side = str(pending_entry.get("side", "")).upper()
+                eligible_after = str(pending_entry.get("eligibleAfter", ""))
+                if current_side not in {"LONG", "SHORT"}:
+                    self.global_signal_pending_entries.pop(instrument, None)
+                    signal = Signal.FLAT
+                elif pending_side != current_side:
+                    pending_entry["side"] = current_side
+                    signal = Signal.FLAT
+                elif eligible_after and pd.Timestamp(
+                    global_analysis["points"][-1]["endTime"]
+                ) >= pd.Timestamp(eligible_after):
+                    signal = Signal.LONG if pending_side == "LONG" else Signal.SHORT
+                    self.global_signal_pending_entries.pop(instrument, None)
+                else:
+                    signal = Signal.FLAT
+            elif global_transition is None:
+                signal = Signal.FLAT
+
+            if (
+                global_settings["exit_mode"] == "signal"
+                and active_global_transition is not None
+                and automated_trades
+            ):
+                automated_side = _trade_side(automated_trades[0])
+                reversed_side = str(active_global_transition["side"]).lower()
+                if automated_side != reversed_side:
+                    try:
+                        unrealized_pl = Decimal(
+                            str(automated_trades[0].get("unrealizedPL", "0"))
+                        )
+                    except (InvalidOperation, TypeError, ValueError) as exc:
+                        raise AutoExecutionError(
+                            f"Open trade profit is invalid for {pair}"
+                        ) from exc
+                    if not unrealized_pl.is_finite():
+                        raise AutoExecutionError(
+                            f"Open trade profit is not finite for {pair}"
+                        )
+                    if unrealized_pl > 0:
+                        closed = await self._close_automated_trades(automated_trades)
+                        open_trades[:] = [
+                            trade for trade in open_trades if trade not in automated_trades
+                        ]
+                        self._mark_global_processed(instrument, candle_time)
+                        if not _filled_close(closed):
+                            return {
+                                "pair": pair,
+                                "timeframe": entry_timeframe,
+                                "signal": signal.value,
+                                "candleTime": candle_time,
+                                "status": "close_not_filled",
+                                "reason": (
+                                    "OANDA did not confirm a fill while closing the "
+                                    "profitable Global Signal trade"
+                                ),
+                            }
+                        self._queue_global_gap_entry(
+                            instrument,
+                            str(active_global_transition["side"]),
+                            candle_time,
+                            entry_timeframe,
+                            global_settings["auxiliary_timeframe"],
+                            global_settings["min_zone_candles"],
+                        )
+                        return {
+                            "pair": pair,
+                            "timeframe": entry_timeframe,
+                            "signal": signal.value,
+                            "candleTime": candle_time,
+                            "status": "closed",
+                            "reason": "Profitable Global Signal reversal",
+                            "transactionId": closed.get("orderFillTransaction", {}).get("id"),
+                        }
+                    signal = Signal.FLAT
+
+            if signal is Signal.FLAT:
+                self._mark_global_processed(instrument, candle_time)
+                return {
+                    "pair": pair,
+                    "timeframe": entry_timeframe,
+                    "signal": signal.value,
+                    "candleTime": candle_time,
+                    "signalPrice": str(entry_candle["close"]),
+                    "status": "no_entry",
+                }
+
+        entry_candle_time = candle_time
+        entry_signal_price = str(entry_candle["close"])
         entry_gate_result = self._entry_signal_gate(
             instrument,
             pair,
-            timeframe,
-            candle_time,
+            entry_timeframe,
+            entry_candle_time,
             signal,
-            str(last_candle["close"]),
+            entry_signal_price,
             open_trades,
         )
         if entry_gate_result is not None:
+            if global_settings["enabled"]:
+                self._mark_global_processed(instrument, candle_time)
             return entry_gate_result
 
         side = "long" if signal is Signal.LONG else "short"
+        entry_risk = risk
+        if global_settings["enabled"] and str(risk.get("side", "")).upper() == "AUTO":
+            entry_risk = {**risk, "side": "BOTH"}
         side_rejection = await self._entry_side_rejection(
             instrument,
             pair,
-            timeframe,
-            candle_time,
+            entry_timeframe,
+            entry_candle_time,
             signal,
             side,
-            risk,
-            str(last_candle["close"]),
-            candles.tail(1),
+            entry_risk,
+            entry_signal_price,
+            entry_candles.tail(1),
         )
         if side_rejection is not None:
-            self._mark_processed(instrument, candle_time)
+            if global_settings["enabled"]:
+                self._mark_global_processed(instrument, candle_time)
+            else:
+                self._mark_processed(instrument, candle_time)
             return side_rejection
 
-        return await self._execute_signal_entry(
+        result = await self._execute_signal_entry(
             pair,
-            timeframe,
+            entry_timeframe,
             instrument,
-            candle_time,
+            entry_candle_time,
             signal,
             side,
             risk,
             account,
             price,
-            signal_price=str(last_candle["close"]),
+            signal_price=entry_signal_price,
         )
+        if global_settings["enabled"]:
+            self._mark_processed(instrument, strategy_candle_time)
+            self._mark_global_processed(instrument, candle_time)
+        return result
 
     async def _process_existing_order_book_entry(
         self,
@@ -1417,6 +1665,34 @@ class OandaAutoStrategyExecutor:
 
     def _mark_processed(self, instrument: str, candle_time: str) -> None:
         self.last_processed[instrument] = candle_time
+        if self.checkpoint:
+            self.checkpoint()
+
+    def _mark_global_processed(self, instrument: str, candle_time: str) -> None:
+        self.global_signal_last_processed[instrument] = candle_time
+        if self.checkpoint:
+            self.checkpoint()
+
+    def _queue_global_gap_entry(
+        self,
+        instrument: str,
+        side: str,
+        candle_time: str,
+        timeframe: str,
+        auxiliary_timeframe: str,
+        min_zone_candles: int,
+    ) -> None:
+        duration = timeframe_to_seconds(freqtrade_timeframe(timeframe))
+        eligible_after = (
+            pd.Timestamp(candle_time) + pd.Timedelta(seconds=duration * 3)
+        ).isoformat()
+        self.global_signal_pending_entries[instrument] = {
+            "side": side,
+            "eligibleAfter": eligible_after,
+            "timeframe": timeframe,
+            "auxiliaryTimeframe": auxiliary_timeframe,
+            "minZoneCandles": min_zone_candles,
+        }
         if self.checkpoint:
             self.checkpoint()
 

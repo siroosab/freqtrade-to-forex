@@ -62,6 +62,12 @@ from freqtrade.forex.email_notifications import (
     send_gmail_email,
     validate_email_notification_settings,
 )
+from freqtrade.forex.global_signal import (
+    GLOBAL_SIGNAL_DEFAULTS,
+    global_signal_history,
+    global_signal_transitions,
+    validate_global_signal_settings,
+)
 from freqtrade.forex.health import OandaHealthCheck
 from freqtrade.forex.historical import HistoricalCandleStore
 from freqtrade.forex.ledger import PaperLedger
@@ -1477,6 +1483,20 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             status_code=500,
                             detail=f"Persisted Supertrend filter settings are invalid: {exc}",
                         ) from exc
+                    try:
+                        saved_global_signal = validate_global_signal_settings(saved_config)
+                    except ValueError as exc:
+                        raise HTTPException(
+                            status_code=500,
+                            detail=f"Persisted Global Signal settings are invalid: {exc}",
+                        ) from exc
+                    saved_config.update({
+                        "globalSignalEnabled": saved_global_signal["enabled"],
+                        "globalSignalPrimaryTimeframe": saved_global_signal["primary_timeframe"],
+                        "globalSignalAuxiliaryTimeframe": saved_global_signal["auxiliary_timeframe"],
+                        "globalSignalExitMode": saved_global_signal["exit_mode"],
+                        "globalSignalMinZoneCandles": saved_global_signal["min_zone_candles"],
+                    })
                     if (
                         saved_config.get("source") == "default-policy"
                         and str(saved_config.get("side", "")).upper() == "NONE"
@@ -1492,6 +1512,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxExposureMode": "margin_percent",
             "side": "BOTH",
             "supertrendTimeframe": DEFAULT_SUPERTREND_TIMEFRAME,
+            **GLOBAL_SIGNAL_DEFAULTS,
             "stopLoss": None,
             "stopLossMode": "price",
             "trailingProfitBufferPips": "3",
@@ -1511,6 +1532,20 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         for key in tuple(config):
             if key.startswith("autoSide"):
                 config.pop(key)
+        try:
+            global_signal = validate_global_signal_settings(config)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Risk Global Signal settings are invalid: {exc}",
+            ) from exc
+        config.update({
+            "globalSignalEnabled": global_signal["enabled"],
+            "globalSignalPrimaryTimeframe": global_signal["primary_timeframe"],
+            "globalSignalAuxiliaryTimeframe": global_signal["auxiliary_timeframe"],
+            "globalSignalExitMode": global_signal["exit_mode"],
+            "globalSignalMinZoneCandles": global_signal["min_zone_candles"],
+        })
         if isinstance(config["maxExposure"], str):
             config["maxExposure"] = (
                 config["maxExposure"].replace("$", "").replace(",", "").replace("%", "").strip()
@@ -1617,7 +1652,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
     def read_strategy_execution_state() -> dict[str, object]:
         if not strategy_execution_state_path.exists():
-            return {"enabled": False, "lastProcessed": {}, "results": []}
+            return {
+                "enabled": False,
+                "lastProcessed": {},
+                "globalSignalLastProcessed": {},
+                "globalSignalPendingEntries": {},
+                "results": [],
+            }
         try:
             payload = json.loads(strategy_execution_state_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -1633,6 +1674,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             )
         payload.setdefault("enabled", False)
         payload.setdefault("lastProcessed", {})
+        payload.setdefault("globalSignalLastProcessed", {})
+        payload.setdefault("globalSignalPendingEntries", {})
         payload.setdefault("entryRetries", {})
         payload.setdefault("results", [])
         payload.setdefault("preCloseProtectionEnabled", False)
@@ -1725,12 +1768,23 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         last_processed = state.get("lastProcessed", {})
         if not isinstance(last_processed, dict):
             last_processed = {}
+        global_signal_last_processed = state.get("globalSignalLastProcessed", {})
+        if not isinstance(global_signal_last_processed, dict):
+            raise ValueError("Automatic Global Signal processing state must be a JSON object")
+        global_signal_pending_entries = state.get("globalSignalPendingEntries", {})
+        if not isinstance(global_signal_pending_entries, dict) or any(
+            not isinstance(value, dict)
+            for value in global_signal_pending_entries.values()
+        ):
+            raise ValueError("Automatic Global Signal pending-entry state is invalid")
         entry_retries = state.get("entryRetries", {})
         if not isinstance(entry_retries, dict):
             raise ValueError("Automatic strategy entry retry state must be a JSON object")
 
         def checkpoint() -> None:
             state["lastProcessed"] = last_processed
+            state["globalSignalLastProcessed"] = global_signal_last_processed
+            state["globalSignalPendingEntries"] = global_signal_pending_entries
             state["entryRetries"] = entry_retries
             write_strategy_execution_state(state)
 
@@ -1781,6 +1835,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 setup,
                 risk_configs,
                 last_processed=last_processed,
+                global_signal_last_processed=global_signal_last_processed,
+                global_signal_pending_entries=global_signal_pending_entries,
                 entry_retries=entry_retries,
                 checkpoint=checkpoint,
                 pre_close_protection_enabled=state.get("preCloseProtectionEnabled") is True,
@@ -3896,6 +3952,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxExposureMode",
             "side",
             "supertrendTimeframe",
+            "globalSignalEnabled",
+            "globalSignalPrimaryTimeframe",
+            "globalSignalAuxiliaryTimeframe",
+            "globalSignalExitMode",
+            "globalSignalMinZoneCandles",
             "stopLoss",
             "stopLossMode",
             "takeProfit",
@@ -3929,6 +3990,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            global_signal = validate_global_signal_settings(candidate)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        candidate.update({
+            "globalSignalEnabled": global_signal["enabled"],
+            "globalSignalPrimaryTimeframe": global_signal["primary_timeframe"],
+            "globalSignalAuxiliaryTimeframe": global_signal["auxiliary_timeframe"],
+            "globalSignalExitMode": global_signal["exit_mode"],
+            "globalSignalMinZoneCandles": global_signal["min_zone_candles"],
+        })
         if candidate["maxExposureMode"] not in {
             "margin_gbp",
             "margin_percent",
@@ -4369,7 +4441,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
     @app.get("/api/v1/orders/chart")
     async def orders_chart(pair: str = "EUR/USD", timeframe: str = "M15", count: int = 120) -> dict:
-        """Return selected-view candles with signals from the pair's approved strategy timeframe."""
+        """Return chart candles with approved-strategy or active Global Signal markers."""
         try:
             normalized_pair = normalize_pair(pair)
             instrument_name = normalized_pair.replace("/", "_")
@@ -4407,7 +4479,22 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     status_code=409,
                     detail="No approved strategy/timeframe is configured for this pair",
                 )
-            config_key = json.dumps(approved_revision, sort_keys=True, default=str)
+            chart_risk = risk_config_for_pair(normalized_pair)
+            try:
+                global_signal_settings = validate_global_signal_settings(chart_risk)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Global Signal settings are invalid: {exc}",
+                ) from exc
+            config_key = json.dumps(
+                {
+                    "approvedRevision": approved_revision,
+                    "globalSignal": global_signal_settings,
+                },
+                sort_keys=True,
+                default=str,
+            )
             cache_key = (normalized_pair, view_timeframe, count, config_key)
             now = asyncio.get_running_loop().time()
             cached_chart = chart_cache.get(cache_key)
@@ -4673,6 +4760,140 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 "signalType": f"exit_{direction}",
                             }
                         )
+                if global_signal_settings["enabled"]:
+                    primary_timeframe = global_signal_settings["primary_timeframe"]
+                    auxiliary_timeframe = global_signal_settings["auxiliary_timeframe"]
+                    primary_seconds = (
+                        30 * 86400
+                        if primary_timeframe == "M"
+                        else timeframe_to_seconds(freqtrade_timeframe(primary_timeframe))
+                    )
+                    global_primary_count = min(
+                        max(
+                            math.ceil(count * view_seconds / primary_seconds)
+                            + global_signal_settings["min_zone_candles"]
+                            + 2,
+                            global_signal_settings["min_zone_candles"] + 2,
+                        ),
+                        5000,
+                    )
+                    global_primary_raw = await client.get_candles(
+                        instrument_name,
+                        supertrend_granularity(primary_timeframe),
+                        count=global_primary_count,
+                    )
+                    global_primary = df_from_raw_candles(
+                        [candle for candle in global_primary_raw if candle.complete]
+                    ).sort_values("date").reset_index(drop=True)
+                    if global_primary.empty:
+                        raise HTTPException(
+                            status_code=503,
+                            detail=f"No completed Global Signal candles returned for {normalized_pair}",
+                        )
+                    global_auxiliary_count = min(
+                        required_supertrend_candle_count(
+                            primary_timeframe,
+                            auxiliary_timeframe,
+                            len(global_primary),
+                        ),
+                        5000,
+                    )
+                    global_auxiliary_raw = await client.get_candles(
+                        instrument_name,
+                        supertrend_granularity(auxiliary_timeframe),
+                        count=global_auxiliary_count,
+                    )
+                    global_auxiliary = df_from_raw_candles(
+                        [candle for candle in global_auxiliary_raw if candle.complete]
+                    )
+                    global_analysis = analyze_supertrend_filter(
+                        global_primary,
+                        global_auxiliary,
+                        primary_timeframe,
+                        auxiliary_timeframe,
+                    )
+                    if global_signal_settings["exit_mode"] == "signal":
+                        global_markers = global_signal_history(
+                            global_analysis["points"],
+                            pd.to_numeric(
+                                global_primary["close"], errors="coerce"
+                            ).to_numpy(dtype=float).tolist(),
+                            global_signal_settings["min_zone_candles"],
+                        )
+                        signals = []
+                    else:
+                        transitions = global_signal_transitions(
+                            global_analysis["points"],
+                            global_signal_settings["min_zone_candles"],
+                        )
+                        global_markers = [
+                            {
+                                "index": transition["index"],
+                                "side": (
+                                    "BUY"
+                                    if transition["side"] == "LONG"
+                                    else "SELL"
+                                ),
+                                "signalType": (
+                                    "entry_long"
+                                    if transition["side"] == "LONG"
+                                    else "entry_short"
+                                ),
+                                "price": float(
+                                    global_primary.iloc[transition["index"]]["close"]
+                                ),
+                                "signalTime": global_analysis["points"][
+                                    transition["index"]
+                                ]["endTime"],
+                            }
+                            for transition in transitions
+                        ]
+                        signals = [
+                            item
+                            for item in signals
+                            if item.get("signalType", "").startswith("exit_")
+                        ]
+                    chart_start_time = (
+                        pd.Timestamp(view_times[0])
+                        if view_times
+                        else pd.Timestamp.max.tz_localize("UTC")
+                    )
+                    for marker in global_markers:
+                        marker_index = int(marker["index"])
+                        marker_time = pd.Timestamp(
+                            global_analysis["points"][marker_index]["endTime"]
+                        )
+                        if marker_time.tzinfo is None:
+                            marker_time = marker_time.tz_localize("UTC")
+                        else:
+                            marker_time = marker_time.tz_convert("UTC")
+                        if marker_time < chart_start_time:
+                            continue
+                        chart_position = (
+                            pd.to_datetime(view_times, utc=True).searchsorted(
+                                marker_time, side="right"
+                            )
+                            - 1
+                        )
+                        if chart_position < 0:
+                            continue
+                        signal_data = {
+                            "time": view_times[chart_position],
+                            "signalTime": marker_time.isoformat(),
+                            "side": marker["side"],
+                            "price": marker["price"],
+                            "sourceTimeframe": primary_timeframe,
+                            "signalSource": "global",
+                            "signalType": marker["signalType"],
+                        }
+                        if "profitPercent" in marker:
+                            signal_data["profitPercent"] = marker["profitPercent"]
+                        signals.append(signal_data)
+                    signals.sort(
+                        key=lambda item: pd.Timestamp(
+                            item.get("signalTime", item["time"])
+                        )
+                    )
                 # Backtests hold one position per pair, so an entry signal repeated
                 # while the same direction is still open does not become a new trade.
                 open_direction: str | None = None
@@ -4720,8 +4941,21 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 chart_data = {
                     "pair": normalized_pair,
                     "timeframe": view_timeframe,
-                    "approvedTimeframe": approved_timeframe,
-                    "approvedStrategy": approved_strategy,
+                    "approvedTimeframe": (
+                        global_signal_settings["primary_timeframe"]
+                        if global_signal_settings["enabled"]
+                        else approved_timeframe
+                    ),
+                    "approvedStrategy": (
+                        "Global Signal"
+                        if global_signal_settings["enabled"]
+                        else approved_strategy
+                    ),
+                    "signalMode": (
+                        "global"
+                        if global_signal_settings["enabled"]
+                        else "strategy"
+                    ),
                     "candles": [
                         {
                             "time": candle.time,
@@ -10580,15 +10814,31 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             if stdlib_time.monotonic() < retry_after:
                 return None
             risk = risk_config_for_pair(normalize_pair(instrument_name))
-            if str(risk.get("side", "")).upper() != "AUTO":
+            try:
+                global_signal = validate_global_signal_settings(risk)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Global Signal settings are invalid: {exc}",
+                ) from exc
+            global_enabled = global_signal["enabled"]
+            if not global_enabled and str(risk.get("side", "")).upper() != "AUTO":
                 return {
                     "approvedSide": None,
                     "enabled": False,
                     "source": "Pair Supertrend filter is not set to AUTO",
                 }
-            filter_timeframe = supertrend_filter_settings(risk)
-            primary_timeframe = str(
-                strategy_config_for_pair(normalize_pair(instrument_name))["timeframe"]
+            filter_timeframe = (
+                global_signal["auxiliary_timeframe"]
+                if global_enabled
+                else supertrend_filter_settings(risk)
+            )
+            primary_timeframe = (
+                global_signal["primary_timeframe"]
+                if global_enabled
+                else str(
+                    strategy_config_for_pair(normalize_pair(instrument_name))["timeframe"]
+                )
             )
             normalized_primary_timeframe = freqtrade_timeframe(primary_timeframe)
             primary = completed_candle_frame(
@@ -10623,7 +10873,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "enabled": True,
                 "supertrendTimeframe": filter_timeframe,
                 "currentSupertrend": analysis["currentSupertrend"],
-                "source": "Pair Supertrend filter",
+                "source": (
+                    "Global Signal Supertrend"
+                    if global_enabled
+                    else "Pair Supertrend filter"
+                ),
             }
 
         async def close_near_peak_profitable_trade(
@@ -11406,6 +11660,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     "reasonCode": reason_code,
                                     "tradeSide": trade_side,
                                     "approvedSide": current_direction,
+                                    "filterSource": (
+                                        filter_state.get("source")
+                                        if isinstance(filter_state, dict)
+                                        else None
+                                    ),
                                     "filterEnabled": bool(
                                         isinstance(filter_state, dict)
                                         and filter_state.get("enabled")

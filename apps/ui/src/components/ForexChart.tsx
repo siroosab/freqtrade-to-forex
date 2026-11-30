@@ -10,8 +10,10 @@ type ChartSignal = {
   side: 'BUY' | 'SELL'
   price: number
   sourceTimeframe: string
+  signalSource?: 'global' | 'strategy'
   signalType: ChartSignalType
   repeat?: boolean
+  profitPercent?: number
 }
 
 function matchesSupertrendDirection(
@@ -47,6 +49,7 @@ export type ForexChartData = {
   timeframe: string
   approvedTimeframe: string
   approvedStrategy: string
+  signalMode?: 'strategy' | 'global'
   candles: ChartCandle[]
   signals: ChartSignal[]
   trades: ChartTrade[]
@@ -387,7 +390,12 @@ export function ForexChart({
       <div className="chart-meta">
         <strong>{data.pair}</strong>
         <span>{data.timeframe} view</span>
-        <span className="chart-approved-scope" title="Approved strategy and signal timeframe">{data.approvedStrategy} · {data.approvedTimeframe}</span>
+        <span
+          className="chart-approved-scope"
+          title={data.signalMode === 'global' ? 'Strategy-independent Global Signal timeframe' : 'Approved strategy and signal timeframe'}
+        >
+          {data.signalMode === 'global' ? 'Global Signal' : data.approvedStrategy} · {data.approvedTimeframe}
+        </span>
         <span>{data.candles.length} candles</span>
         <div className="chart-zoom-controls" aria-label="Chart zoom controls">
           <button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => zoom(-1)} disabled={zoomLevel === 0}>-</button>
@@ -490,8 +498,15 @@ export function ForexChart({
             const isExit = signalType === 'exit_long' || signalType === 'exit_short'
             const isLong = signalType === 'entry_long' || signalType === 'exit_long'
             if (isExit ? !visible[signalType === 'exit_long' ? 'exitLong' : 'exitShort'] : !visible[signalType === 'entry_long' ? 'buy' : 'sell']) return null
-            const label = isExit ? `EXIT ${isLong ? 'LONG' : 'SHORT'}` : `${isLong ? 'BUY' : 'SELL'} ENTRY`
-            const labelWidth = isExit ? 68 : 72
+            const profitLabel = isExit
+              && typeof signal.profitPercent === 'number'
+              && Number.isFinite(signal.profitPercent)
+              ? ` ${signal.profitPercent > 0 ? '+' : ''}${signal.profitPercent.toFixed(2)}%`
+              : ''
+            const label = isExit
+              ? `EXIT ${isLong ? 'LONG' : 'SHORT'}${profitLabel}`
+              : `${isLong ? 'BUY' : 'SELL'} ENTRY`
+            const labelWidth = Math.max(isExit ? 68 : 72, label.length * 5.7 + 10)
             const labelX = signal.x + labelWidth + 11 > plotRight - 4
               ? signal.x - labelWidth - 11
               : signal.x + 11
@@ -507,7 +522,7 @@ export function ForexChart({
                 )}
                 <rect x={labelX} y={signal.y - 10} width={labelWidth} height="18" rx="5" />
                 <text x={labelX + 5} y={signal.y + 3}>{label}</text>
-                <title>{label}{signal.repeat ? ' (repeat: a position in this direction is already open, so no new trade)' : ''} · approved strategy {signal.sourceTimeframe}</title>
+                <title>{label}{signal.repeat ? ' (repeat: a position in this direction is already open, so no new trade)' : ''} · {signal.signalSource === 'global' ? 'Global Signal' : 'approved strategy'} {signal.sourceTimeframe}</title>
               </g>
             )
           })}
@@ -569,7 +584,7 @@ export function ForexChart({
             {hoveredIndicatorValues.map((indicator) => (
               <span key={indicator.name}><i className="tooltip-color" style={{ background: indicator.color }} />{indicator.name} {formatValue(indicator.value)}</span>
             ))}
-            {hoveredSignal && <span className={hoveredSignal.side === 'BUY' ? 'tooltip-buy' : 'tooltip-sell'}>{hoveredSignal.signalType?.replace('_', ' ').toUpperCase() ?? `Strategy ${hoveredSignal.side}`} · {hoveredSignal.sourceTimeframe}</span>}
+            {hoveredSignal && <span className={hoveredSignal.side === 'BUY' ? 'tooltip-buy' : 'tooltip-sell'}>{hoveredSignal.signalType?.replace('_', ' ').toUpperCase() ?? `Strategy ${hoveredSignal.side}`} · {hoveredSignal.signalSource === 'global' ? 'Global Signal' : 'strategy'} {hoveredSignal.sourceTimeframe}{typeof hoveredSignal.profitPercent === 'number' ? ` · ${hoveredSignal.profitPercent > 0 ? '+' : ''}${hoveredSignal.profitPercent.toFixed(2)}%` : ''}</span>}
           </div>
         )}
       </div>
@@ -671,7 +686,9 @@ export function ForexChart({
         {supertrend && onSupertrendTimeframeChange && <section className="supertrend-chart-controls" aria-label="Supertrend filter settings">
           <div className="supertrend-chart-heading">
             <strong>Supertrend direction filter</strong>
-            <small>Standard Supertrend (ATR 10, multiplier 3): uptrend approves LONG and downtrend approves SHORT. Automatic entries use this filter when Allowed side is Supertrend-filtered. Hide counter-trend entries to show only entries matching the plotted direction; exit signals remain visible.</small>
+            <small>{data.signalMode === 'global'
+              ? 'Global Signal entries follow completed Supertrend zone changes after the minimum prior-zone duration. Signal exits are shown only when profitable; the displayed return is price-based before spread and financing. Losing positions remain under broker risk controls.'
+              : 'Standard Supertrend (ATR 10, multiplier 3): uptrend approves LONG and downtrend approves SHORT. Automatic entries use this filter when Allowed side is Supertrend-filtered. Hide counter-trend entries to show only entries matching the plotted direction; exit signals remain visible.'}</small>
           </div>
           <label className="field-block">
             <span>Supertrend timeframe</span>

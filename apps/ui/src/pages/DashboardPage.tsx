@@ -576,6 +576,9 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
   const tradeSide = management.tradeSide ?? (position.side === 'BUY' ? 'LONG' : 'SHORT')
   const oppositeSide = tradeSide === 'LONG' ? 'SHORT' : 'LONG'
   const approvedSide = management.approvedSide
+  const filterLabel = management.filterSource === 'Global Signal Supertrend'
+    ? 'Global Signal'
+    : 'Pair Supertrend filter'
 
   switch (management.reasonCode) {
     case 'profit_trailing_active':
@@ -587,17 +590,17 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
         ? `⏳ Waiting for the configured profit buffer (${activationOffset}); current favorable move: ${profit}. Historical peak data is unavailable, so the near-high rule has not been applied.`
         : `⏳ Waiting for the configured profit buffer (${activationOffset}); current favorable move: ${profit}.`
     case 'loss_trailing_active':
-      return `🛡️ Supertrend approves ${approvedSide ?? oppositeSide}, opposite this ${tradeSide} trade. Broker trailing is active (${gap}); still open until its stop is reached.${stopText}`
+      return `🛡️ ${filterLabel} approves ${approvedSide ?? oppositeSide}, opposite this ${tradeSide} trade. Broker trailing is active (${gap}); still open until its stop is reached.${stopText}`
     case 'existing_trailing_active':
       return `🛡️ Broker trailing is active (${gap}); this trade remains open until price reaches its stop.${stopText}`
     case 'loss_filter_disabled':
-      return '⚠️ Loss trailing is waiting because this pair is not using the AUTO Supertrend filter.'
+      return `⚠️ Loss trailing is waiting because ${filterLabel} is disabled for this pair.`
     case 'loss_filter_unavailable':
-      return '⚠️ Loss trailing is waiting because the Pair Supertrend filter is unavailable.'
+      return `⚠️ Loss trailing is waiting because ${filterLabel} is unavailable.`
     case 'loss_waiting_approval':
-      return `⏳ The Supertrend is NEUTRAL; waiting for ${oppositeSide} approval before trailing this losing trade.`
+      return `⏳ ${filterLabel} is NEUTRAL; waiting for ${oppositeSide} approval before trailing this losing trade.`
     case 'loss_waiting_reversal':
-      return `⏳ ${approvedSide ?? tradeSide} entries are still approved; waiting for the filter to switch to ${oppositeSide} before trailing this losing trade.`
+      return `⏳ ${approvedSide ?? tradeSide} entries are still approved; waiting for ${filterLabel} to switch to ${oppositeSide} before trailing this losing trade.`
     case 'loss_limit_exceeded':
       return `🚫 ${oppositeSide} is approved, but the loss is at or beyond the ${management.maximumLossPips ?? '50'}-pip activation limit; the trailing close was not started.${stopText}`
     case 'loss_reversal_pending':
@@ -780,15 +783,24 @@ export function DashboardPage() {
       queryKey: ['dashboard-pair-supertrend', pair],
       queryFn: async () => {
         const riskConfig = await getRiskConfig(pair)
-        if (riskConfig.side !== 'AUTO') return null
+        if (riskConfig.side !== 'AUTO' && !riskConfig.globalSignalEnabled) return null
         const pairKey = pair.replace(/\//g, '_').toUpperCase()
-        const timeframe = setupQuery.data?.pairTimeframes[pairKey] ?? '15m'
-        return getSupertrendAnalysis(
+        const primaryTimeframe = riskConfig.globalSignalEnabled
+          ? riskConfig.globalSignalPrimaryTimeframe
+          : setupQuery.data?.pairTimeframes[pairKey] ?? '15m'
+        const auxiliaryTimeframe = riskConfig.globalSignalEnabled
+          ? riskConfig.globalSignalAuxiliaryTimeframe
+          : riskConfig.supertrendTimeframe
+        const analysis = await getSupertrendAnalysis(
           pair,
-          timeframe,
+          primaryTimeframe,
           100,
-          riskConfig.supertrendTimeframe,
+          auxiliaryTimeframe,
         )
+        return {
+          ...analysis,
+          source: riskConfig.globalSignalEnabled ? 'Global Signal' : 'Supertrend',
+        }
       },
       enabled: Boolean(setupQuery.data),
       refetchInterval: 15000,
@@ -1932,7 +1944,7 @@ export function DashboardPage() {
                           )}
                           {pairSupertrendQuery?.data && (
                             <div className="strategy-pair-live-detail">
-                              <span>Supertrend · {pairSupertrendQuery.data.supertrendTimeframe} (ATR {pairSupertrendQuery.data.atrPeriod}, ×{pairSupertrendQuery.data.multiplier})</span>
+                              <span>{pairSupertrendQuery.data.source ?? 'Supertrend'} · {pairSupertrendQuery.data.supertrendTimeframe} (ATR {pairSupertrendQuery.data.atrPeriod}, ×{pairSupertrendQuery.data.multiplier})</span>
                               <strong className={`strategy-pair-approval${pairSupertrendQuery.data.currentSide !== 'NEUTRAL' ? ` ${pairSupertrendQuery.data.currentSide.toLowerCase()}` : ' no-direction'}`}>
                                 {pairSupertrendQuery.data.currentSide === 'NEUTRAL'
                                   ? 'NEUTRAL · no direction approved'

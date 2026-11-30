@@ -19,6 +19,11 @@ export type RiskConfig = {
   maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'
   side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE' | 'AUTO'
   supertrendTimeframe: 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M'
+  globalSignalEnabled: boolean
+  globalSignalPrimaryTimeframe: RiskConfig['supertrendTimeframe']
+  globalSignalAuxiliaryTimeframe: RiskConfig['supertrendTimeframe']
+  globalSignalExitMode: 'normal' | 'signal'
+  globalSignalMinZoneCandles: number
   stopLoss: string | null
   stopLossMode: 'percent' | 'price' | 'pips'
   trailingProfitBufferPips: string
@@ -35,6 +40,7 @@ export type RiskConfig = {
 export type SupertrendAnalysis = {
   pair: string
   timeframe: string
+  source?: string
   checkedAt: string
   supertrendTimeframe: RiskConfig['supertrendTimeframe']
   atrPeriod: number
@@ -112,6 +118,7 @@ export type TrailingManagementStatus = {
   closeReason?: string
   tradeSide?: 'LONG' | 'SHORT'
   approvedSide?: 'LONG' | 'SHORT' | null
+  filterSource?: string | null
   filterEnabled?: boolean
   filterAvailable?: boolean
   profitPips?: string
