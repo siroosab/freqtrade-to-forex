@@ -1763,7 +1763,7 @@ def test_global_signal_mode_replaces_chart_strategy_markers(tmp_path, monkeypatc
             close=Decimal(str(1 + index / 100)),
             volume=100,
         )
-        for index in range(30)
+        for index in range(40)
     ]
     candle_requests = []
 
@@ -1803,7 +1803,7 @@ def test_global_signal_mode_replaces_chart_strategy_markers(tmp_path, monkeypatc
 
     def analyze_global_filter(primary, auxiliary, primary_timeframe, auxiliary_timeframe):
         del auxiliary, primary_timeframe, auxiliary_timeframe
-        sides = ["SHORT"] * 10 + ["LONG"] * 10 + ["SHORT"] * 10
+        sides = ["SHORT"] * 10 + ["LONG"] * 10 + ["SHORT"] * 10 + ["LONG"] * 10
         return {
             "points": [
                 {
@@ -1875,9 +1875,11 @@ def test_global_signal_mode_replaces_chart_strategy_markers(tmp_path, monkeypatc
         "entry_long",
         "exit_long",
         "entry_short",
+        "entry_long",
     ]
     assert all(signal["signalSource"] == "global" for signal in chart["signals"])
     assert chart["signals"][1]["profitPercent"] > 0
+    assert chart["signals"][3]["blockedReason"] == "open_position"
     assert candle_requests[-2][1:] == ("M15", 42)
     assert candle_requests[-1][1] == "H1"
 

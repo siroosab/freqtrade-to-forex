@@ -174,6 +174,17 @@ def _profitable_return(open_side: str, entry_price: float, price: float) -> floa
     return (entry_price - price) / entry_price * 100
 
 
+def _signal_exit_return(
+    open_side: str,
+    entry_price: float,
+    price: float,
+    transition_side: str | None,
+) -> float | None:
+    if transition_side is None or transition_side == open_side:
+        return None
+    return _profitable_return(open_side, entry_price, price)
+
+
 def _history_price(close_prices: Sequence[float], index: int) -> float | None:
     if index >= len(close_prices):
         return None
@@ -182,6 +193,18 @@ def _history_price(close_prices: Sequence[float], index: int) -> float | None:
     except (TypeError, ValueError):
         return None
     return price if math.isfinite(price) and price > 0 else None
+
+
+def _active_transition_side(
+    current_side: object,
+    transition: GlobalSignalTransition | None,
+    active_side: str | None,
+) -> str | None:
+    if transition is not None:
+        active_side = transition["side"]
+    if not isinstance(current_side, str) or current_side not in {"LONG", "SHORT"}:
+        return None
+    return active_side if current_side == active_side else None
 
 
 def global_signal_history(
@@ -227,19 +250,17 @@ def global_signal_history(
             open_side,
             transition,
         )
+        opened_this_candle = pending_entry is not None
         if pending_entry is not None:
             add_marker(index, pending_entry, f"entry_{pending_entry.lower()}", price)
             open_side = pending_entry
             entry_price = price
 
-        if transition is not None:
-            active_transition_side = transition["side"]
-        if (
-            not isinstance(current_side, str)
-            or current_side not in {"LONG", "SHORT"}
-            or current_side != active_transition_side
-        ):
-            active_transition_side = None
+        active_transition_side = _active_transition_side(
+            current_side,
+            transition,
+            active_transition_side,
+        )
 
         if transition is not None and open_side is None:
             if pending_side is not None:
@@ -248,29 +269,38 @@ def global_signal_history(
             add_marker(index, transition["side"], f"entry_{transition['side'].lower()}", price)
             open_side = transition["side"]
             entry_price = price
+            opened_this_candle = True
 
-        if (
-            open_side is None
-            or entry_price is None
-            or active_transition_side is None
-            or active_transition_side == open_side
-        ):
+        if open_side is None or entry_price is None:
             continue
 
-        profit_percent = _profitable_return(open_side, entry_price, price)
-        if profit_percent <= 0:
-            continue
-        add_marker(
-            index,
+        profit_percent = _signal_exit_return(
             open_side,
-            f"exit_{open_side.lower()}",
+            entry_price,
             price,
-            profitPercent=profit_percent,
+            active_transition_side,
         )
-        open_side = None
-        entry_price = None
-        pending_side = active_transition_side
-        pending_index = index + 2
-        active_transition_side = None
+        if profit_percent is not None and profit_percent > 0:
+            add_marker(
+                index,
+                open_side,
+                f"exit_{open_side.lower()}",
+                price,
+                profitPercent=profit_percent,
+            )
+            open_side = None
+            entry_price = None
+            pending_side = active_transition_side
+            pending_index = index + 2
+            active_transition_side = None
+            continue
+        if transition is not None and not opened_this_candle:
+            add_marker(
+                index,
+                transition["side"],
+                f"entry_{transition['side'].lower()}",
+                price,
+                blockedReason="open_position",
+            )
 
     return markers

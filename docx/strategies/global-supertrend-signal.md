@@ -52,6 +52,10 @@ beyond the underlying price trend.
   direction, one complete primary candle is left without a new entry. The
   pending side is discarded if the direction becomes neutral or the relevant
   signal settings change.
+- **Chart history:** In signal-exit mode, qualified reversals that occur while
+  an earlier position is still open are shown as WAIT markers. They describe a
+  direction signal, not an executed trade; the position remains open until its
+  profitable signal exit or existing broker risk controls close it.
 - **Sizing and protection:** Existing account risk fraction, stop-loss,
   take-profit, exposure, instrument-size, portfolio, and execution gates
   continue to apply. Global Signal changes the source of direction; it does not

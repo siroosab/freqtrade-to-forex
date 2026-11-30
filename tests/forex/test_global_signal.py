@@ -47,7 +47,11 @@ def test_signal_exit_requires_profit_and_leaves_one_complete_candle_gap() -> Non
     sides = ["SHORT"] * 10 + ["LONG"] * 10 + ["SHORT"] * 5
     points = _points(*sides)
     losing_markers = global_signal_history(points, [1.0] * len(points), 10)
-    assert [marker["signalType"] for marker in losing_markers] == ["entry_long"]
+    assert [marker["signalType"] for marker in losing_markers] == [
+        "entry_long",
+        "entry_short",
+    ]
+    assert losing_markers[1]["blockedReason"] == "open_position"
 
     prices = [1.0] * len(points)
     prices[20] = 0.9
@@ -55,11 +59,13 @@ def test_signal_exit_requires_profit_and_leaves_one_complete_candle_gap() -> Non
     profitable_markers = global_signal_history(points, prices, 10)
     assert [marker["signalType"] for marker in profitable_markers] == [
         "entry_long",
+        "entry_short",
         "exit_long",
         "entry_short",
     ]
-    assert profitable_markers[1]["profitPercent"] > 0
-    assert profitable_markers[2]["index"] == profitable_markers[1]["index"] + 2
+    assert profitable_markers[1]["blockedReason"] == "open_position"
+    assert profitable_markers[2]["profitPercent"] > 0
+    assert profitable_markers[3]["index"] == profitable_markers[2]["index"] + 2
 
 
 @pytest.mark.parametrize(

@@ -14,6 +14,7 @@ type ChartSignal = {
   signalType: ChartSignalType
   repeat?: boolean
   profitPercent?: number
+  blockedReason?: 'open_position'
 }
 
 function matchesSupertrendDirection(
@@ -497,6 +498,7 @@ export function ForexChart({
             const signalType = signal.signalType
             const isExit = signalType === 'exit_long' || signalType === 'exit_short'
             const isLong = signalType === 'entry_long' || signalType === 'exit_long'
+            const isBlocked = signal.blockedReason === 'open_position'
             if (isExit ? !visible[signalType === 'exit_long' ? 'exitLong' : 'exitShort'] : !visible[signalType === 'entry_long' ? 'buy' : 'sell']) return null
             const profitLabel = isExit
               && typeof signal.profitPercent === 'number'
@@ -505,13 +507,15 @@ export function ForexChart({
               : ''
             const label = isExit
               ? `EXIT ${isLong ? 'LONG' : 'SHORT'}${profitLabel}`
-              : `${isLong ? 'BUY' : 'SELL'} ENTRY`
+              : isBlocked
+                ? `WAIT ${isLong ? 'LONG' : 'SHORT'}`
+                : `${isLong ? 'BUY' : 'SELL'} ENTRY`
             const labelWidth = Math.max(isExit ? 68 : 72, label.length * 5.7 + 10)
             const labelX = signal.x + labelWidth + 11 > plotRight - 4
               ? signal.x - labelWidth - 11
               : signal.x + 11
             return (
-              <g key={`${signal.time}-${signalType}-${index}`} className={`chart-signal-marker ${isExit ? 'is-exit' : 'is-entry'}               ${isLong ? 'is-long' : 'is-short'}${signal.repeat ? ' is-repeat' : ''}`}>
+              <g key={`${signal.time}-${signalType}-${index}`} className={`chart-signal-marker ${isExit ? 'is-exit' : 'is-entry'} ${isLong ? 'is-long' : 'is-short'}${signal.repeat ? ' is-repeat' : ''}${isBlocked ? ' is-blocked' : ''}`}>
                 {isExit ? (
                   <polygon points={isLong
                     ? `${signal.x - 8},${signal.y - 7} ${signal.x + 8},${signal.y - 7} ${signal.x},${signal.y + 8}`
@@ -522,7 +526,7 @@ export function ForexChart({
                 )}
                 <rect x={labelX} y={signal.y - 10} width={labelWidth} height="18" rx="5" />
                 <text x={labelX + 5} y={signal.y + 3}>{label}</text>
-                <title>{label}{signal.repeat ? ' (repeat: a position in this direction is already open, so no new trade)' : ''} · {signal.signalSource === 'global' ? 'Global Signal' : 'approved strategy'} {signal.sourceTimeframe}</title>
+                <title>{isBlocked ? `${isLong ? 'Long' : 'Short'} zone signal not entered because a position is still open. ` : ''}{label}{signal.repeat ? ' (repeat: a position in this direction is already open, so no new trade)' : ''} · {signal.signalSource === 'global' ? 'Global Signal' : 'approved strategy'} {signal.sourceTimeframe}</title>
               </g>
             )
           })}
@@ -584,7 +588,16 @@ export function ForexChart({
             {hoveredIndicatorValues.map((indicator) => (
               <span key={indicator.name}><i className="tooltip-color" style={{ background: indicator.color }} />{indicator.name} {formatValue(indicator.value)}</span>
             ))}
-            {hoveredSignal && <span className={hoveredSignal.side === 'BUY' ? 'tooltip-buy' : 'tooltip-sell'}>{hoveredSignal.signalType?.replace('_', ' ').toUpperCase() ?? `Strategy ${hoveredSignal.side}`} · {hoveredSignal.signalSource === 'global' ? 'Global Signal' : 'strategy'} {hoveredSignal.sourceTimeframe}{typeof hoveredSignal.profitPercent === 'number' ? ` · ${hoveredSignal.profitPercent > 0 ? '+' : ''}${hoveredSignal.profitPercent.toFixed(2)}%` : ''}</span>}
+            {hoveredSignal && (
+              <span className={hoveredSignal.side === 'BUY' ? 'tooltip-buy' : 'tooltip-sell'}>
+                {hoveredSignal.blockedReason === 'open_position'
+                  ? `WAIT ${hoveredSignal.signalType === 'entry_long' ? 'LONG' : 'SHORT'}`
+                  : hoveredSignal.signalType?.replace('_', ' ').toUpperCase() ?? `Strategy ${hoveredSignal.side}`}
+                {hoveredSignal.blockedReason === 'open_position' && ' · Not entered: a position is still open'}
+                {' · '}{hoveredSignal.signalSource === 'global' ? 'Global Signal' : 'strategy'} {hoveredSignal.sourceTimeframe}
+                {typeof hoveredSignal.profitPercent === 'number' ? ` · ${hoveredSignal.profitPercent > 0 ? '+' : ''}${hoveredSignal.profitPercent.toFixed(2)}%` : ''}
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -687,7 +700,7 @@ export function ForexChart({
           <div className="supertrend-chart-heading">
             <strong>Supertrend direction filter</strong>
             <small>{data.signalMode === 'global'
-              ? 'Global Signal entries follow completed Supertrend zone changes after the minimum prior-zone duration. Signal exits are shown only when profitable; the displayed return is price-based before spread and financing. Losing positions remain under broker risk controls.'
+              ? 'Global Signal entries follow completed Supertrend zone changes after the minimum prior-zone duration. WAIT markers show qualifying reversals skipped while a position is open; signal exits are shown only when profitable. Displayed returns are price-based before spread and financing.'
               : 'Standard Supertrend (ATR 10, multiplier 3): uptrend approves LONG and downtrend approves SHORT. Automatic entries use this filter when Allowed side is Supertrend-filtered. Hide counter-trend entries to show only entries matching the plotted direction; exit signals remain visible.'}</small>
           </div>
           <label className="field-block">

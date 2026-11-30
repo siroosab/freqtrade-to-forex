@@ -4888,6 +4888,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         }
                         if "profitPercent" in marker:
                             signal_data["profitPercent"] = marker["profitPercent"]
+                        if "blockedReason" in marker:
+                            signal_data["blockedReason"] = marker["blockedReason"]
                         signals.append(signal_data)
                     signals.sort(
                         key=lambda item: pd.Timestamp(
@@ -4898,6 +4900,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 # while the same direction is still open does not become a new trade.
                 open_direction: str | None = None
                 for chart_signal in signals:
+                    if chart_signal.get("blockedReason"):
+                        continue
                     signal_type = chart_signal["signalType"]
                     if signal_type.startswith("entry_"):
                         direction = signal_type.removeprefix("entry_")

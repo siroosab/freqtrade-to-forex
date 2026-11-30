@@ -4394,6 +4394,9 @@
 .chart-signal-marker.is-exit.is-short { color: #c084fc; }
 .chart-signal-marker.is-exit polygon { fill: currentColor; stroke: #f8fafc; }
 .chart-signal-marker.is-exit text { fill: #f8fafc; }
+.chart-signal-marker.is-blocked { color: #fbbf24; opacity: 0.88; }
+.chart-signal-marker.is-blocked circle { stroke-dasharray: 2 2; }
+.chart-signal-marker.is-blocked rect { stroke-dasharray: 3 2; }
 .chart-trade-marker { pointer-events: none; }
 .chart-trade-marker.is-exit text { font-weight: 700; }
 .chart-legend { gap: 8px; padding: 10px 0 3px; }
