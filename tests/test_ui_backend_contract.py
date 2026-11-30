@@ -1667,14 +1667,14 @@ def test_supertrend_endpoint_returns_chart_regions_for_selected_timeframe(
         )
 
     assert response.status_code == 200, response.text
-    assert requests == [("EUR_USD", "M15", 1), ("EUR_USD", "H1", 13)]
+    assert requests == [("EUR_USD", "M15", 1), ("EUR_USD", "H1", 200)]
     assert response.json()["timeframe"] == "15m"
     assert response.json()["supertrendTimeframe"] == "H1"
     assert response.json()["atrPeriod"] == 10
     assert response.json()["multiplier"] == 3.0
-    assert response.json()["currentSide"] == "LONG"
-    assert response.json()["points"][0]["supertrend"] == 4
-    assert response.json()["zones"][0]["side"] == "LONG"
+    assert response.json()["currentSide"] == "NEUTRAL"
+    assert response.json()["points"][0]["supertrend"] is None
+    assert response.json()["zones"][0]["side"] == "NEUTRAL"
 
 
 @pytest.mark.parametrize(

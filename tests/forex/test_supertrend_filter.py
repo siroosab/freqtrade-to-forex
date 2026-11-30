@@ -31,6 +31,14 @@ def _candles(rows: list[tuple[datetime, float, float, float]]) -> pd.DataFrame:
 def test_supertrend_direction_is_aligned_to_completed_filter_candles() -> None:
     start = datetime(2025, 12, 31, 14, tzinfo=UTC)
     higher_rows = []
+    history_start = start - timedelta(hours=200)
+    for index in range(200):
+        higher_rows.append((
+            history_start + timedelta(hours=index),
+            11.0,
+            9.0,
+            10.0,
+        ))
     for index in range(25):
         timestamp = start + timedelta(hours=index)
         high, low, close = 11.0, 9.0, 10.0
@@ -67,6 +75,39 @@ def test_supertrend_direction_is_aligned_to_completed_filter_candles() -> None:
     assert analysis["multiplier"] == 3.0
 
 
+def test_filter_history_preserves_direction_before_a_recent_flat_period() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    rows = []
+    for index in range(300):
+        if index < 250:
+            close = 1.1
+        elif index < 260:
+            close = 1.1 - (index - 249) * 0.01
+        else:
+            close = 1.0
+        rows.append((
+            start + timedelta(hours=index),
+            close + 0.001,
+            close - 0.001,
+            close,
+        ))
+    higher = _candles(rows)
+    primary = _candles([
+        (start + timedelta(hours=299), 1.001, 0.999, 1.0),
+    ])
+    filter_count = required_supertrend_candle_count("1h", "H1", 1)
+
+    analysis = analyze_supertrend_filter(
+        primary,
+        higher.tail(filter_count),
+        "1h",
+        "H1",
+    )
+
+    assert filter_count >= 200
+    assert analysis["currentSide"] == "SHORT"
+
+
 def test_supertrend_is_neutral_during_atr_warmup() -> None:
     start = datetime(2026, 1, 1, 0, tzinfo=UTC)
     higher = _candles([
@@ -74,6 +115,20 @@ def test_supertrend_is_neutral_during_atr_warmup() -> None:
         for index in range(SUPERTREND_ATR_PERIOD)
     ])
     primary = _candles([(start + timedelta(hours=9), 11.0, 9.0, 10.0)])
+
+    analysis = analyze_supertrend_filter(primary, higher, "1h", "H1")
+
+    assert analysis["currentSide"] == "NEUTRAL"
+    assert analysis["currentSupertrend"] is None
+
+
+def test_supertrend_is_neutral_when_direction_history_is_too_short() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    higher = _candles([
+        (start + timedelta(hours=index), 11.0, 9.0, 10.0)
+        for index in range(100)
+    ])
+    primary = _candles([(start + timedelta(hours=99), 11.0, 9.0, 10.0)])
 
     analysis = analyze_supertrend_filter(primary, higher, "1h", "H1")
 
@@ -100,13 +155,14 @@ def test_supertrend_timeframes_include_all_requested_oanda_granularities() -> No
     assert DEFAULT_SUPERTREND_TIMEFRAME == "H1"
     assert supertrend_filter_settings({}) == "H1"
     assert SUPERTREND_MULTIPLIER == 3.0
-    assert required_supertrend_candle_count("15m", "1h", 500) == 137
+    assert required_supertrend_candle_count("15m", "1h", 500) == 200
+    assert required_supertrend_candle_count("15m", "1h", 1000) == 262
     with pytest.raises(ValueError, match="15m, 30m"):
         validate_supertrend_timeframe("5m")
 
 
 def test_monthly_supertrend_uses_calendar_month_boundaries() -> None:
-    month_starts = pd.date_range("2024-12-01", periods=15, freq="MS", tz="UTC")
+    month_starts = pd.date_range("2008-01-01", periods=218, freq="MS", tz="UTC")
     higher = pd.DataFrame([
         {
             "date": timestamp,

@@ -28,6 +28,7 @@ SUPERTREND_TIMEFRAMES = {
 DEFAULT_SUPERTREND_TIMEFRAME = "H1"
 SUPERTREND_ATR_PERIOD = 10
 SUPERTREND_MULTIPLIER = 3.0
+SUPERTREND_MINIMUM_HISTORY_CANDLES = 200
 
 
 class SupertrendPoint(TypedDict):
@@ -143,18 +144,23 @@ def analyze_supertrend_filter(
     primary = primary.sort_values("date").reset_index(drop=True)
     higher = higher.sort_values("date").reset_index(drop=True)
 
-    if not higher.empty:
+    has_sufficient_history = len(higher) >= SUPERTREND_MINIMUM_HISTORY_CANDLES
+    if has_sufficient_history:
         add_supertrend(higher, SUPERTREND_ATR_PERIOD, SUPERTREND_MULTIPLIER)
     higher_ends = [
         _candle_end(_utc_datetime(value), selected_timeframe)
         for value in higher["date"]
     ]
-    values = pd.to_numeric(
-        higher["supertrend"], errors="coerce"
-    ).tolist() if not higher.empty else []
-    directions = pd.to_numeric(
-        higher["st_dir"], errors="coerce"
-    ).tolist() if not higher.empty else []
+    values = (
+        pd.to_numeric(higher["supertrend"], errors="coerce").tolist()
+        if has_sufficient_history
+        else [math.nan] * len(higher)
+    )
+    directions = (
+        pd.to_numeric(higher["st_dir"], errors="coerce").tolist()
+        if has_sufficient_history
+        else [0] * len(higher)
+    )
 
     points: list[SupertrendPoint] = []
     for row in primary.itertuples(index=False):
@@ -193,7 +199,10 @@ def required_supertrend_candle_count(
     primary_seconds = _timeframe_duration(freqtrade_timeframe(primary_timeframe))
     filter_seconds = _timeframe_duration(SUPERTREND_TIMEFRAMES[selected_timeframe])
     coverage = math.ceil(primary_seconds * max(primary_count, 1) / filter_seconds)
-    return SUPERTREND_ATR_PERIOD + coverage + 2
+    return max(
+        SUPERTREND_MINIMUM_HISTORY_CANDLES,
+        SUPERTREND_ATR_PERIOD + coverage + 2,
+    )
 
 
 def supertrend_filter_settings(config: Mapping[str, object]) -> str:

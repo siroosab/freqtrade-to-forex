@@ -1685,17 +1685,20 @@ async def test_auto_supertrend_filter_gates_entries_using_completed_filter_candl
         "side": "AUTO",
         "supertrendTimeframe": "H1",
     })
-    filter_count = 9 if filter_direction == "warmup" else 14
+    filter_count = 9 if filter_direction == "warmup" else 200
+    filter_start = datetime(2026, 10, 3, 18, tzinfo=UTC) - timedelta(hours=filter_count)
     higher_candles = []
     for index in range(filter_count):
         close = Decimal("1.1")
         high = Decimal("1.101")
         low = Decimal("1.099")
-        if filter_direction == "down" and index >= 11:
-            close = Decimal("1.076")
-            low = Decimal("1.075")
+        if filter_direction == "down" and index >= 180:
+            decline = min(index - 179, 10)
+            close = Decimal("1.1") - Decimal(decline) * Decimal("0.01")
+            high = close + Decimal("0.001")
+            low = close - Decimal("0.001")
         higher_candles.append(OandaCandle(
-            time=(datetime(2026, 10, 3, 4, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
+            time=(filter_start + timedelta(hours=index)).isoformat(),
             complete=True,
             open=close,
             high=high,
