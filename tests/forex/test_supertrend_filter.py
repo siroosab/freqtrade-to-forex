@@ -155,7 +155,10 @@ def test_supertrend_timeframes_include_all_requested_oanda_granularities() -> No
     assert DEFAULT_SUPERTREND_TIMEFRAME == "H1"
     assert supertrend_filter_settings({}) == "H1"
     assert SUPERTREND_MULTIPLIER == 3.0
-    assert required_supertrend_candle_count("15m", "1h", 500) == 200
+    assert required_supertrend_candle_count("15m", "1h", 100) == 201
+    assert required_supertrend_candle_count("15m", "1h", 500) == 201
+    assert required_supertrend_candle_count("15m", "1h", 850) == 225
+    assert required_supertrend_candle_count("15m", "1h", 900) == 237
     assert required_supertrend_candle_count("15m", "1h", 1000) == 262
     with pytest.raises(ValueError, match="15m, 30m"):
         validate_supertrend_timeframe("5m")

@@ -1643,15 +1643,15 @@ def test_supertrend_endpoint_returns_chart_regions_for_selected_timeframe(
             assert granularity == "H1"
             return [
                 SimpleNamespace(
-                    time=(datetime(2025, 12, 31, 23, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
-                    complete=True,
+                    time=(datetime(2025, 12, 24, 2, tzinfo=UTC) + timedelta(hours=index)).isoformat(),
+                    complete=index < 200,
                     open=Decimal("10"),
                     high=Decimal("11"),
                     low=Decimal("9"),
                     close=Decimal("10"),
                     volume=0,
                 )
-                for index in range(11)
+                for index in range(201)
             ]
 
     monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
@@ -1667,14 +1667,14 @@ def test_supertrend_endpoint_returns_chart_regions_for_selected_timeframe(
         )
 
     assert response.status_code == 200, response.text
-    assert requests == [("EUR_USD", "M15", 1), ("EUR_USD", "H1", 200)]
+    assert requests == [("EUR_USD", "M15", 1), ("EUR_USD", "H1", 201)]
     assert response.json()["timeframe"] == "15m"
     assert response.json()["supertrendTimeframe"] == "H1"
     assert response.json()["atrPeriod"] == 10
     assert response.json()["multiplier"] == 3.0
-    assert response.json()["currentSide"] == "NEUTRAL"
-    assert response.json()["points"][0]["supertrend"] is None
-    assert response.json()["zones"][0]["side"] == "NEUTRAL"
+    assert response.json()["currentSide"] == "LONG"
+    assert response.json()["points"][0]["supertrend"] == 4
+    assert response.json()["zones"][0]["side"] == "LONG"
 
 
 @pytest.mark.parametrize(

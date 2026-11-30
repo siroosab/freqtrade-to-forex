@@ -29,6 +29,7 @@ DEFAULT_SUPERTREND_TIMEFRAME = "H1"
 SUPERTREND_ATR_PERIOD = 10
 SUPERTREND_MULTIPLIER = 3.0
 SUPERTREND_MINIMUM_HISTORY_CANDLES = 200
+SUPERTREND_INCOMPLETE_CANDLE_BUFFER = 1
 
 
 class SupertrendPoint(TypedDict):
@@ -200,7 +201,7 @@ def required_supertrend_candle_count(
     filter_seconds = _timeframe_duration(SUPERTREND_TIMEFRAMES[selected_timeframe])
     coverage = math.ceil(primary_seconds * max(primary_count, 1) / filter_seconds)
     return max(
-        SUPERTREND_MINIMUM_HISTORY_CANDLES,
+        SUPERTREND_MINIMUM_HISTORY_CANDLES + SUPERTREND_INCOMPLETE_CANDLE_BUFFER,
         SUPERTREND_ATR_PERIOD + coverage + 2,
     )
 
