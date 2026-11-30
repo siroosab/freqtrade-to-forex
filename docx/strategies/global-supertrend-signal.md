@@ -36,9 +36,11 @@ beyond the underlying price trend.
 - **Entry:** A LONG entry is eligible when the aligned direction changes from
   SHORT to LONG; a SHORT entry is eligible on the opposite change. The previous
   non-neutral zone must have lasted for at least the configured minimum number
-  of completed primary candles. The transition is acted on no earlier than the
-  next automatic execution cycle. No initial entry is inferred merely because
-  the available history starts inside a LONG or SHORT zone.
+  of completed primary candles. In signal-exit mode, the first candle of the
+  opposite zone is evaluated as the exit signal; after a profitable close, the
+  new direction may enter on the following completed primary candle. No initial
+  entry is inferred merely because the available history starts inside a LONG
+  or SHORT zone.
 - **Exit — normal:** The selected strategy's existing exit-signal and ROI
   behavior remains in effect. Existing broker stop-loss and take-profit
   protection also remains in effect.
@@ -49,13 +51,15 @@ beyond the underlying price trend.
   Because a reversal can first occur while a trade is losing, the profitable
   exit condition remains active while that qualified opposite zone continues.
 - **Re-entry:** After a close that is followed by an opposite Global Signal
-  direction, one complete primary candle is left without a new entry. The
-  pending side is discarded if the direction becomes neutral or the relevant
-  signal settings change.
+  direction, entry is deferred until the following completed primary candle.
+  The pending side is discarded if the direction becomes neutral or the
+  relevant signal settings change.
 - **Chart history:** In signal-exit mode, qualified reversals that occur while
   an earlier position is still open are shown as WAIT markers. They describe a
   direction signal, not an executed trade; the position remains open until its
-  profitable signal exit or existing broker risk controls close it.
+  profitable signal exit or existing broker risk controls close it. Historical
+  price returns are matched from the latest chart event backward and remain
+  close-to-close estimates, not broker-reported trade P/L.
 - **Sizing and protection:** Existing account risk fraction, stop-loss,
   take-profit, exposure, instrument-size, portfolio, and execution gates
   continue to apply. Global Signal changes the source of direction; it does not
@@ -89,8 +93,8 @@ execution of the rules as evidence of a durable edge.
 3. Global Signal exit P/L on the chart is an estimated close-to-close price
    return. It excludes spread, financing, slippage, and account-currency
    conversion.
-4. The minimum one-candle gap is measured on the primary timeframe and applies
-   before a queued opposite Global entry.
+4. A queued opposite Global entry becomes eligible on the next completed
+   primary candle after a signal-mode close.
 
 ## Verdict
 

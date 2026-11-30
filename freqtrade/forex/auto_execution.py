@@ -1684,7 +1684,7 @@ class OandaAutoStrategyExecutor:
     ) -> None:
         duration = timeframe_to_seconds(freqtrade_timeframe(timeframe))
         eligible_after = (
-            pd.Timestamp(candle_time) + pd.Timedelta(seconds=duration * 3)
+            pd.Timestamp(candle_time) + pd.Timedelta(seconds=duration * 2)
         ).isoformat()
         self.global_signal_pending_entries[instrument] = {
             "side": side,

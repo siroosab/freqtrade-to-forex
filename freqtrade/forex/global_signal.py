@@ -185,14 +185,18 @@ def _signal_exit_return(
     return _profitable_return(open_side, entry_price, price)
 
 
-def _history_price(close_prices: Sequence[float], index: int) -> float | None:
-    if index >= len(close_prices):
-        return None
+def _positive_finite_price(value: object) -> float | None:
     try:
-        price = float(close_prices[index])
+        price = float(value)
     except (TypeError, ValueError):
         return None
     return price if math.isfinite(price) and price > 0 else None
+
+
+def _history_price(close_prices: Sequence[float], index: int) -> float | None:
+    if index >= len(close_prices):
+        return None
+    return _positive_finite_price(close_prices[index])
 
 
 def _active_transition_side(
@@ -207,12 +211,40 @@ def _active_transition_side(
     return active_side if current_side == active_side else None
 
 
+def _apply_reverse_profit_calculation(markers: list[dict[str, object]]) -> None:
+    pending_exits: dict[str, dict[str, object]] = {}
+    for marker in reversed(markers):
+        signal_type = marker.get("signalType")
+        if signal_type not in {"exit_long", "exit_short"}:
+            if marker.get("blockedReason") == "open_position":
+                continue
+            if signal_type not in {"entry_long", "entry_short"}:
+                continue
+            entry_side = "LONG" if signal_type == "entry_long" else "SHORT"
+            exit_marker = pending_exits.pop(entry_side, None)
+            if exit_marker is None:
+                continue
+            entry_price = _positive_finite_price(marker.get("price"))
+            exit_price = _positive_finite_price(exit_marker.get("price"))
+            if entry_price is None or exit_price is None:
+                continue
+            exit_marker["profitPercent"] = _profitable_return(
+                entry_side,
+                entry_price,
+                exit_price,
+            )
+            continue
+
+        exit_side = "LONG" if signal_type == "exit_long" else "SHORT"
+        pending_exits[exit_side] = marker
+
+
 def global_signal_history(
     points: Sequence[Mapping[str, object]],
     close_prices: Sequence[float],
     min_zone_candles: int,
 ) -> list[dict[str, object]]:
-    """Simulate signal-mode exits, including the profitable-exit and one-candle gap rules."""
+    """Simulate signal exits and calculate chart returns by matching trades backward."""
     transitions = global_signal_transitions(points, min_zone_candles)
     transition_by_index = {event["index"]: event for event in transitions}
     markers: list[dict[str, object]] = []
@@ -266,10 +298,9 @@ def global_signal_history(
             if pending_side is not None:
                 pending_side = transition["side"]
                 continue
-            add_marker(index, transition["side"], f"entry_{transition['side'].lower()}", price)
-            open_side = transition["side"]
-            entry_price = price
-            opened_this_candle = True
+            pending_side = transition["side"]
+            pending_index = index + 1
+            continue
 
         if open_side is None or entry_price is None:
             continue
@@ -286,12 +317,11 @@ def global_signal_history(
                 open_side,
                 f"exit_{open_side.lower()}",
                 price,
-                profitPercent=profit_percent,
             )
             open_side = None
             entry_price = None
             pending_side = active_transition_side
-            pending_index = index + 2
+            pending_index = index + 1
             active_transition_side = None
             continue
         if transition is not None and not opened_this_candle:
@@ -303,4 +333,5 @@ def global_signal_history(
                 blockedReason="open_position",
             )
 
+    _apply_reverse_profit_calculation(markers)
     return markers

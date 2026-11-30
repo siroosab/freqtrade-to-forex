@@ -43,15 +43,18 @@ def test_active_transition_does_not_survive_an_unqualified_zone_change() -> None
     assert global_signal_active_transition(points, 10) is None
 
 
-def test_signal_exit_requires_profit_and_leaves_one_complete_candle_gap() -> None:
-    sides = ["SHORT"] * 10 + ["LONG"] * 10 + ["SHORT"] * 5
+def test_signal_exit_waits_for_profit_and_enters_on_following_candle() -> None:
+    sides = ["SHORT"] * 10 + ["LONG"] * 10 + ["SHORT"] * 10 + ["LONG"] * 5
     points = _points(*sides)
     losing_markers = global_signal_history(points, [1.0] * len(points), 10)
     assert [marker["signalType"] for marker in losing_markers] == [
         "entry_long",
         "entry_short",
+        "entry_long",
     ]
+    assert losing_markers[0]["index"] == 11
     assert losing_markers[1]["blockedReason"] == "open_position"
+    assert losing_markers[2]["blockedReason"] == "open_position"
 
     prices = [1.0] * len(points)
     prices[20] = 0.9
@@ -62,10 +65,38 @@ def test_signal_exit_requires_profit_and_leaves_one_complete_candle_gap() -> Non
         "entry_short",
         "exit_long",
         "entry_short",
+        "entry_long",
     ]
     assert profitable_markers[1]["blockedReason"] == "open_position"
     assert profitable_markers[2]["profitPercent"] > 0
-    assert profitable_markers[3]["index"] == profitable_markers[2]["index"] + 2
+    assert profitable_markers[3]["index"] == profitable_markers[2]["index"] + 1
+    assert profitable_markers[4]["blockedReason"] == "open_position"
+
+
+def test_signal_history_matches_each_exit_to_its_entry_from_the_chart_end() -> None:
+    points = _points(
+        *(["SHORT"] * 10),
+        *(["LONG"] * 10),
+        *(["SHORT"] * 10),
+        *(["LONG"] * 5),
+    )
+    prices = [1.0] * len(points)
+    prices[20] = 1.1
+    prices[21] = 1.2
+    prices[30] = 1.1
+
+    markers = global_signal_history(points, prices, 10)
+
+    assert [marker["signalType"] for marker in markers] == [
+        "entry_long",
+        "exit_long",
+        "entry_short",
+        "exit_short",
+        "entry_long",
+    ]
+    assert [marker["index"] for marker in markers] == [11, 20, 21, 30, 31]
+    assert markers[1]["profitPercent"] == pytest.approx(10)
+    assert markers[3]["profitPercent"] == pytest.approx(100 / 12)
 
 
 @pytest.mark.parametrize(

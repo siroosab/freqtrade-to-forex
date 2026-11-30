@@ -681,6 +681,23 @@ def _executor(
     )
 
 
+def test_global_signal_gap_entry_is_eligible_on_following_primary_candle() -> None:
+    executor = _executor(FakeOandaClient(_candles("long")))
+
+    executor._queue_global_gap_entry(
+        "EUR_USD",
+        "LONG",
+        "2026-10-03T17:00:00+00:00",
+        "M15",
+        "H1",
+        10,
+    )
+
+    assert executor.global_signal_pending_entries["EUR_USD"]["eligibleAfter"] == (
+        "2026-10-03T17:30:00+00:00"
+    )
+
+
 @pytest.mark.asyncio
 async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None:
     client = FakeOandaClient(_candles("long"))
