@@ -2146,6 +2146,230 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+.entry-tracking-section {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--terminal-line);
+}
+
+.entry-tracking-section-heading,
+.entry-tracking-heading,
+.entry-tracking-chart-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.entry-tracking-section-heading {
+  margin-bottom: 12px;
+}
+
+.entry-tracking-section-heading h4 {
+  margin: 0;
+  color: var(--terminal-text);
+  font-size: 0.94rem;
+}
+
+.entry-tracking-section-heading > span,
+.entry-tracking-heading > small {
+  color: var(--terminal-muted);
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.entry-tracking-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr));
+  gap: 14px;
+}
+
+.entry-tracking-card {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid color-mix(in srgb, var(--terminal-accent) 32%, var(--terminal-line));
+  border-left: 3px solid var(--terminal-accent);
+  border-radius: 10px;
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--terminal-accent) 8%, transparent), transparent 58%),
+    var(--terminal-canvas);
+}
+
+.entry-tracking-card--long {
+  border-left-color: var(--terminal-positive);
+}
+
+.entry-tracking-card--short {
+  border-left-color: var(--terminal-negative);
+}
+
+.entry-tracking-heading {
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.entry-tracking-heading > div {
+  display: grid;
+  gap: 4px;
+}
+
+.entry-tracking-heading > div > strong {
+  color: var(--terminal-text);
+  font-size: 0.9rem;
+}
+
+.entry-tracking-side {
+  font-size: 0.72rem;
+  font-weight: 650;
+}
+
+.entry-tracking-side--long {
+  color: var(--terminal-positive);
+}
+
+.entry-tracking-side--short {
+  color: var(--terminal-negative);
+}
+
+.entry-tracking-chart-heading {
+  align-items: center;
+  color: var(--terminal-muted);
+  font-size: 0.75rem;
+}
+
+.entry-tracking-chart-heading strong {
+  color: var(--terminal-text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.entry-tracking-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 8px;
+  overflow: visible;
+}
+
+.entry-tracking-grid {
+  min-width: 0;
+}
+
+.entry-tracking-gridline {
+  stroke: var(--terminal-line);
+  stroke-width: 1;
+}
+
+.entry-tracking-line {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.2;
+  vector-effect: non-scaling-stroke;
+}
+
+.entry-tracking-line--current {
+  stroke: var(--terminal-accent);
+}
+
+.entry-tracking-line--best {
+  stroke: var(--terminal-positive);
+  stroke-dasharray: 5 3;
+}
+
+.entry-tracking-line--trigger {
+  stroke: #fbbf24;
+  stroke-dasharray: 2 4;
+}
+
+.entry-tracking-axis {
+  fill: var(--terminal-muted);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.entry-tracking-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 2px;
+  color: var(--terminal-muted);
+  font-size: 0.69rem;
+}
+
+.entry-tracking-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.entry-tracking-legend i {
+  width: 13px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--terminal-accent);
+}
+
+.entry-tracking-legend i.best {
+  background: var(--terminal-positive);
+}
+
+.entry-tracking-legend i.trigger {
+  background: #fbbf24;
+}
+
+.entry-tracking-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.entry-tracking-metrics > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--terminal-line);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--terminal-raised) 55%, transparent);
+}
+
+.entry-tracking-metrics small {
+  color: var(--terminal-muted);
+  font-size: 0.66rem;
+}
+
+.entry-tracking-metrics strong {
+  overflow: hidden;
+  color: var(--terminal-text);
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+}
+
+.entry-tracking-progress {
+  height: 4px;
+  margin-top: 12px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--terminal-line);
+}
+
+.entry-tracking-progress span {
+  display: block;
+  height: 100%;
+  background: var(--terminal-accent);
+}
+
+.entry-tracking-caption,
+.entry-tracking-chart-empty {
+  margin: 9px 0 0;
+  color: var(--terminal-muted);
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+
 @media (max-width: 900px) {
   .trade-details-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -2168,6 +2392,15 @@ button:disabled {
 @media (max-width: 560px) {
   .trade-details-panel {
     padding: 16px 12px;
+  }
+
+  .entry-tracking-card {
+    padding: 13px 10px;
+  }
+
+  .entry-tracking-heading,
+  .entry-tracking-chart-heading {
+    align-items: flex-start;
   }
 
   .trade-detail-toggle {

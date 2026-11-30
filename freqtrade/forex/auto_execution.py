@@ -12,6 +12,9 @@ import pandas as pd
 
 from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.global_signal import (
+    GlobalSignalTransition,
+    GlobalSignalSettings,
+    advance_global_signal_entry_tracking,
     global_signal_active_transition,
     global_signal_transitions,
     validate_global_signal_settings,
@@ -32,6 +35,7 @@ from freqtrade.forex.strategy_execution import (
 )
 from freqtrade.forex.strategy_loop import Signal
 from freqtrade.forex.supertrend_filter import (
+    SupertrendAnalysis,
     analyze_supertrend_filter,
     required_supertrend_candle_count,
     supertrend_filter_settings,
@@ -335,6 +339,7 @@ class OandaAutoStrategyExecutor:
         last_processed: dict[str, str] | None = None,
         global_signal_last_processed: dict[str, str] | None = None,
         global_signal_pending_entries: dict[str, dict[str, object]] | None = None,
+        global_signal_entry_tracking: dict[str, dict[str, object]] | None = None,
         entry_retries: dict[str, dict[str, object]] | None = None,
         checkpoint: Callable[[], None] | None = None,
         pre_close_protection_enabled: bool = False,
@@ -362,6 +367,11 @@ class OandaAutoStrategyExecutor:
         self.global_signal_pending_entries = (
             global_signal_pending_entries
             if global_signal_pending_entries is not None
+            else {}
+        )
+        self.global_signal_entry_tracking = (
+            global_signal_entry_tracking
+            if global_signal_entry_tracking is not None
             else {}
         )
         self.entry_retries = entry_retries if entry_retries is not None else {}
@@ -585,7 +595,10 @@ class OandaAutoStrategyExecutor:
             pending_was_cleared = (
                 self.global_signal_pending_entries.pop(instrument, None) is not None
             )
-            if pending_was_cleared and self.checkpoint:
+            tracking_was_cleared = (
+                self.global_signal_entry_tracking.pop(instrument, None) is not None
+            )
+            if (pending_was_cleared or tracking_was_cleared) and self.checkpoint:
                 self.checkpoint()
 
         adapter = await self._strategy_adapter(
@@ -607,9 +620,10 @@ class OandaAutoStrategyExecutor:
         candle_time = strategy_candle_time
         entry_candles = candles
         entry_candle = last_candle
-        global_analysis: dict[str, Any] | None = None
-        global_transition: dict[str, object] | None = None
-        active_global_transition: dict[str, object] | None = None
+        global_analysis: SupertrendAnalysis | None = None
+        global_transition: GlobalSignalTransition | None = None
+        active_global_transition: GlobalSignalTransition | None = None
+        global_signal_entry_triggered = False
         if global_settings["enabled"]:
             entry_timeframe = global_settings["primary_timeframe"]
             primary_count = min(
@@ -749,14 +763,31 @@ class OandaAutoStrategyExecutor:
                 closed_side = _trade_side(automated_trades[0]).upper()
                 current_global_side = global_analysis["currentSide"]
                 if current_global_side in {"LONG", "SHORT"} and current_global_side != closed_side:
-                    self._queue_global_gap_entry(
-                        instrument,
-                        current_global_side,
-                        candle_time,
-                        entry_timeframe,
-                        global_settings["auxiliary_timeframe"],
-                        global_settings["min_zone_candles"],
-                    )
+                    if global_settings["entry_mode"] == "trailing":
+                        if active_global_transition is not None:
+                            transition_time = str(
+                                global_analysis["points"][
+                                    active_global_transition["index"]
+                                ]["endTime"]
+                            )
+                            tracker, _ = await self._advance_global_signal_entry_tracking(
+                                instrument,
+                                pair,
+                                str(active_global_transition["side"]),
+                                transition_time,
+                                price,
+                                global_settings,
+                            )
+                            close_result["entryTracking"] = tracker
+                    else:
+                        self._queue_global_gap_entry(
+                            instrument,
+                            current_global_side,
+                            candle_time,
+                            entry_timeframe,
+                            global_settings["auxiliary_timeframe"],
+                            global_settings["min_zone_candles"],
+                        )
                 self._mark_global_processed(instrument, candle_time)
             return close_result
 
@@ -774,7 +805,19 @@ class OandaAutoStrategyExecutor:
             }
 
         if global_settings["enabled"]:
-            if self.global_signal_last_processed.get(instrument) == candle_time:
+            if global_analysis is None:
+                raise AutoExecutionError(
+                    f"Global Signal analysis is unavailable for {pair}"
+                )
+            tracking_state = self.global_signal_entry_tracking.get(instrument)
+            tracking_active = (
+                isinstance(tracking_state, dict)
+                and tracking_state.get("status") == "tracking"
+            )
+            if (
+                self.global_signal_last_processed.get(instrument) == candle_time
+                and not tracking_active
+            ):
                 return {
                     "pair": pair,
                     "timeframe": entry_timeframe,
@@ -783,38 +826,48 @@ class OandaAutoStrategyExecutor:
                     "signalPrice": str(entry_candle["close"]),
                     "status": "already_processed",
                 }
-            current_side = (
-                global_analysis["currentSide"] if global_analysis is not None else "NEUTRAL"
-            )
-            pending_entry = self.global_signal_pending_entries.get(instrument)
-            if pending_entry is not None:
+            current_side = global_analysis["currentSide"]
+            if global_settings["entry_mode"] == "trailing":
+                self.global_signal_pending_entries.pop(instrument, None)
+            else:
+                existing_tracker = self.global_signal_entry_tracking.get(instrument)
                 if (
-                    pending_entry.get("timeframe") != entry_timeframe
-                    or pending_entry.get("auxiliaryTimeframe")
-                    != global_settings["auxiliary_timeframe"]
-                    or pending_entry.get("minZoneCandles")
-                    != global_settings["min_zone_candles"]
+                    existing_tracker is not None
+                    and existing_tracker.get("status") == "tracking"
                 ):
-                    self.global_signal_pending_entries.pop(instrument, None)
-                    pending_entry = None
-            if pending_entry is not None:
-                pending_side = str(pending_entry.get("side", "")).upper()
-                eligible_after = str(pending_entry.get("eligibleAfter", ""))
-                if current_side not in {"LONG", "SHORT"}:
-                    self.global_signal_pending_entries.pop(instrument, None)
+                    self._cancel_global_signal_entry_tracking(
+                        instrument,
+                        "entry_mode_changed",
+                    )
+                pending_entry = self.global_signal_pending_entries.get(instrument)
+                if pending_entry is not None:
+                    if (
+                        pending_entry.get("timeframe") != entry_timeframe
+                        or pending_entry.get("auxiliaryTimeframe")
+                        != global_settings["auxiliary_timeframe"]
+                        or pending_entry.get("minZoneCandles")
+                        != global_settings["min_zone_candles"]
+                    ):
+                        self.global_signal_pending_entries.pop(instrument, None)
+                        pending_entry = None
+                if pending_entry is not None:
+                    pending_side = str(pending_entry.get("side", "")).upper()
+                    eligible_after = str(pending_entry.get("eligibleAfter", ""))
+                    if current_side not in {"LONG", "SHORT"}:
+                        self.global_signal_pending_entries.pop(instrument, None)
+                        signal = Signal.FLAT
+                    elif pending_side != current_side:
+                        pending_entry["side"] = current_side
+                        signal = Signal.FLAT
+                    elif eligible_after and pd.Timestamp(
+                        global_analysis["points"][-1]["endTime"]
+                    ) >= pd.Timestamp(eligible_after):
+                        signal = Signal.LONG if pending_side == "LONG" else Signal.SHORT
+                        self.global_signal_pending_entries.pop(instrument, None)
+                    else:
+                        signal = Signal.FLAT
+                elif global_transition is None:
                     signal = Signal.FLAT
-                elif pending_side != current_side:
-                    pending_entry["side"] = current_side
-                    signal = Signal.FLAT
-                elif eligible_after and pd.Timestamp(
-                    global_analysis["points"][-1]["endTime"]
-                ) >= pd.Timestamp(eligible_after):
-                    signal = Signal.LONG if pending_side == "LONG" else Signal.SHORT
-                    self.global_signal_pending_entries.pop(instrument, None)
-                else:
-                    signal = Signal.FLAT
-            elif global_transition is None:
-                signal = Signal.FLAT
 
             if (
                 global_settings["exit_mode"] == "signal"
@@ -854,15 +907,7 @@ class OandaAutoStrategyExecutor:
                                     "profitable Global Signal trade"
                                 ),
                             }
-                        self._queue_global_gap_entry(
-                            instrument,
-                            str(active_global_transition["side"]),
-                            candle_time,
-                            entry_timeframe,
-                            global_settings["auxiliary_timeframe"],
-                            global_settings["min_zone_candles"],
-                        )
-                        return {
+                        close_result = {
                             "pair": pair,
                             "timeframe": entry_timeframe,
                             "signal": signal.value,
@@ -871,7 +916,178 @@ class OandaAutoStrategyExecutor:
                             "reason": "Profitable Global Signal reversal",
                             "transactionId": closed.get("orderFillTransaction", {}).get("id"),
                         }
+                        if global_settings["entry_mode"] == "trailing":
+                            transition_time = str(
+                                global_analysis["points"][
+                                    active_global_transition["index"]
+                                ]["endTime"]
+                            )
+                            tracker, _ = await self._advance_global_signal_entry_tracking(
+                                instrument,
+                                pair,
+                                str(active_global_transition["side"]),
+                                transition_time,
+                                price,
+                                global_settings,
+                            )
+                            close_result["entryTracking"] = tracker
+                        else:
+                            self._queue_global_gap_entry(
+                                instrument,
+                                str(active_global_transition["side"]),
+                                candle_time,
+                                entry_timeframe,
+                                global_settings["auxiliary_timeframe"],
+                                global_settings["min_zone_candles"],
+                            )
+                        return close_result
                     signal = Signal.FLAT
+
+            if global_settings["entry_mode"] == "trailing":
+                tracking_state = self.global_signal_entry_tracking.get(instrument)
+                active_transition_time: str | None = None
+                if (
+                    active_global_transition is not None
+                    and global_analysis is not None
+                ):
+                    active_transition_time = str(
+                        global_analysis["points"][
+                            active_global_transition["index"]
+                        ]["endTime"]
+                    )
+
+                if any(trade.get("instrument") == instrument for trade in strategy_trades):
+                    if (
+                        tracking_state is not None
+                        and tracking_state.get("status") == "tracking"
+                    ):
+                        tracking_state = self._cancel_global_signal_entry_tracking(
+                            instrument,
+                            "position_open",
+                        )
+                    signal = Signal.FLAT
+                elif active_global_transition is None or active_transition_time is None:
+                    if (
+                        tracking_state is not None
+                        and tracking_state.get("status") == "tracking"
+                    ):
+                        tracking_state = self._cancel_global_signal_entry_tracking(
+                            instrument,
+                            "signal_no_longer_qualified",
+                        )
+                    signal = Signal.FLAT
+                elif tracking_state is None:
+                    if global_transition is not None and signal in {
+                        Signal.LONG,
+                        Signal.SHORT,
+                    }:
+                        transition_time = str(
+                            global_analysis["points"][global_transition["index"]]["endTime"]
+                        )
+                        tracking_state, _ = await self._advance_global_signal_entry_tracking(
+                            instrument,
+                            pair,
+                            str(global_transition["side"]),
+                            transition_time,
+                            price,
+                            global_settings,
+                        )
+                        signal = Signal.FLAT
+                        self._mark_global_processed(instrument, candle_time)
+                        return {
+                            "pair": pair,
+                            "timeframe": entry_timeframe,
+                            "signal": Signal.FLAT.value,
+                            "candleTime": candle_time,
+                            "status": "entry_tracking",
+                            "entryTracking": tracking_state,
+                        }
+                    signal = Signal.FLAT
+                elif tracking_state.get("signalTime") != active_transition_time:
+                    transition_time = str(
+                        global_analysis["points"][
+                            active_global_transition["index"]
+                        ]["endTime"]
+                    )
+                    tracking_state, _ = await self._advance_global_signal_entry_tracking(
+                        instrument,
+                        pair,
+                        str(active_global_transition["side"]),
+                        transition_time,
+                        price,
+                        global_settings,
+                    )
+                    signal = Signal.FLAT
+                    self._mark_global_processed(instrument, candle_time)
+                    return {
+                        "pair": pair,
+                        "timeframe": entry_timeframe,
+                        "signal": Signal.FLAT.value,
+                        "candleTime": candle_time,
+                        "status": "entry_tracking",
+                        "entryTracking": tracking_state,
+                    }
+                elif tracking_state.get("status") != "tracking":
+                    self._mark_global_processed(instrument, candle_time)
+                    return {
+                        "pair": pair,
+                        "timeframe": entry_timeframe,
+                        "signal": Signal.FLAT.value,
+                        "candleTime": candle_time,
+                        "status": "no_entry",
+                        "reason": "This Global Signal entry has already expired or been consumed.",
+                    }
+                else:
+                    tracking_state, triggered = await self._advance_global_signal_entry_tracking(
+                        instrument,
+                        pair,
+                        str(active_global_transition["side"]),
+                        active_transition_time,
+                        price,
+                        global_settings,
+                    )
+                    if triggered:
+                        signal = (
+                            Signal.LONG
+                            if active_global_transition["side"] == "LONG"
+                            else Signal.SHORT
+                        )
+                        global_signal_entry_triggered = True
+                    elif tracking_state.get("status") == "expired":
+                        self._mark_global_processed(instrument, candle_time)
+                        return {
+                            "pair": pair,
+                            "timeframe": entry_timeframe,
+                            "signal": Signal.FLAT.value,
+                            "candleTime": candle_time,
+                            "status": "entry_tracking_expired",
+                            "entryTracking": tracking_state,
+                            "reason": (
+                                "The Global Signal entry retracement was not reached "
+                                "before timeout."
+                            ),
+                        }
+                    elif tracking_state.get("status") == "cancelled":
+                        self._mark_global_processed(instrument, candle_time)
+                        return {
+                            "pair": pair,
+                            "timeframe": entry_timeframe,
+                            "signal": Signal.FLAT.value,
+                            "candleTime": candle_time,
+                            "status": "entry_tracking_cancelled",
+                            "entryTracking": tracking_state,
+                            "reason": "The Global Signal entry settings changed during tracking.",
+                        }
+                    else:
+                        self._mark_global_processed(instrument, candle_time)
+                        return {
+                            "pair": pair,
+                            "timeframe": entry_timeframe,
+                            "signal": Signal.FLAT.value,
+                            "candleTime": candle_time,
+                            "status": "entry_tracking",
+                            "entryTracking": tracking_state,
+                        }
 
             if signal is Signal.FLAT:
                 self._mark_global_processed(instrument, candle_time)
@@ -884,8 +1100,12 @@ class OandaAutoStrategyExecutor:
                     "status": "no_entry",
                 }
 
-        entry_candle_time = candle_time
-        entry_signal_price = str(entry_candle["close"])
+        entry_candle_time = price.time if global_signal_entry_triggered else candle_time
+        entry_signal_price = (
+            str(price.ask if signal is Signal.LONG else price.bid)
+            if global_signal_entry_triggered
+            else str(entry_candle["close"])
+        )
         entry_gate_result = self._entry_signal_gate(
             instrument,
             pair,
@@ -1695,6 +1915,90 @@ class OandaAutoStrategyExecutor:
         }
         if self.checkpoint:
             self.checkpoint()
+
+    async def _advance_global_signal_entry_tracking(
+        self,
+        instrument: str,
+        pair: str,
+        side: str,
+        signal_time: str,
+        price: OandaPrice,
+        settings: GlobalSignalSettings,
+    ) -> tuple[dict[str, object], bool]:
+        existing = self.global_signal_entry_tracking.get(instrument)
+        pip_size: Decimal | None = None
+        if existing is None or existing.get("signalTime") != signal_time:
+            metadata = await self.client.get_instruments((instrument,))
+            if not metadata:
+                raise AutoExecutionError(
+                    f"OANDA instrument metadata is unavailable for {pair}"
+                )
+            pip_size = metadata[0].pip_size
+            display_precision = metadata[0].display_precision
+        else:
+            raw_display_precision = existing.get("displayPrecision")
+            if (
+                isinstance(raw_display_precision, bool)
+                or not isinstance(raw_display_precision, int)
+            ):
+                raise AutoExecutionError(
+                    f"Persisted Global Signal entry precision is invalid for {pair}"
+                )
+            display_precision = raw_display_precision
+
+        try:
+            tracking, triggered = advance_global_signal_entry_tracking(
+                existing,
+                side=side,
+                signal_time=signal_time,
+                bid=price.bid,
+                ask=price.ask,
+                pip_size=pip_size,
+                tracking_seconds=settings["entry_tracking_seconds"],
+                retracement_distance_pips=settings["entry_retracement_pips"],
+                settings_key="|".join((
+                    settings["primary_timeframe"],
+                    settings["auxiliary_timeframe"],
+                    settings["exit_mode"],
+                    str(settings["min_zone_candles"]),
+                    settings["entry_mode"],
+                    str(settings["entry_tracking_seconds"]),
+                    settings["entry_retracement_pips"],
+                )),
+                now=datetime.now(UTC),
+                quote_time=price.time,
+                display_precision=display_precision,
+            )
+        except ValueError as exc:
+            raise AutoExecutionError(
+                f"Global Signal entry tracking failed for {pair}: {exc}"
+            ) from exc
+
+        tracking["pair"] = pair
+        tracking["instrument"] = instrument
+        self.global_signal_entry_tracking[instrument] = tracking
+        if self.checkpoint:
+            self.checkpoint()
+        return tracking, triggered
+
+    def _cancel_global_signal_entry_tracking(
+        self,
+        instrument: str,
+        reason: str,
+    ) -> dict[str, object]:
+        tracking = self.global_signal_entry_tracking.get(instrument)
+        if tracking is None:
+            return {}
+        if tracking.get("status") != "tracking":
+            return tracking
+        cancelled = dict(tracking)
+        cancelled["status"] = "cancelled"
+        cancelled["completedAt"] = datetime.now(UTC).isoformat()
+        cancelled["cancelReason"] = reason
+        self.global_signal_entry_tracking[instrument] = cancelled
+        if self.checkpoint:
+            self.checkpoint()
+        return cancelled
 
     async def _protected_order_size(
         self,

@@ -1,6 +1,10 @@
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
 import pytest
 
 from freqtrade.forex.global_signal import (
+    advance_global_signal_entry_tracking,
     global_signal_active_transition,
     global_signal_history,
     global_signal_transitions,
@@ -115,6 +119,11 @@ def test_signal_history_matches_each_exit_to_its_entry_from_the_chart_end() -> N
         ({"globalSignalExitMode": "unknown"}, "must be normal or signal"),
         ({"globalSignalMinZoneCandles": True}, "integer between 1 and 1000"),
         ({"globalSignalMinZoneCandles": 1001}, "integer between 1 and 1000"),
+        ({"globalSignalEntryMode": "unknown"}, "must be immediate or trailing"),
+        ({"globalSignalEntryTrackingSeconds": 14}, "integer between 15 and 3600"),
+        ({"globalSignalEntryTrackingSeconds": True}, "integer between 15 and 3600"),
+        ({"globalSignalEntryRetracementPips": "NaN"}, "positive number"),
+        ({"globalSignalEntryRetracementPips": "1001"}, "positive number"),
     ],
 )
 def test_global_signal_settings_reject_invalid_values(override, message) -> None:
@@ -129,4 +138,156 @@ def test_global_signal_settings_have_safe_defaults() -> None:
         "auxiliary_timeframe": "H1",
         "exit_mode": "normal",
         "min_zone_candles": 10,
+        "entry_mode": "immediate",
+        "entry_tracking_seconds": 180,
+        "entry_retracement_pips": "10",
     }
+
+
+def test_long_trailing_entry_tracks_lowest_ask_then_triggers_upward() -> None:
+    now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
+    tracking, triggered = advance_global_signal_entry_tracking(
+        None,
+        side="LONG",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1000",
+        ask="1.1002",
+        pip_size="0.0001",
+        tracking_seconds=180,
+        retracement_distance_pips="1",
+        settings_key="M15|H1|signal|10|trailing|180|1",
+        now=now,
+        quote_time="2026-10-13T12:00:00Z",
+        display_precision=5,
+    )
+    assert not triggered
+    assert tracking["bestPrice"] == "1.1002"
+    assert tracking["triggerPrice"] == "1.1003"
+
+    tracking, triggered = advance_global_signal_entry_tracking(
+        tracking,
+        side="LONG",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1001",
+        ask="1.1003",
+        pip_size=None,
+        tracking_seconds=180,
+        retracement_distance_pips="1",
+        settings_key="M15|H1|signal|10|trailing|180|1",
+        now=now + timedelta(seconds=15),
+        quote_time="2026-10-13T12:00:15Z",
+        display_precision=5,
+    )
+
+    assert triggered
+    assert tracking["status"] == "triggered"
+    assert tracking["currentPrice"] == "1.1003"
+
+
+def test_short_trailing_entry_tracks_highest_bid_then_triggers_downward() -> None:
+    now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
+    tracking, triggered = advance_global_signal_entry_tracking(
+        None,
+        side="SHORT",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1000",
+        ask="1.1002",
+        pip_size=Decimal("0.0001"),
+        tracking_seconds=180,
+        retracement_distance_pips="1",
+        settings_key="M15|H1|normal|10|trailing|180|1",
+        now=now,
+        quote_time="2026-10-13T12:00:00Z",
+        display_precision=5,
+    )
+    assert not triggered
+
+    tracking, triggered = advance_global_signal_entry_tracking(
+        tracking,
+        side="SHORT",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.0999",
+        ask="1.1001",
+        pip_size=None,
+        tracking_seconds=180,
+        retracement_distance_pips="1",
+        settings_key="M15|H1|normal|10|trailing|180|1",
+        now=now + timedelta(seconds=15),
+        quote_time="2026-10-13T12:00:15Z",
+        display_precision=5,
+    )
+
+    assert triggered
+    assert tracking["bestPrice"] == "1.1000"
+    assert tracking["triggerPrice"] == "1.0999"
+
+
+def test_trailing_entry_expires_and_cancels_when_settings_change() -> None:
+    now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
+    tracking, _ = advance_global_signal_entry_tracking(
+        None,
+        side="LONG",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1000",
+        ask="1.1002",
+        pip_size="0.0001",
+        tracking_seconds=180,
+        retracement_distance_pips="1",
+        settings_key="M15|H1|normal|10|trailing|180|1",
+        now=now,
+        quote_time="2026-10-13T12:00:00Z",
+        display_precision=5,
+    )
+
+    expired, triggered = advance_global_signal_entry_tracking(
+        tracking,
+        side="LONG",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1000",
+        ask="1.1002",
+        pip_size=None,
+        tracking_seconds=180,
+        retracement_distance_pips="1",
+        settings_key="M15|H1|normal|10|trailing|180|1",
+        now=now + timedelta(seconds=180),
+        quote_time="2026-10-13T12:03:00Z",
+        display_precision=5,
+    )
+    assert not triggered
+    assert expired["status"] == "expired"
+
+    cancelled, triggered = advance_global_signal_entry_tracking(
+        tracking,
+        side="LONG",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1000",
+        ask="1.1002",
+        pip_size=None,
+        tracking_seconds=180,
+        retracement_distance_pips="2",
+        settings_key="M15|H1|normal|10|trailing|180|2",
+        now=now + timedelta(seconds=15),
+        quote_time="2026-10-13T12:00:15Z",
+        display_precision=5,
+    )
+    assert not triggered
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["cancelReason"] == "settings_changed"
+
+    changed_filter, triggered = advance_global_signal_entry_tracking(
+        tracking,
+        side="LONG",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1000",
+        ask="1.1002",
+        pip_size=None,
+        tracking_seconds=180,
+        retracement_distance_pips="1",
+        settings_key="M30|H1|normal|10|trailing|180|1",
+        now=now + timedelta(seconds=15),
+        quote_time="2026-10-13T12:00:15Z",
+        display_precision=5,
+    )
+    assert not triggered
+    assert changed_filter["status"] == "cancelled"
+    assert changed_filter["cancelReason"] == "settings_changed"

@@ -24,6 +24,9 @@ export type RiskConfig = {
   globalSignalAuxiliaryTimeframe: RiskConfig['supertrendTimeframe']
   globalSignalExitMode: 'normal' | 'signal'
   globalSignalMinZoneCandles: number
+  globalSignalEntryMode: 'immediate' | 'trailing'
+  globalSignalEntryTrackingSeconds: number
+  globalSignalEntryRetracementPips: string
   stopLoss: string | null
   stopLossMode: 'percent' | 'price' | 'pips'
   trailingProfitBufferPips: string
@@ -652,6 +655,33 @@ export type AutoExecutionResult = {
   fallbackPrice?: boolean
   nextAttemptAt?: string
   finalMarketOrder?: boolean
+  entryTracking?: GlobalSignalEntryTracking
+}
+
+export type GlobalSignalEntryTracking = {
+  pair: string
+  instrument: string
+  side: 'LONG' | 'SHORT'
+  signalTime: string
+  status: 'tracking' | 'triggered' | 'expired' | 'cancelled'
+  startedAt: string
+  expiresAt: string
+  completedAt?: string
+  quoteTime: string
+  currentPrice: string
+  bestPrice: string
+  triggerPrice: string
+  pipSize: string
+  displayPrecision: number
+  trackingSeconds: number
+  retracementDistancePips: string
+  cancelReason?: string
+  samples: Array<{
+    time: string
+    price: string
+    bestPrice: string
+    triggerPrice: string
+  }>
 }
 
 export type AutoExecutionPairStatus = {
@@ -678,6 +708,7 @@ export type AutoExecutionStatus = {
   lastError?: string | null
   pairStatuses: AutoExecutionPairStatus[]
   results: AutoExecutionResult[]
+  globalSignalEntryTracking?: Record<string, GlobalSignalEntryTracking>
 }
 
 export type RecentStrategySignal = {

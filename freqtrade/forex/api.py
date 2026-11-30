@@ -1496,6 +1496,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "globalSignalAuxiliaryTimeframe": saved_global_signal["auxiliary_timeframe"],
                         "globalSignalExitMode": saved_global_signal["exit_mode"],
                         "globalSignalMinZoneCandles": saved_global_signal["min_zone_candles"],
+                        "globalSignalEntryMode": saved_global_signal["entry_mode"],
+                        "globalSignalEntryTrackingSeconds": saved_global_signal[
+                            "entry_tracking_seconds"
+                        ],
+                        "globalSignalEntryRetracementPips": saved_global_signal[
+                            "entry_retracement_pips"
+                        ],
                     })
                     if (
                         saved_config.get("source") == "default-policy"
@@ -1545,6 +1552,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "globalSignalAuxiliaryTimeframe": global_signal["auxiliary_timeframe"],
             "globalSignalExitMode": global_signal["exit_mode"],
             "globalSignalMinZoneCandles": global_signal["min_zone_candles"],
+            "globalSignalEntryMode": global_signal["entry_mode"],
+            "globalSignalEntryTrackingSeconds": global_signal[
+                "entry_tracking_seconds"
+            ],
+            "globalSignalEntryRetracementPips": global_signal[
+                "entry_retracement_pips"
+            ],
         })
         if isinstance(config["maxExposure"], str):
             config["maxExposure"] = (
@@ -1657,6 +1671,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "lastProcessed": {},
                 "globalSignalLastProcessed": {},
                 "globalSignalPendingEntries": {},
+                "globalSignalEntryTracking": {},
                 "results": [],
             }
         try:
@@ -1676,10 +1691,56 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         payload.setdefault("lastProcessed", {})
         payload.setdefault("globalSignalLastProcessed", {})
         payload.setdefault("globalSignalPendingEntries", {})
+        payload.setdefault("globalSignalEntryTracking", {})
         payload.setdefault("entryRetries", {})
         payload.setdefault("results", [])
         payload.setdefault("preCloseProtectionEnabled", False)
         payload.setdefault("marketOpenProtectionEnabled", False)
+        tracking = payload["globalSignalEntryTracking"]
+        if not isinstance(tracking, dict) or any(
+            not isinstance(key, str)
+            or not isinstance(value, dict)
+            or not isinstance(value.get("status"), str)
+            or value.get("status") not in {"tracking", "triggered", "expired", "cancelled"}
+            or not isinstance(value.get("side"), str)
+            or value.get("side") not in {"LONG", "SHORT"}
+            or any(
+                not isinstance(value.get(field), str)
+                for field in (
+                    "pair",
+                    "instrument",
+                    "signalTime",
+                    "startedAt",
+                    "expiresAt",
+                    "quoteTime",
+                    "currentPrice",
+                    "bestPrice",
+                    "triggerPrice",
+                    "pipSize",
+                    "settingsKey",
+                    "retracementDistancePips",
+                )
+            )
+            or isinstance(value.get("trackingSeconds"), bool)
+            or not isinstance(value.get("trackingSeconds"), int)
+            or isinstance(value.get("displayPrecision"), bool)
+            or not isinstance(value.get("displayPrecision"), int)
+            or not isinstance(value.get("samples"), list)
+            or len(value["samples"]) > 256
+            or any(
+                not isinstance(sample, dict)
+                or any(
+                    not isinstance(sample.get(field), str)
+                    for field in ("time", "price", "bestPrice", "triggerPrice")
+                )
+                for sample in value["samples"]
+            )
+            for key, value in tracking.items()
+        ):
+            raise HTTPException(
+                status_code=500,
+                detail="Automatic Global Signal entry-tracking state is invalid",
+            )
         return payload
     def write_strategy_execution_state(state: dict[str, object]) -> None:
         strategy_execution_state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1723,6 +1784,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         was_enabled = state.get("enabled") is True or state.get("pendingStart") is True
         state["enabled"] = False
         state["pendingStart"] = False
+        state["globalSignalEntryTracking"] = {}
         write_strategy_execution_state(state)
         current_task = app.state.strategy_execution_task
         if current_task is not None and not current_task.done():
@@ -1736,6 +1798,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             state = read_strategy_execution_state()
             state["enabled"] = False
             state["pendingStart"] = False
+            state["globalSignalEntryTracking"] = {}
             write_strategy_execution_state(state)
         await cancel_tracked_entry_orders(state)
         return was_enabled
@@ -1777,6 +1840,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             for value in global_signal_pending_entries.values()
         ):
             raise ValueError("Automatic Global Signal pending-entry state is invalid")
+        global_signal_entry_tracking = state.get("globalSignalEntryTracking", {})
+        if not isinstance(global_signal_entry_tracking, dict) or any(
+            not isinstance(value, dict)
+            for value in global_signal_entry_tracking.values()
+        ):
+            raise ValueError("Automatic Global Signal entry-tracking state is invalid")
         entry_retries = state.get("entryRetries", {})
         if not isinstance(entry_retries, dict):
             raise ValueError("Automatic strategy entry retry state must be a JSON object")
@@ -1785,6 +1854,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             state["lastProcessed"] = last_processed
             state["globalSignalLastProcessed"] = global_signal_last_processed
             state["globalSignalPendingEntries"] = global_signal_pending_entries
+            state["globalSignalEntryTracking"] = global_signal_entry_tracking
             state["entryRetries"] = entry_retries
             write_strategy_execution_state(state)
 
@@ -1837,6 +1907,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 last_processed=last_processed,
                 global_signal_last_processed=global_signal_last_processed,
                 global_signal_pending_entries=global_signal_pending_entries,
+                global_signal_entry_tracking=global_signal_entry_tracking,
                 entry_retries=entry_retries,
                 checkpoint=checkpoint,
                 pre_close_protection_enabled=state.get("preCloseProtectionEnabled") is True,
@@ -2052,6 +2123,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     continue
                 if runtime_state.get("state") == "stopped":
                     state["enabled"] = False
+                    state["globalSignalEntryTracking"] = {}
                     state["lastError"] = "Stopped from runtime controls"
                     write_strategy_execution_state(state)
                     return
@@ -3957,6 +4029,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "globalSignalAuxiliaryTimeframe",
             "globalSignalExitMode",
             "globalSignalMinZoneCandles",
+            "globalSignalEntryMode",
+            "globalSignalEntryTrackingSeconds",
+            "globalSignalEntryRetracementPips",
             "stopLoss",
             "stopLossMode",
             "takeProfit",
@@ -4000,6 +4075,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "globalSignalAuxiliaryTimeframe": global_signal["auxiliary_timeframe"],
             "globalSignalExitMode": global_signal["exit_mode"],
             "globalSignalMinZoneCandles": global_signal["min_zone_candles"],
+            "globalSignalEntryMode": global_signal["entry_mode"],
+            "globalSignalEntryTrackingSeconds": global_signal[
+                "entry_tracking_seconds"
+            ],
+            "globalSignalEntryRetracementPips": global_signal[
+                "entry_retracement_pips"
+            ],
         })
         if candidate["maxExposureMode"] not in {
             "margin_gbp",
@@ -7072,6 +7154,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 enabled=state.get("enabled") is True,
                 worker_running=worker_running,
             ),
+            "globalSignalEntryTracking": state.get("globalSignalEntryTracking", {}),
             "results": current_execution_results(state.get("results", []), settings),
         }
 

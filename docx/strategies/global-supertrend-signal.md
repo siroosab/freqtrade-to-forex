@@ -38,9 +38,20 @@ beyond the underlying price trend.
   non-neutral zone must have lasted for at least the configured minimum number
   of completed primary candles. In signal-exit mode, the first candle of the
   opposite zone is evaluated as the exit signal; after a profitable close, the
-  new direction may enter on the following completed primary candle. No initial
-  entry is inferred merely because the available history starts inside a LONG
-  or SHORT zone.
+  new direction can either enter using the existing immediate mode or start
+  inverse trailing entry. No initial entry is inferred merely because the
+  available history starts inside a LONG or SHORT zone.
+- **Inverse trailing entry (optional):** After a qualified signal, the executor
+  tracks executable OANDA quote snapshots until the configured timeout (default
+  180 seconds). LONG tracks the lowest ask and triggers when ask rebounds by the
+  configured distance (default 10 pips); SHORT tracks the highest bid and
+  triggers when bid falls by that distance. Quotes are sampled once per
+  automatic execution cycle (normally every 15 seconds), not from a streaming
+  tick feed. If the threshold is not reached before timeout, the setup expires
+  without an order. A changed qualified direction or settings, disabling Global
+  Signal, or stopping automatic execution cancels the setup. A signal-mode
+  profitable close starts tracking from the first quote after close; unlike
+  immediate mode, it does not wait a full primary candle.
 - **Exit — normal:** The selected strategy's existing exit-signal and ROI
   behavior remains in effect. Existing broker stop-loss and take-profit
   protection also remains in effect.
@@ -50,10 +61,11 @@ beyond the underlying price trend.
   trailing risk controls; the Global Signal does not force-close that loss.
   Because a reversal can first occur while a trade is losing, the profitable
   exit condition remains active while that qualified opposite zone continues.
-- **Re-entry:** After a close that is followed by an opposite Global Signal
-  direction, entry is deferred until the following completed primary candle.
-  The pending side is discarded if the direction becomes neutral or the
-  relevant signal settings change.
+- **Re-entry:** In immediate mode, after a close that is followed by an
+  opposite Global Signal direction, entry is deferred until the following
+  completed primary candle. In inverse trailing mode, a qualified direction
+  starts quote tracking instead. When triggered, the entry still passes through
+  the existing side, position, sizing, order-pricing, and risk gates.
 - **Chart history:** In signal-exit mode, qualified reversals that occur while
   an earlier position is still open are shown as WAIT markers. They describe a
   direction signal, not an executed trade; the position remains open until its
@@ -86,15 +98,16 @@ execution of the rules as evidence of a durable edge.
 ## Assumptions
 
 1. The default is disabled, with M15 primary, H1 auxiliary, a 10-candle
-   minimum prior zone, and normal strategy/ROI exits.
+   minimum prior zone, normal strategy/ROI exits, and immediate entry mode.
 2. The minimum-zone rule applies to Global Signal entries and signal exits.
    Existing loss-side trailing reacts to the selected Global auxiliary
    Supertrend direction using its established risk policy.
 3. Global Signal exit P/L on the chart is an estimated close-to-close price
    return. It excludes spread, financing, slippage, and account-currency
    conversion.
-4. A queued opposite Global entry becomes eligible on the next completed
-   primary candle after a signal-mode close.
+4. Inverse entry tracking samples the executable quote returned during each
+   automatic execution cycle; the usual cycle interval is 15 seconds and may
+   be affected by service delays.
 
 ## Verdict
 

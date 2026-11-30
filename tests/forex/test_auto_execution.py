@@ -699,6 +699,134 @@ def test_global_signal_gap_entry_is_eligible_on_following_primary_candle() -> No
 
 
 @pytest.mark.asyncio
+async def test_global_signal_trailing_entry_waits_for_live_quote_retracement(monkeypatch) -> None:
+    client = FakeOandaClient(_candles("long"))
+    executor = _executor(client)
+    checkpointed_tracking: dict[str, dict[str, object]] = {}
+    executor.checkpoint = lambda: checkpointed_tracking.update(
+        executor.global_signal_entry_tracking
+    )
+    executor.risk_configs["EUR/USD"].update({
+        "side": "BOTH",
+        "globalSignalEnabled": True,
+        "globalSignalPrimaryTimeframe": "M15",
+        "globalSignalAuxiliaryTimeframe": "M30",
+        "globalSignalExitMode": "normal",
+        "globalSignalMinZoneCandles": 1,
+        "globalSignalEntryMode": "trailing",
+        "globalSignalEntryTrackingSeconds": 180,
+        "globalSignalEntryRetracementPips": "1",
+    })
+
+    class StrategyAdapter:
+        def signal(self, candles):
+            del candles
+            return Signal.FLAT
+
+    async def strategy_adapter(instrument, pair, timeframe, revision, candles):
+        del instrument, pair, timeframe, revision, candles
+        return StrategyAdapter()
+
+    def analyze_global_filter(primary, auxiliary, primary_timeframe, auxiliary_timeframe):
+        del auxiliary, primary_timeframe, auxiliary_timeframe
+        sides = ["SHORT", "SHORT", "LONG"][-len(primary):]
+        return {
+            "currentSide": sides[-1],
+            "points": [
+                {"side": side, "endTime": f"2026-10-13T11:4{index}:00Z"}
+                for index, side in enumerate(sides)
+            ],
+        }
+
+    quotes = [
+        OandaPrice(
+            instrument="EUR_USD",
+            time="2026-10-13T12:00:00Z",
+            bid=Decimal("1.1000"),
+            ask=Decimal("1.1002"),
+            bids=((Decimal("1.1000"), Decimal(4000)),),
+            asks=((Decimal("1.1002"), Decimal(2500)),),
+        )
+    ]
+
+    async def get_prices(instruments):
+        assert instruments == ("EUR_USD",)
+        return quotes
+
+    executed: dict[str, object] = {}
+
+    async def execute_signal(
+        pair,
+        timeframe,
+        instrument,
+        candle_time,
+        signal,
+        side,
+        risk,
+        account,
+        price,
+        *,
+        signal_price,
+    ):
+        del risk, account, price
+        executed.update({
+            "pair": pair,
+            "timeframe": timeframe,
+            "instrument": instrument,
+            "candle_time": candle_time,
+            "signal": signal,
+            "side": side,
+            "signal_price": signal_price,
+        })
+        return {"status": "filled"}
+
+    monkeypatch.setattr(executor, "_strategy_adapter", strategy_adapter)
+    monkeypatch.setattr(
+        "freqtrade.forex.auto_execution.analyze_supertrend_filter",
+        analyze_global_filter,
+    )
+    monkeypatch.setattr(client, "get_prices", get_prices)
+    monkeypatch.setattr(executor, "_execute_signal_entry", execute_signal)
+
+    first = await executor._run_pair(
+        "EUR_USD",
+        "EUR/USD",
+        "M5",
+        {"hyperopt": {}},
+        SimpleNamespace(),
+        [],
+        [],
+    )
+
+    assert first["status"] == "entry_tracking"
+    assert first["entryTracking"]["status"] == "tracking"
+    assert checkpointed_tracking["EUR_USD"]["status"] == "tracking"
+    assert not executed
+
+    quotes[0] = replace(
+        quotes[0],
+        time="2026-10-13T12:00:15Z",
+        bid=Decimal("1.1001"),
+        ask=Decimal("1.1003"),
+    )
+    second = await executor._run_pair(
+        "EUR_USD",
+        "EUR/USD",
+        "M5",
+        {"hyperopt": {}},
+        SimpleNamespace(),
+        [],
+        [],
+    )
+
+    assert second["status"] == "filled"
+    assert executed["signal"] is Signal.LONG
+    assert executed["signal_price"] == "1.1003"
+    assert executed["candle_time"] == "2026-10-13T12:00:15Z"
+    assert executor.global_signal_entry_tracking["EUR_USD"]["status"] == "triggered"
+
+
+@pytest.mark.asyncio
 async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None:
     client = FakeOandaClient(_candles("long"))
     executor = _executor(client)
@@ -2815,6 +2943,64 @@ def test_auto_execution_api_requires_approved_strategy_before_enable(
     assert "worker is not running" in active_status.json()["lastError"]
 
 
+def test_auto_execution_status_exposes_and_stop_clears_global_entry_tracking(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    state_path = tmp_path / "auto-execution.json"
+    monkeypatch.setenv("OANDA_AUTO_EXECUTION_STATE_PATH", str(state_path))
+    monkeypatch.setenv(
+        "FOREX_API_USERS_JSON",
+        json.dumps({"operator": {"password": "test-operator-password", "role": "operator"}}),
+    )
+    tracker = {
+        "pair": "EUR/USD",
+        "instrument": "EUR_USD",
+        "side": "LONG",
+        "signalTime": "2026-10-13T11:45:00Z",
+        "status": "tracking",
+        "startedAt": "2026-10-13T12:00:00Z",
+        "expiresAt": "2026-10-13T12:03:00Z",
+        "quoteTime": "2026-10-13T12:00:00Z",
+        "currentPrice": "1.1002",
+        "bestPrice": "1.1002",
+        "triggerPrice": "1.1012",
+        "pipSize": "0.0001",
+        "settingsKey": "M15|H1|normal|10|trailing|180|10",
+        "trackingSeconds": 180,
+        "displayPrecision": 5,
+        "retracementDistancePips": "10",
+        "samples": [{
+            "time": "2026-10-13T12:00:00Z",
+            "price": "1.1002",
+            "bestPrice": "1.1002",
+            "triggerPrice": "1.1012",
+        }],
+    }
+    state_path.write_text(
+        json.dumps({
+            "enabled": False,
+            "globalSignalEntryTracking": {"EUR_USD": tracker},
+        }),
+        encoding="utf-8",
+    )
+
+    with TestClient(create_app(tmp_path / "execution-state.sqlite")) as client:
+        visible = client.get("/api/v1/strategy/auto-execution")
+        stopped = client.post(
+            "/api/v1/strategy/auto-execution",
+            json={"enabled": False},
+            headers=_auth_headers(client),
+        )
+        cleared = client.get("/api/v1/strategy/auto-execution")
+
+    assert visible.status_code == 200
+    assert visible.json()["globalSignalEntryTracking"]["EUR_USD"]["status"] == "tracking"
+    assert stopped.status_code == 200, stopped.text
+    assert cleared.status_code == 200
+    assert cleared.json()["globalSignalEntryTracking"] == {}
+
+
 def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(tmp_path / "risk-config.json"))
 
@@ -2833,6 +3019,9 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "globalSignalAuxiliaryTimeframe": "H4",
                 "globalSignalExitMode": "signal",
                 "globalSignalMinZoneCandles": 10,
+                "globalSignalEntryMode": "trailing",
+                "globalSignalEntryTrackingSeconds": 240,
+                "globalSignalEntryRetracementPips": "2.5",
             },
         )
         invalid_timeframe = client.post(
@@ -2849,22 +3038,49 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "globalSignalAuxiliaryTimeframe": "H1",
             },
         )
+        invalid_tracking_duration = client.post(
+            "/api/v1/account/risk/config",
+            headers=headers,
+            json={
+                "pair": "EUR/USD",
+                "globalSignalEntryTrackingSeconds": 3601,
+            },
+        )
+        invalid_retracement = client.post(
+            "/api/v1/account/risk/config",
+            headers=headers,
+            json={
+                "pair": "EUR/USD",
+                "globalSignalEntryRetracementPips": "0",
+            },
+        )
         reloaded = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
 
     assert default.json()["supertrendTimeframe"] == "H1"
     assert default.json()["globalSignalEnabled"] is False
     assert default.json()["globalSignalMinZoneCandles"] == 10
+    assert default.json()["globalSignalEntryMode"] == "immediate"
+    assert default.json()["globalSignalEntryTrackingSeconds"] == 180
+    assert default.json()["globalSignalEntryRetracementPips"] == "10"
     assert saved.status_code == 200, saved.text
     assert saved.json()["supertrendTimeframe"] == "H12"
     assert saved.json()["globalSignalEnabled"] is True
     assert saved.json()["globalSignalPrimaryTimeframe"] == "M30"
     assert saved.json()["globalSignalAuxiliaryTimeframe"] == "H4"
     assert saved.json()["globalSignalExitMode"] == "signal"
+    assert saved.json()["globalSignalEntryMode"] == "trailing"
+    assert saved.json()["globalSignalEntryTrackingSeconds"] == 240
+    assert saved.json()["globalSignalEntryRetracementPips"] == "2.5"
     assert invalid_timeframe.status_code == 400
     assert invalid_global_timeframe.status_code == 400
+    assert invalid_tracking_duration.status_code == 400
+    assert invalid_retracement.status_code == 400
     assert reloaded.json()["supertrendTimeframe"] == "H12"
     assert reloaded.json()["globalSignalEnabled"] is True
     assert reloaded.json()["globalSignalPrimaryTimeframe"] == "M30"
+    assert reloaded.json()["globalSignalEntryMode"] == "trailing"
+    assert reloaded.json()["globalSignalEntryTrackingSeconds"] == 240
+    assert reloaded.json()["globalSignalEntryRetracementPips"] == "2.5"
 
 
 def test_broker_positions_show_the_live_trailing_stop_price(tmp_path, monkeypatch) -> None:

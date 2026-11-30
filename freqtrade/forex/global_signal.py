@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import TypedDict
 
 from freqtrade.forex.strategy_execution import freqtrade_timeframe
@@ -17,8 +19,14 @@ GLOBAL_SIGNAL_DEFAULTS = {
     "globalSignalAuxiliaryTimeframe": "H1",
     "globalSignalExitMode": "normal",
     "globalSignalMinZoneCandles": 10,
+    "globalSignalEntryMode": "immediate",
+    "globalSignalEntryTrackingSeconds": 180,
+    "globalSignalEntryRetracementPips": "10",
 }
 GLOBAL_SIGNAL_MIN_ZONE_CANDLES = 1000
+GLOBAL_SIGNAL_MIN_ENTRY_TRACKING_SECONDS = 15
+GLOBAL_SIGNAL_MAX_ENTRY_TRACKING_SECONDS = 3600
+GLOBAL_SIGNAL_MAX_ENTRY_RETRACEMENT_PIPS = Decimal(1000)
 
 
 class GlobalSignalSettings(TypedDict):
@@ -27,6 +35,9 @@ class GlobalSignalSettings(TypedDict):
     auxiliary_timeframe: str
     exit_mode: str
     min_zone_candles: int
+    entry_mode: str
+    entry_tracking_seconds: int
+    entry_retracement_pips: str
 
 
 class GlobalSignalTransition(TypedDict):
@@ -89,13 +100,323 @@ def validate_global_signal_settings(
             "globalSignalMinZoneCandles must be an integer between 1 and 1000"
         )
 
+    entry_mode = config.get(
+        "globalSignalEntryMode",
+        GLOBAL_SIGNAL_DEFAULTS["globalSignalEntryMode"],
+    )
+    if not isinstance(entry_mode, str) or entry_mode not in {"immediate", "trailing"}:
+        raise ValueError("globalSignalEntryMode must be immediate or trailing")
+
+    entry_tracking_seconds = config.get(
+        "globalSignalEntryTrackingSeconds",
+        GLOBAL_SIGNAL_DEFAULTS["globalSignalEntryTrackingSeconds"],
+    )
+    if (
+        isinstance(entry_tracking_seconds, bool)
+        or not isinstance(entry_tracking_seconds, int)
+        or not GLOBAL_SIGNAL_MIN_ENTRY_TRACKING_SECONDS
+        <= entry_tracking_seconds
+        <= GLOBAL_SIGNAL_MAX_ENTRY_TRACKING_SECONDS
+    ):
+        raise ValueError(
+            "globalSignalEntryTrackingSeconds must be an integer between 15 and 3600"
+        )
+
+    raw_retracement_pips = config.get(
+        "globalSignalEntryRetracementPips",
+        GLOBAL_SIGNAL_DEFAULTS["globalSignalEntryRetracementPips"],
+    )
+    try:
+        entry_retracement_pips = Decimal(str(raw_retracement_pips).strip())
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError(
+            "globalSignalEntryRetracementPips must be a positive number no greater than 1000"
+        ) from exc
+    if (
+        not entry_retracement_pips.is_finite()
+        or entry_retracement_pips <= 0
+        or entry_retracement_pips > GLOBAL_SIGNAL_MAX_ENTRY_RETRACEMENT_PIPS
+    ):
+        raise ValueError(
+            "globalSignalEntryRetracementPips must be a positive number no greater than 1000"
+        )
+
     return {
         "enabled": enabled,
         "primary_timeframe": primary_timeframe,
         "auxiliary_timeframe": auxiliary_timeframe,
         "exit_mode": exit_mode,
         "min_zone_candles": min_zone_candles,
+        "entry_mode": entry_mode,
+        "entry_tracking_seconds": entry_tracking_seconds,
+        "entry_retracement_pips": format(entry_retracement_pips.normalize(), "f"),
     }
+
+
+def _validate_global_signal_tracking_context(
+    *,
+    side: str,
+    signal_time: str,
+    tracking_seconds: int,
+    settings_key: str,
+    now: datetime,
+    quote_time: str,
+    display_precision: int,
+) -> None:
+    if side not in {"LONG", "SHORT"}:
+        raise ValueError("Global Signal entry side must be LONG or SHORT")
+    if not isinstance(signal_time, str) or not signal_time:
+        raise ValueError("Global Signal entry signal time is unavailable")
+    if now.tzinfo is None:
+        raise ValueError("Global Signal tracking time must include a timezone")
+    if not isinstance(quote_time, str) or not quote_time:
+        raise ValueError("Global Signal quote time is unavailable")
+    if not isinstance(settings_key, str) or not settings_key:
+        raise ValueError("Global Signal entry settings are invalid")
+    if (
+        isinstance(tracking_seconds, bool)
+        or not isinstance(tracking_seconds, int)
+        or not GLOBAL_SIGNAL_MIN_ENTRY_TRACKING_SECONDS
+        <= tracking_seconds
+        <= GLOBAL_SIGNAL_MAX_ENTRY_TRACKING_SECONDS
+    ):
+        raise ValueError("Global Signal tracking duration is invalid")
+    if (
+        isinstance(display_precision, bool)
+        or not isinstance(display_precision, int)
+        or display_precision < 0
+    ):
+        raise ValueError("Global Signal instrument precision is invalid")
+
+
+def _parse_global_signal_quote(
+    bid: object,
+    ask: object,
+    retracement_distance_pips: object,
+) -> tuple[Decimal, Decimal, Decimal]:
+    try:
+        bid_price = Decimal(str(bid))
+        ask_price = Decimal(str(ask))
+        distance = Decimal(str(retracement_distance_pips))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError("Global Signal quote or entry distance is invalid") from exc
+    if (
+        not bid_price.is_finite()
+        or not ask_price.is_finite()
+        or bid_price <= 0
+        or ask_price < bid_price
+        or not distance.is_finite()
+        or distance <= 0
+        or distance > GLOBAL_SIGNAL_MAX_ENTRY_RETRACEMENT_PIPS
+    ):
+        raise ValueError("Global Signal quote or entry distance is invalid")
+    return bid_price, ask_price, distance
+
+
+def _cancel_global_signal_tracking(
+    state: dict[str, object],
+    now: datetime,
+    reason: str,
+) -> dict[str, object]:
+    state["status"] = "cancelled"
+    state["completedAt"] = now.astimezone(UTC).isoformat()
+    state["cancelReason"] = reason
+    return state
+
+
+def _parse_global_signal_tracking_state(
+    state: dict[str, object],
+) -> tuple[Decimal, Decimal, datetime, datetime, list[dict[str, str]]]:
+    try:
+        best_price = Decimal(str(state["bestPrice"]))
+        pip_size = Decimal(str(state["pipSize"]))
+        started_at = datetime.fromisoformat(str(state["startedAt"]))
+        expires_at = datetime.fromisoformat(str(state["expiresAt"]))
+        samples = state["samples"]
+    except (KeyError, InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError("Persisted Global Signal entry state is invalid") from exc
+    if (
+        not best_price.is_finite()
+        or best_price <= 0
+        or not pip_size.is_finite()
+        or pip_size <= 0
+        or started_at.tzinfo is None
+        or expires_at.tzinfo is None
+        or not isinstance(samples, list)
+        or len(samples) > 256
+        or any(
+            not isinstance(sample, dict)
+            or any(
+                not isinstance(sample.get(key), str)
+                for key in ("time", "price", "bestPrice", "triggerPrice")
+            )
+            for sample in samples
+        )
+    ):
+        raise ValueError("Persisted Global Signal entry state is invalid")
+    return best_price, pip_size, started_at, expires_at, samples
+
+
+def _resume_global_signal_tracking(
+    state: dict[str, object],
+    *,
+    side: str,
+    signal_time: str,
+    settings_key: str,
+    tracking_seconds: int,
+    distance: Decimal,
+    pip_size: object | None,
+    now: datetime,
+) -> tuple[
+    dict[str, object],
+    tuple[Decimal, Decimal, datetime, datetime, list[dict[str, str]]] | None,
+    bool,
+]:
+    state_signal_time = state.get("signalTime")
+    status = state.get("status")
+    if (
+        not isinstance(state_signal_time, str)
+        or not state_signal_time
+        or not isinstance(state.get("side"), str)
+        or state.get("side") not in {"LONG", "SHORT"}
+        or not isinstance(status, str)
+        or status not in {"tracking", "triggered", "expired", "cancelled"}
+    ):
+        raise ValueError("Persisted Global Signal entry state is invalid")
+    if state_signal_time != signal_time:
+        return {}, None, True
+    if status != "tracking":
+        return state, None, False
+    if state.get("side") != side:
+        return _cancel_global_signal_tracking(state, now, "signal_changed"), None, False
+    if (
+        state.get("settingsKey") != settings_key
+        or state.get("trackingSeconds") != tracking_seconds
+        or str(state.get("retracementDistancePips"))
+        != format(distance.normalize(), "f")
+    ):
+        return _cancel_global_signal_tracking(state, now, "settings_changed"), None, False
+
+    tracking_values = _parse_global_signal_tracking_state(state)
+    if pip_size is not None:
+        try:
+            current_pip_size = Decimal(str(pip_size))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValueError(
+                "Persisted Global Signal pip size changed during tracking"
+            ) from exc
+        if current_pip_size != tracking_values[1]:
+            raise ValueError("Persisted Global Signal pip size changed during tracking")
+    if now.astimezone(UTC) >= tracking_values[3].astimezone(UTC):
+        state["status"] = "expired"
+        state["completedAt"] = now.astimezone(UTC).isoformat()
+        return state, None, False
+    return state, tracking_values, False
+
+
+def advance_global_signal_entry_tracking(
+    tracking: Mapping[str, object] | None,
+    *,
+    side: str,
+    signal_time: str,
+    bid: object,
+    ask: object,
+    pip_size: object | None,
+    tracking_seconds: int,
+    retracement_distance_pips: object,
+    settings_key: str,
+    now: datetime,
+    quote_time: str,
+    display_precision: int,
+) -> tuple[dict[str, object], bool]:
+    """Track executable quotes and trigger after a price reversal, never from candles."""
+    _validate_global_signal_tracking_context(
+        side=side,
+        signal_time=signal_time,
+        tracking_seconds=tracking_seconds,
+        settings_key=settings_key,
+        now=now,
+        quote_time=quote_time,
+        display_precision=display_precision,
+    )
+    bid_price, ask_price, distance = _parse_global_signal_quote(
+        bid,
+        ask,
+        retracement_distance_pips,
+    )
+
+    current_price = ask_price if side == "LONG" else bid_price
+    state = dict(tracking) if tracking is not None else {}
+    should_start = not state
+    tracking_values = None
+    if state:
+        state, tracking_values, should_start = _resume_global_signal_tracking(
+            state,
+            side=side,
+            signal_time=signal_time,
+            settings_key=settings_key,
+            tracking_seconds=tracking_seconds,
+            distance=distance,
+            pip_size=pip_size,
+            now=now,
+        )
+        if not should_start and tracking_values is None:
+            return state, False
+
+    if should_start:
+        if pip_size is None:
+            raise ValueError("Global Signal instrument pip size is unavailable")
+        try:
+            tracker_pip_size = Decimal(str(pip_size))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValueError("Global Signal instrument pip size is invalid") from exc
+        if not tracker_pip_size.is_finite() or tracker_pip_size <= 0:
+            raise ValueError("Global Signal instrument pip size is invalid")
+        best_price = current_price
+        started_at = now.astimezone(UTC)
+        expires_at = started_at + timedelta(seconds=tracking_seconds)
+        samples: list[dict[str, str]] = []
+    else:
+        if tracking_values is None:
+            raise ValueError("Persisted Global Signal entry state is invalid")
+        best_price, tracker_pip_size, started_at, expires_at, samples = tracking_values
+        started_at = started_at.astimezone(UTC)
+
+    if side == "LONG":
+        best_price = min(best_price, current_price)
+        trigger_price = best_price + distance * tracker_pip_size
+        triggered = current_price >= trigger_price
+    else:
+        best_price = max(best_price, current_price)
+        trigger_price = best_price - distance * tracker_pip_size
+        triggered = current_price <= trigger_price
+
+    samples.append({
+        "time": quote_time,
+        "price": format(current_price, "f"),
+        "bestPrice": format(best_price, "f"),
+        "triggerPrice": format(trigger_price, "f"),
+    })
+    state.update({
+        "side": side,
+        "signalTime": signal_time,
+        "status": "triggered" if triggered else "tracking",
+        "startedAt": started_at.isoformat(),
+        "expiresAt": expires_at.isoformat(),
+        "quoteTime": quote_time,
+        "currentPrice": format(current_price, "f"),
+        "bestPrice": format(best_price, "f"),
+        "triggerPrice": format(trigger_price, "f"),
+        "pipSize": format(tracker_pip_size, "f"),
+        "displayPrecision": display_precision,
+        "trackingSeconds": tracking_seconds,
+        "retracementDistancePips": format(distance.normalize(), "f"),
+        "settingsKey": settings_key,
+        "samples": samples[-256:],
+    })
+    if triggered:
+        state["completedAt"] = now.astimezone(UTC).isoformat()
+    return state, triggered
 
 
 def global_signal_transitions(
@@ -186,6 +507,8 @@ def _signal_exit_return(
 
 
 def _positive_finite_price(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
     try:
         price = float(value)
     except (TypeError, ValueError):

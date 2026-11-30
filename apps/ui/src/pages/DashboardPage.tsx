@@ -1,6 +1,6 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getRiskConfig, getSetupStatus, getTradePriceHistory, getSupertrendAnalysis, modifyManualPosition, modifyPendingOrder, setAutoExecution, setFastTrade, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade, type TradePriceHistory } from '../api/mockApi'
+import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getRiskConfig, getSetupStatus, getTradePriceHistory, getSupertrendAnalysis, modifyManualPosition, modifyPendingOrder, setAutoExecution, setFastTrade, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade, type GlobalSignalEntryTracking, type TradePriceHistory } from '../api/mockApi'
 import type { AccountPerformancePoint } from '../types'
 import { convertTrailingStopPipsToDistance, validateTrailingStopInput } from '../utils/trailingStopLoss'
 import { useForexSocket } from '../hooks/useForexSocket'
@@ -498,6 +498,158 @@ function TradeDetailsPanel({
   )
 }
 
+function GlobalSignalEntryChart({
+  tracker,
+  now,
+}: {
+  tracker: GlobalSignalEntryTracking
+  now: number
+}) {
+  const precision = Number.isInteger(tracker.displayPrecision)
+    ? Math.min(10, Math.max(0, tracker.displayPrecision))
+    : 5
+  const samples = tracker.samples
+    .map((sample) => ({
+      ...sample,
+      timestamp: Date.parse(sample.time),
+      priceValue: Number(sample.price),
+      bestValue: Number(sample.bestPrice),
+      triggerValue: Number(sample.triggerPrice),
+    }))
+    .filter((sample) => [
+      sample.priceValue,
+      sample.bestValue,
+      sample.triggerValue,
+    ].every((value) => Number.isFinite(value) && value > 0))
+  const plotSamples = samples.length ? samples : [{
+    time: tracker.quoteTime,
+    timestamp: Date.parse(tracker.quoteTime),
+    priceValue: Number(tracker.currentPrice),
+    bestValue: Number(tracker.bestPrice),
+    triggerValue: Number(tracker.triggerPrice),
+  }].filter((sample) => [
+    sample.priceValue,
+    sample.bestValue,
+    sample.triggerValue,
+  ].every((value) => Number.isFinite(value) && value > 0))
+  if (!plotSamples.length) {
+    return <p className="entry-tracking-chart-empty">Valid quote samples are not available.</p>
+  }
+
+  const left = 54
+  const right = 506
+  const top = 14
+  const bottom = 128
+  const prices = plotSamples.flatMap((sample) => [
+    sample.priceValue,
+    sample.bestValue,
+    sample.triggerValue,
+  ])
+  const low = Math.min(...prices)
+  const high = Math.max(...prices)
+  const padding = Math.max((high - low) * 0.12, Math.abs(high) * 0.000001)
+  const lowBound = low - padding
+  const highBound = high + padding
+  const firstTime = plotSamples[0].timestamp
+  const lastTime = plotSamples[plotSamples.length - 1].timestamp
+  const hasTimeRange = Number.isFinite(firstTime)
+    && Number.isFinite(lastTime)
+    && lastTime > firstTime
+  const x = (index: number) => left + (
+    hasTimeRange
+      ? ((plotSamples[index].timestamp - firstTime) / (lastTime - firstTime)) * (right - left)
+      : (plotSamples.length < 2 ? (right - left) / 2 : (index / (plotSamples.length - 1)) * (right - left))
+  )
+  const y = (value: number) => top + ((highBound - value) / (highBound - lowBound)) * (bottom - top)
+  const path = (key: 'priceValue' | 'bestValue' | 'triggerValue') => plotSamples
+    .map((sample, index) => `${index === 0 ? 'M' : 'L'} ${x(index)} ${y(sample[key])}`)
+    .join(' ')
+  const elapsed = Math.max(0, Math.min(
+    tracker.trackingSeconds,
+    (now - Date.parse(tracker.startedAt)) / 1000,
+  ))
+  const remaining = Math.max(0, Math.ceil(
+    (Date.parse(tracker.expiresAt) - now) / 1000,
+  ))
+  const progress = Number.isFinite(elapsed) && tracker.trackingSeconds > 0
+    ? Math.min(100, elapsed / tracker.trackingSeconds * 100)
+    : 0
+  const formatPrice = (value: number) => value.toFixed(precision)
+  const formatTime = (value: string) => {
+    const timestamp = Date.parse(value)
+    return Number.isFinite(timestamp)
+      ? new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      : '—'
+  }
+  const midPoint = plotSamples[Math.floor((plotSamples.length - 1) / 2)]
+
+  return (
+    <article className={`entry-tracking-card entry-tracking-card--${tracker.side.toLowerCase()}`}>
+      <header className="entry-tracking-heading">
+        <div>
+          <strong>{tracker.pair}</strong>
+          <span className={`entry-tracking-side entry-tracking-side--${tracker.side.toLowerCase()}`}>
+            {tracker.side} entry · live tracking
+          </span>
+        </div>
+        <small>Signal {formatTime(tracker.signalTime)}</small>
+      </header>
+      <div className="entry-tracking-chart-heading">
+        <span>Best quote and reversal trigger</span>
+        <strong>{remaining > 0 ? `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')} remaining` : 'Expiring'}</strong>
+      </div>
+      <svg
+        className="entry-tracking-chart"
+        viewBox="0 0 520 156"
+        role="img"
+        aria-label={`${tracker.pair} ${tracker.side} inverse trailing entry. Current ${formatPrice(Number(tracker.currentPrice))}, best ${formatPrice(Number(tracker.bestPrice))}, trigger ${formatPrice(Number(tracker.triggerPrice))}.`}
+      >
+        <title>{`${tracker.pair} ${tracker.side} inverse trailing entry tracking`}</title>
+        {[top, (top + bottom) / 2, bottom].map((lineY) => (
+          <line key={lineY} className="entry-tracking-gridline" x1={left} x2={right} y1={lineY} y2={lineY} />
+        ))}
+        <path className="entry-tracking-line entry-tracking-line--trigger" d={path('triggerValue')} />
+        <path className="entry-tracking-line entry-tracking-line--best" d={path('bestValue')} />
+        <path className="entry-tracking-line entry-tracking-line--current" d={path('priceValue')} />
+        {[highBound, (highBound + lowBound) / 2, lowBound].map((value) => (
+          <text key={value} className="entry-tracking-axis" x={left - 7} y={y(value) + 3} textAnchor="end">
+            {formatPrice(value)}
+          </text>
+        ))}
+        <text className="entry-tracking-axis" x={left} y="151" textAnchor="start">{formatTime(plotSamples[0].time)}</text>
+        <text className="entry-tracking-axis" x={(left + right) / 2} y="151" textAnchor="middle">{formatTime(midPoint.time)}</text>
+        <text className="entry-tracking-axis" x={right} y="151" textAnchor="end">{formatTime(plotSamples[plotSamples.length - 1].time)}</text>
+      </svg>
+      <div className="entry-tracking-legend" aria-hidden="true">
+        <span><i className="current" />Executable quote</span>
+        <span><i className="best" />Best tracked quote</span>
+        <span><i className="trigger" />Entry trigger</span>
+      </div>
+      <div className="entry-tracking-metrics">
+        <div><small>Current</small><strong>{formatPrice(Number(tracker.currentPrice))}</strong></div>
+        <div><small>Best quote</small><strong>{formatPrice(Number(tracker.bestPrice))}</strong></div>
+        <div><small>Trigger</small><strong>{formatPrice(Number(tracker.triggerPrice))}</strong></div>
+      </div>
+      <div
+        className="entry-tracking-progress"
+        role="meter"
+        aria-label="Entry tracking time elapsed"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(progress)}
+      >
+        <span style={{ width: `${progress}%` }} />
+      </div>
+      <p className="entry-tracking-caption">
+        {tracker.side === 'LONG'
+          ? 'Tracking the lowest ask; entry triggers after an upward reversal.'
+          : 'Tracking the highest bid; entry triggers after a downward reversal.'}
+        {' '}Distance: {tracker.retracementDistancePips} pips · expires {formatTime(tracker.expiresAt)}.
+      </p>
+    </article>
+  )
+}
+
 function getOrderBookDistance(price: string, marketPrice: number, pipSize: number) {
   const levelPrice = Number(price)
   if (!Number.isFinite(levelPrice) || !Number.isFinite(marketPrice) || marketPrice <= 0 || !Number.isFinite(pipSize) || pipSize <= 0) {
@@ -523,6 +675,9 @@ function formatExecutionResultStatus(status: string): { label: string; icon: str
     entry_pending: { label: 'Limit entry pending', icon: '⏳', tone: 'warning' },
     entry_repriced: { label: 'Limit moved toward market', icon: '🔄', tone: 'warning' },
     entry_cancelled: { label: 'Limit entry cancelled', icon: '⏹️', tone: 'neutral' },
+    entry_tracking: { label: 'Tracking entry price', icon: '📈', tone: 'warning' },
+    entry_tracking_expired: { label: 'Entry tracking expired', icon: '⏱️', tone: 'neutral' },
+    entry_tracking_cancelled: { label: 'Entry tracking cancelled', icon: '⏹️', tone: 'neutral' },
     close_not_filled: { label: 'Close not filled', icon: '⏳', tone: 'warning' },
     trailing_update_failed: { label: 'Trailing stop update failed', icon: '⚠️', tone: 'error' },
     pre_close_protection: { label: 'Pre-close protection active', icon: '🛡️', tone: 'warning' },
@@ -765,6 +920,13 @@ export function DashboardPage() {
     },
   })
   const autoExecution = autoExecutionQuery.data
+  const activeGlobalEntryTrackers = Object.values(
+    autoExecution?.globalSignalEntryTracking ?? {},
+  ).filter((tracker) => (
+    autoExecution?.enabled === true
+    && autoExecution.workerRunning
+    && tracker.status === 'tracking'
+  ))
   const fastTradeMutation = useMutation({
     mutationFn: setFastTrade,
     onSuccess: async () => {
@@ -1769,6 +1931,26 @@ export function DashboardPage() {
                 </tbody>
               </table>
             </div>
+            {activeGlobalEntryTrackers.length > 0 && (
+              <section className="entry-tracking-section" aria-label="Global Signal live entry tracking">
+                <div className="entry-tracking-section-heading">
+                  <div>
+                    <p className="eyebrow">Global Signal</p>
+                    <h4>Inverse trailing entry</h4>
+                  </div>
+                  <span>{activeGlobalEntryTrackers.length} tracking</span>
+                </div>
+                <div className="entry-tracking-grid" aria-live="polite">
+                  {activeGlobalEntryTrackers.map((tracker) => (
+                    <GlobalSignalEntryChart
+                      key={tracker.instrument}
+                      tracker={tracker}
+                      now={clockNow}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
           </div>
 
           <div className="panel">

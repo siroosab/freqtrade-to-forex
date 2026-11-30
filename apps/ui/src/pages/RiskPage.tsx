@@ -328,18 +328,28 @@ export function RiskPage() {
     || pairConfig.globalSignalAuxiliaryTimeframe !== form.globalSignalAuxiliaryTimeframe
     || pairConfig.globalSignalExitMode !== form.globalSignalExitMode
     || pairConfig.globalSignalMinZoneCandles !== form.globalSignalMinZoneCandles
+    || pairConfig.globalSignalEntryMode !== form.globalSignalEntryMode
+    || pairConfig.globalSignalEntryTrackingSeconds !== form.globalSignalEntryTrackingSeconds
+    || pairConfig.globalSignalEntryRetracementPips !== form.globalSignalEntryRetracementPips
   ))
   const globalAuxiliaryOptions = GLOBAL_SIGNAL_TIMEFRAMES.filter(
     (candidate) => GLOBAL_SIGNAL_TIMEFRAME_RANK[candidate]
       >= GLOBAL_SIGNAL_TIMEFRAME_RANK[form?.globalSignalPrimaryTimeframe ?? 'M15'],
   )
-  const globalSignalSettingsValid = !form?.globalSignalEnabled || (
-    Number.isInteger(form.globalSignalMinZoneCandles)
-    && form.globalSignalMinZoneCandles >= 1
-    && form.globalSignalMinZoneCandles <= 1000
-    && GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalAuxiliaryTimeframe]
-      >= GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalPrimaryTimeframe]
-  )
+  const globalSignalSettingsValid = Boolean(form
+    && Number.isInteger(form.globalSignalEntryTrackingSeconds)
+    && form.globalSignalEntryTrackingSeconds >= 15
+    && form.globalSignalEntryTrackingSeconds <= 3600
+    && Number.isFinite(Number(form.globalSignalEntryRetracementPips))
+    && Number(form.globalSignalEntryRetracementPips) > 0
+    && Number(form.globalSignalEntryRetracementPips) <= 1000
+    && (!form.globalSignalEnabled || (
+      Number.isInteger(form.globalSignalMinZoneCandles)
+      && form.globalSignalMinZoneCandles >= 1
+      && form.globalSignalMinZoneCandles <= 1000
+      && GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalAuxiliaryTimeframe]
+        >= GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalPrimaryTimeframe]
+    )))
   const trades = useMemo(
     () => (positionsQuery.data?.open ?? []).filter((trade) => normalizePair(trade.symbol) === normalizePair(selectedPair)),
     [selectedPair, positionsQuery.data?.open],
@@ -1176,6 +1186,50 @@ export function RiskPage() {
                       )}
                     />
                   </label>
+                  <label className="field-block">
+                    <span>Entry timing</span>
+                    <select
+                      value={form.globalSignalEntryMode}
+                      onChange={(event) => update(
+                        'globalSignalEntryMode',
+                        event.target.value as RiskConfig['globalSignalEntryMode'],
+                      )}
+                    >
+                      <option value="immediate">Signal entry (existing)</option>
+                      <option value="trailing">Inverse trailing entry</option>
+                    </select>
+                  </label>
+                  {form.globalSignalEntryMode === 'trailing' && <>
+                    <label className="field-block">
+                      <span>Tracking time (seconds)</span>
+                      <input
+                        type="number"
+                        min={15}
+                        max={3600}
+                        step={1}
+                        value={form.globalSignalEntryTrackingSeconds}
+                        onChange={(event) => update(
+                          'globalSignalEntryTrackingSeconds',
+                          Number(event.target.value),
+                        )}
+                      />
+                    </label>
+                    <label className="field-block">
+                      <span>Reversal distance (pips)</span>
+                      <input
+                        type="number"
+                        min="0.1"
+                        max="1000"
+                        step="any"
+                        inputMode="decimal"
+                        value={form.globalSignalEntryRetracementPips}
+                        onChange={(event) => update(
+                          'globalSignalEntryRetracementPips',
+                          event.target.value,
+                        )}
+                      />
+                    </label>
+                  </>}
                 </div>
                 <p className="global-signal-rule">
                   A reversal is eligible only after the previous zone lasts for the minimum candle count.
@@ -1183,12 +1237,14 @@ export function RiskPage() {
                   {form.globalSignalExitMode === 'signal'
                     ? ' Signal exits close only profitable positions; losing positions stay under current broker risk controls. '
                     : ' Normal strategy and ROI exits remain in control. '}
-                  A full primary candle is left between exit and re-entry.
+                  {form.globalSignalEntryMode === 'trailing'
+                    ? ` Inverse trailing tracks the best executable quote from each automatic cycle (normally every 15 seconds) for ${form.globalSignalEntryTrackingSeconds} seconds and enters only after a ${form.globalSignalEntryRetracementPips}-pip reversal; an untriggered setup expires.`
+                    : ' A full primary candle is left between exit and re-entry.'}
                 </p>
               </>}
               {!globalSignalSettingsValid && (
                 <small className="risk-trade-status--error" role="alert">
-                  Choose an integer duration from 1 to 1000 candles and an auxiliary timeframe no lower than the primary.
+                  Check the zone length (1–1000 candles), tracking duration (15–3600 seconds), positive reversal distance (up to 1000 pips), and auxiliary timeframe.
                 </small>
               )}
               {globalSignalSettingsUnsaved && (
