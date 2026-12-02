@@ -94,6 +94,7 @@ from freqtrade.forex.oanda import (
     discover_oanda_accounts,
 )
 from freqtrade.forex.provider import OandaMarketDataProvider
+from freqtrade.forex.risk_preview import calculate_risk_stop_preview
 from freqtrade.forex.strategy_catalog import discover_strategy_files, validate_strategy_upload
 from freqtrade.forex.strategy_execution import (
     FreqtradeStrategyAdapter,
@@ -3499,6 +3500,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "baseCurrency": broker_instrument.base_currency,
                 "quoteCurrency": quote_currency,
                 "pipSize": str(broker_instrument.pip_size),
+                "pipLocation": broker_instrument.pip_location,
                 "marginRate": (
                     str(broker_instrument.margin_rate)
                     if broker_instrument.margin_rate is not None
@@ -3979,6 +3981,111 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     @app.get("/api/v1/account/risk/config")
     async def risk_config(pair: str = "EUR/USD") -> dict:
         return effective_risk_config_for_pair(pair)
+
+    @app.get("/api/v1/account/risk/stop-preview")
+    async def risk_stop_preview(
+        pair: str = "EUR/USD",
+        side: str = "BUY",
+    ) -> dict:
+        normalized_pair = normalize_pair(pair)
+        instrument = normalized_pair.replace("/", "_")
+        normalized_side = side.upper()
+        if normalized_side not in {"BUY", "SELL"}:
+            raise HTTPException(status_code=422, detail="side must be BUY or SELL")
+
+        settings = OandaSettings.from_environment()
+        if not settings.token or not settings.account_id:
+            raise HTTPException(
+                status_code=503,
+                detail="Complete and confirm the OANDA account in Setup to preview risk.",
+            )
+        try:
+            async with OandaClient(
+                settings.token,
+                settings.account_id,
+                environment=settings.environment,
+            ) as client:
+                instruments = await client.get_instruments((instrument,))
+                if not instruments:
+                    raise HTTPException(
+                        status_code=503,
+                        detail=f"OANDA instrument metadata is unavailable for {normalized_pair}.",
+                    )
+                metadata = instruments[0]
+                pricing = await client.get_pricing(
+                    (instrument,),
+                    include_home_conversions=True,
+                )
+                if not pricing.prices:
+                    raise HTTPException(
+                        status_code=503,
+                        detail=f"OANDA quote is unavailable for {normalized_pair}.",
+                    )
+                account = await client.get_account_summary()
+                candles = await client.get_candles(instrument, "D", count=31)
+                quote_currency = metadata.quote_currency
+                if not quote_currency:
+                    raise HTTPException(
+                        status_code=503,
+                        detail=f"OANDA quote currency is unavailable for {normalized_pair}.",
+                    )
+                if quote_currency.upper() == account.currency.upper():
+                    quote_to_account_rate = Decimal(1)
+                else:
+                    conversion = pricing.home_conversions.get(quote_currency.upper())
+                    if conversion is None:
+                        raise HTTPException(
+                            status_code=503,
+                            detail=(
+                                f"OANDA account-loss conversion is unavailable for "
+                                f"{quote_currency.upper()} to {account.currency.upper()}."
+                            ),
+                        )
+                    quote_to_account_rate = conversion.account_loss
+
+                quote = pricing.prices[0]
+                preview = calculate_risk_stop_preview(
+                    candles=candles,
+                    instrument=metadata,
+                    side=normalized_side,
+                    bid=quote.bid,
+                    ask=quote.ask,
+                    spread=quote.spread,
+                    account_nav=account.nav,
+                    risk_fraction=Decimal(str(settings.risk_fraction)),
+                    quote_to_account_rate=quote_to_account_rate,
+                )
+        except HTTPException:
+            raise
+        except (OandaAPIError, OSError, InvalidOperation, ValueError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Risk preview unavailable for {normalized_pair}: {exc}",
+            ) from exc
+
+        return {
+            "pair": normalized_pair,
+            "side": preview.side,
+            "entryPrice": str(preview.entry_price),
+            "stopPrice": str(preview.stop_price),
+            "pipSize": str(preview.pip_size),
+            "pipLocation": metadata.pip_location,
+            "stopDistancePips": str(preview.pip_distance),
+            "atr14Daily": str(preview.atr_14),
+            "emaHigh7Daily": str(preview.ema_high_7),
+            "emaLow7Daily": str(preview.ema_low_7),
+            "buffer": str(preview.buffer),
+            "riskFraction": str(preview.risk_fraction),
+            "riskBudget": str(preview.risk_budget),
+            "estimatedRisk": str(preview.estimated_risk),
+            "accountCurrency": account.currency,
+            "quoteToAccountLossRate": str(preview.quote_to_account_rate),
+            "units": str(preview.units),
+            "sizingStatus": (
+                "below_minimum_trade_size" if preview.units == 0 else "sized"
+            ),
+            "completedDailyCandles": preview.completed_daily_candles,
+        }
 
     @app.get("/api/v1/account/risk/supertrend-filter")
     async def risk_supertrend_filter(

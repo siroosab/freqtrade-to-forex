@@ -64,7 +64,28 @@ export type SupertrendAnalysis = {
 export type PortfolioRiskConfig = { maxOpenTrades: number; maxDrawdownPercent: number; dailyLossLimitPercent: number; maxMarginUsagePercent: number; maxAccountExposurePercent: number; entryPriceSource: 'market' | 'order_book' | 'order_book_level'; orderBookLevel: number; trailingActivationOffsetPips: string; trailingGapPips: string; trailingTimeCycleMinutes: number; trailingProfitBufferPips: string; trailingTimeCycleHours: number | string; globalStopLossEnabled: boolean; globalStopLossPips: string; cancelCorrelatedOrdersOnFill: boolean; stopped: boolean; stopReason: string | null; emailSummaryEnabled: boolean }
 export type PortfolioRiskSummary = RiskSummary & { config: PortfolioRiskConfig }
 export type LiquidityLevel = { price: string; units: string }
-export type LiveQuote = { pair: string; bid: string; ask: string; spread: string; time: string; tradeable: boolean; environment: string; displayName?: string; instrumentType?: string | null; displayPrecision: number; tradeUnitsPrecision: number; minimumTradeSize: string; maximumOrderUnits?: string | null; maximumPositionSize?: string | null; baseCurrency?: string | null; quoteCurrency?: string | null; pipSize?: string; marginRate?: string | null; bids?: LiquidityLevel[]; asks?: LiquidityLevel[]; unitsAvailable?: Record<string, Record<string, string>> | null; accountCurrency?: string; marginAvailable?: string; marginUsed?: string | null; marginAvailableGbp?: string | null; marginConversionError?: string | null; quoteToAccountRate?: string | null; conversionError?: string | null }
+export type LiveQuote = { pair: string; bid: string; ask: string; spread: string; time: string; tradeable: boolean; environment: string; displayName?: string; instrumentType?: string | null; displayPrecision: number; tradeUnitsPrecision: number; minimumTradeSize: string; maximumOrderUnits?: string | null; maximumPositionSize?: string | null; baseCurrency?: string | null; quoteCurrency?: string | null; pipSize?: string; pipLocation?: number; marginRate?: string | null; bids?: LiquidityLevel[]; asks?: LiquidityLevel[]; unitsAvailable?: Record<string, Record<string, string>> | null; accountCurrency?: string; marginAvailable?: string; marginUsed?: string | null; marginAvailableGbp?: string | null; marginConversionError?: string | null; quoteToAccountRate?: string | null; conversionError?: string | null }
+export type RiskStopPreview = {
+  pair: string
+  side: 'BUY' | 'SELL'
+  entryPrice: string
+  stopPrice: string
+  pipSize: string
+  pipLocation: number
+  stopDistancePips: string
+  atr14Daily: string
+  emaHigh7Daily: string
+  emaLow7Daily: string
+  buffer: string
+  riskFraction: string
+  riskBudget: string
+  estimatedRisk: string
+  accountCurrency: string
+  quoteToAccountLossRate: string
+  units: string
+  sizingStatus: 'sized' | 'below_minimum_trade_size'
+  completedDailyCandles: number
+}
 export type TrailingRecoveryStatus = {
   status: 'starting' | 'waiting_market' | 'waiting_pair' | 'monitoring' | 'extended' | 'completed' | 'closed' | 'failed' | 'interrupted'
   phase: 'monitoring' | 'extended'
@@ -1183,6 +1204,20 @@ export async function getMarketQuote(pair: string): Promise<LiveQuote> {
   const response = await fetch(buildApiUrl(`/api/v1/markets/quote?pair=${encodeURIComponent(pair)}`))
   if (!response.ok) throw new Error('Live broker quote unavailable')
   return response.json() as Promise<LiveQuote>
+}
+
+export async function getRiskStopPreview(
+  pair: string,
+  side: 'BUY' | 'SELL',
+): Promise<RiskStopPreview> {
+  const query = new URLSearchParams({ pair, side })
+  const response = await fetch(buildApiUrl(`/api/v1/account/risk/stop-preview?${query}`))
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`
+    try { detail = ((await response.json()) as { detail?: string }).detail ?? detail } catch { /* status is enough */ }
+    throw new Error(`Risk preview unavailable: ${detail}`)
+  }
+  return response.json() as Promise<RiskStopPreview>
 }
 
 export async function getBrokerPositions(): Promise<BrokerPositions> {

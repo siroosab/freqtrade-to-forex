@@ -266,16 +266,62 @@ def test_legacy_global_stop_loss_distance_of_50_pips_is_preserved(
     assert json.loads(config_path.read_text(encoding="utf-8"))["globalStopLossPips"] == "50"
 
 
+@pytest.mark.parametrize(
+    (
+        "instrument",
+        "pip_location",
+        "display_precision",
+        "bid",
+        "ask",
+        "stop_pips",
+        "buy_stop",
+        "sell_stop",
+        "manual_stop",
+    ),
+    [
+        (
+            "EUR_USD",
+            -4,
+            5,
+            "1.1000",
+            "1.1002",
+            "50",
+            "1.09520",
+            "1.10500",
+            "1.09800",
+        ),
+        (
+            "HKD_JPY",
+            -2,
+            3,
+            "20.53894",
+            "20.53904",
+            "200",
+            "18.539",
+            "22.539",
+            "20.500",
+        ),
+    ],
+)
 def test_global_stop_loss_is_attached_to_new_manual_market_orders(
     tmp_path,
     monkeypatch,
+    instrument,
+    pip_location,
+    display_precision,
+    bid,
+    ask,
+    stop_pips,
+    buy_stop,
+    sell_stop,
+    manual_stop,
 ) -> None:
     monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(tmp_path / "portfolio-risk.json"))
     monkeypatch.setenv("OANDA_TOKEN", "test-token")
     monkeypatch.setenv("OANDA_ACCOUNT_ID", "test-account")
     monkeypatch.setenv("OANDA_ENVIRONMENT", "practice")
     monkeypatch.setenv("OANDA_EXECUTION_MODE", "practice")
-    monkeypatch.setenv("OANDA_INSTRUMENTS", "EUR_USD")
+    monkeypatch.setenv("OANDA_INSTRUMENTS", instrument)
     submitted_orders = []
 
     class FakeOandaClient:
@@ -289,26 +335,26 @@ def test_global_stop_loss_is_attached_to_new_manual_market_orders(
             return None
 
         async def get_instruments(self, instruments):
-            assert instruments == ("EUR_USD",)
+            assert instruments == (instrument,)
             return [
                 OandaInstrument(
-                    name="EUR_USD",
-                    display_name="EUR/USD",
-                    pip_location=-4,
-                    display_precision=5,
+                    name=instrument,
+                    display_name=instrument.replace("_", "/"),
+                    pip_location=pip_location,
+                    display_precision=display_precision,
                     trade_units_precision=0,
                     minimum_trade_size=Decimal(1),
                 )
             ]
 
         async def get_prices(self, instruments):
-            assert instruments == ("EUR_USD",)
+            assert instruments == (instrument,)
             return [
                 OandaPrice(
-                    instrument="EUR_USD",
+                    instrument=instrument,
                     time="2026-10-03T18:00:00Z",
-                    bid=Decimal("1.1000"),
-                    ask=Decimal("1.1002"),
+                    bid=Decimal(bid),
+                    ask=Decimal(ask),
                 )
             ]
 
@@ -326,13 +372,16 @@ def test_global_stop_loss_is_attached_to_new_manual_market_orders(
         headers = _auth_headers(client)
         saved = client.post(
             "/api/v1/account/risk/portfolio/config",
-            json={"globalStopLossEnabled": True, "globalStopLossPips": "50"},
+            json={
+                "globalStopLossEnabled": True,
+                "globalStopLossPips": stop_pips,
+            },
             headers=headers,
         )
         buy = client.post(
             "/api/v1/orders/market",
             json={
-                "symbol": "EUR/USD",
+                "symbol": instrument.replace("_", "/"),
                 "side": "BUY",
                 "units": 1000,
                 "clientOrderId": "manual-ui-global-buy",
@@ -342,7 +391,7 @@ def test_global_stop_loss_is_attached_to_new_manual_market_orders(
         sell = client.post(
             "/api/v1/orders/market",
             json={
-                "symbol": "EUR/USD",
+                "symbol": instrument.replace("_", "/"),
                 "side": "SELL",
                 "units": 1000,
                 "clientOrderId": "manual-ui-global-sell",
@@ -352,10 +401,10 @@ def test_global_stop_loss_is_attached_to_new_manual_market_orders(
         per_trade = client.post(
             "/api/v1/orders/market",
             json={
-                "symbol": "EUR/USD",
+                "symbol": instrument.replace("_", "/"),
                 "side": "BUY",
                 "units": 1000,
-                "stopLoss": "1.09800",
+                "stopLoss": manual_stop,
                 "clientOrderId": "manual-ui-per-trade",
             },
             headers=headers,
@@ -365,9 +414,9 @@ def test_global_stop_loss_is_attached_to_new_manual_market_orders(
     assert buy.status_code == 200, buy.text
     assert sell.status_code == 200, sell.text
     assert per_trade.status_code == 200, per_trade.text
-    assert submitted_orders[0]["stop_loss_price"] == "1.09520"
-    assert submitted_orders[1]["stop_loss_price"] == "1.10500"
-    assert submitted_orders[2]["stop_loss_price"] == "1.09800"
+    assert submitted_orders[0]["stop_loss_price"] == buy_stop
+    assert submitted_orders[1]["stop_loss_price"] == sell_stop
+    assert submitted_orders[2]["stop_loss_price"] == manual_stop
 
 
 def test_average_order_cleanup_guides_when_oanda_is_not_configured(

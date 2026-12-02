@@ -859,6 +859,7 @@ def test_market_quote_endpoint_reads_current_broker_price(monkeypatch):
     class FakeInstrument:
         display_name = "Euro/US Dollar"
         instrument_type = "CURRENCY"
+        pip_location = -4
         display_precision = 5
         trade_units_precision = 0
         minimum_trade_size = Decimal("1")
@@ -946,6 +947,7 @@ def test_market_quote_endpoint_reads_current_broker_price(monkeypatch):
         "baseCurrency": "EUR",
         "quoteCurrency": "USD",
         "pipSize": "0.0001",
+        "pipLocation": -4,
         "marginRate": "0.02",
         "bids": [{"price": "1.09501", "units": "100000"}],
         "asks": [{"price": "1.09513", "units": "120000"}],

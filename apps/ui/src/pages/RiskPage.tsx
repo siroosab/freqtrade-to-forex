@@ -8,6 +8,7 @@ import {
   createAverageEntryOrder,
   getBrokerPositions,
   getMarketQuote,
+  getRiskStopPreview,
   getOrdersChart,
   getSupertrendAnalysis,
   getRiskConfig,
@@ -20,6 +21,7 @@ import {
   saveRiskConfig,
   getStrategyReview,
   type LiveQuote,
+  type RiskStopPreview,
   type RiskConfig,
   type StrategyReview,
 } from '../api/mockApi'
@@ -176,6 +178,7 @@ export function RiskPage() {
   const availablePairs = useUiStore((state) => state.selectedInstruments)
   const [pair, setPair] = useState(availablePairs[0] ?? '')
   const selectedPair = availablePairs.length && !availablePairs.includes(pair) ? availablePairs[0] : pair
+  const [riskPreviewSide, setRiskPreviewSide] = useState<'BUY' | 'SELL'>('BUY')
   const setupQuery = useQuery({ queryKey: ['setup-status'], queryFn: getSetupStatus })
   const selectedPairKey = selectedPair.replace(/\//g, '_').toUpperCase()
   const pairStrategy = setupQuery.data?.pairStrategies[selectedPairKey]
@@ -211,6 +214,14 @@ export function RiskPage() {
     queryKey: ['risk-live-quote', selectedPair],
     queryFn: () => getMarketQuote(selectedPair),
     refetchInterval: 3000,
+    retry: false,
+    enabled: Boolean(selectedPair),
+  })
+  const riskStopPreviewQuery = useQuery({
+    queryKey: ['risk-stop-preview', selectedPair, riskPreviewSide],
+    queryFn: () => getRiskStopPreview(selectedPair, riskPreviewSide),
+    staleTime: 30000,
+    refetchInterval: 60000,
     retry: false,
     enabled: Boolean(selectedPair),
   })
@@ -364,6 +375,7 @@ export function RiskPage() {
     : ''
 
   const quote: LiveQuote | undefined = quoteQuery.data
+  const riskStopPreview: RiskStopPreview | undefined = riskStopPreviewQuery.data
   const availableUnits = quote?.unitsAvailable?.default
   const availableLongUnits = Number(availableUnits?.long)
   const availableShortUnits = Number(availableUnits?.short)
@@ -444,6 +456,15 @@ export function RiskPage() {
       : 1
   const precision = quote?.displayPrecision ?? (selectedPair.endsWith('/JPY') ? 3 : 5)
   const pipSize = Number(quote?.pipSize)
+  const globalStopPriceDistance = portfolioConfig && Number.isFinite(pipSize) && pipSize > 0
+    ? Number(portfolioConfig.globalStopLossPips) * pipSize
+    : Number.NaN
+  const expectedFxPipSize = quote?.instrumentType === 'CURRENCY'
+    ? quote.quoteCurrency === 'JPY' ? 0.01 : 0.0001
+    : null
+  const pipMetadataMismatch = expectedFxPipSize !== null
+    && Number.isFinite(pipSize)
+    && pipSize !== expectedFxPipSize
   const side = selectedTrade?.side ?? 'BUY'
   const entryReference = Number(selectedTrade?.entryPrice)
   const marketReference = selectedTrade?.currentPrice
@@ -765,6 +786,83 @@ export function RiskPage() {
               <p className="portfolio-risk-global-stop-note">
                 When enabled, the default is 50 pips. If a trade comes within 10 pips of this stop while the Supertrend filter approves its direction or is neutral, it is extended once by 15 pips.
               </p>
+              {quote?.pipSize && <p className="risk-pip-readout">
+                {selectedPair}: OANDA metadata says 1 pip = {quote.pipSize}
+                {quote.pipLocation !== undefined ? ` (pipLocation ${quote.pipLocation})` : ''}.
+                {' '}{portfolioConfig.globalStopLossPips} pips = {Number.isFinite(globalStopPriceDistance)
+                  ? globalStopPriceDistance.toFixed(quote.displayPrecision)
+                  : '—'} in price units.
+              </p>}
+              {pipMetadataMismatch && <p className="risk-preview-warning" role="status">
+                The broker pip size differs from the common FX convention for this quote currency.
+                Verify the instrument specification before relying on pip-based stops.
+              </p>}
+              <section
+                className="risk-stop-preview"
+                aria-labelledby="risk-stop-preview-heading"
+                aria-busy={riskStopPreviewQuery.isFetching}
+              >
+                <div className="risk-stop-preview-header">
+                  <div>
+                    <h4 id="risk-stop-preview-heading">Daily volatility stop &amp; size preview</h4>
+                    <p>Suggestion only — it does not place or modify an order.</p>
+                  </div>
+                  <label>
+                    <span>Trade direction</span>
+                    <select
+                      aria-label="Risk preview trade direction"
+                      value={riskPreviewSide}
+                      onChange={(event) => setRiskPreviewSide(event.target.value as 'BUY' | 'SELL')}
+                    >
+                      <option value="BUY">Buy / long</option>
+                      <option value="SELL">Sell / short</option>
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    className="secondary-action"
+                    disabled={riskStopPreviewQuery.isFetching}
+                    onClick={() => void riskStopPreviewQuery.refetch()}
+                  >
+                    {riskStopPreviewQuery.isFetching ? 'Updating…' : 'Refresh'}
+                  </button>
+                </div>
+                {riskStopPreviewQuery.isLoading && <p className="risk-helper" role="status">Loading completed daily candles and account risk data…</p>}
+                {riskStopPreviewQuery.isError && <p className="risk-preview-warning" role="alert">
+                  {riskStopPreviewQuery.error instanceof Error
+                    ? riskStopPreviewQuery.error.message
+                    : 'Risk preview data is unavailable.'}
+                </p>}
+                {riskStopPreview && !riskStopPreviewQuery.isError && <div className="risk-stop-preview-content">
+                  <dl className="risk-stop-preview-values">
+                    <div><dt>Market entry estimate</dt><dd>{Number(riskStopPreview.entryPrice).toFixed(precision)}</dd></div>
+                    <div><dt>Suggested stop</dt><dd>{Number(riskStopPreview.stopPrice).toFixed(precision)}</dd></div>
+                    <div><dt>Stop distance</dt><dd>{Number(riskStopPreview.stopDistancePips).toFixed(1)} pips</dd></div>
+                    <div><dt>Suggested units</dt><dd>{Number(riskStopPreview.units).toLocaleString()}</dd></div>
+                    <div><dt>Risk budget</dt><dd>{Number(riskStopPreview.riskBudget).toLocaleString(undefined, { maximumFractionDigits: 2 })} {riskStopPreview.accountCurrency}</dd></div>
+                    <div><dt>Estimated stop risk</dt><dd>{Number(riskStopPreview.estimatedRisk).toLocaleString(undefined, { maximumFractionDigits: 2 })} {riskStopPreview.accountCurrency}</dd></div>
+                    <div><dt>Daily ATR(14)</dt><dd>{Number(riskStopPreview.atr14Daily).toFixed(precision)}</dd></div>
+                    <div><dt>EMA high(7)</dt><dd>{Number(riskStopPreview.emaHigh7Daily).toFixed(precision)}</dd></div>
+                    <div><dt>EMA low(7)</dt><dd>{Number(riskStopPreview.emaLow7Daily).toFixed(precision)}</dd></div>
+                    <div><dt>Price buffer</dt><dd>{Number(riskStopPreview.buffer).toFixed(precision)}</dd></div>
+                    <div>
+                      <dt>Quote loss conversion</dt>
+                      <dd>1 {quote?.quoteCurrency ?? 'quote'} = {riskStopPreview.quoteToAccountLossRate} {riskStopPreview.accountCurrency}</dd>
+                    </div>
+                  </dl>
+                  {riskStopPreview.sizingStatus === 'below_minimum_trade_size' && <p className="risk-preview-warning" role="status">
+                    The risk budget supports less than OANDA&apos;s minimum trade size; no valid unit suggestion is available.
+                  </p>}
+                  <p className="risk-stop-preview-method">
+                    Based on {riskStopPreview.completedDailyCandles} completed D1 candles:
+                    Wilder ATR(14), EMA high/low(7), and a stop beyond both the 1×ATR distance
+                    and the EMA boundary, with a buffer of max(spread, 1 pip). Size uses the
+                    configured {(Number(riskStopPreview.riskFraction) * 100).toFixed(2)}% risk
+                    budget and OANDA&apos;s account-loss conversion; the live order may be capped
+                    further by exposure, margin, liquidity, or open-position limits.
+                  </p>
+                </div>}
+              </section>
             </section>
             <div className="portfolio-risk-control portfolio-risk-price-control">
               <label htmlFor="account-entry-price-source">

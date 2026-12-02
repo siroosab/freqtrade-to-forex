@@ -139,6 +139,22 @@ approved runtime strategy's actual per-pair signal and execution outcome; the
 separate strategy overview cards do not drive orders.
 Unchecking the start option only saves the account configuration.
 
+On `/risk`, the **Daily volatility stop & size preview** is informational and
+does not submit orders or change existing stops. It uses 30 completed D1
+candles (at least 15 required), Wilder ATR(14), and EMA high/low(7), with the
+EMA initialized from the available daily history. For a long, the proposed
+stop is below both the entry-minus-1×ATR level and EMA low; for a short it is
+above both the entry-plus-1×ATR level and EMA high. It then adds a buffer equal
+to the greater of the current spread and one broker-defined pip. Suggested
+units are based on current account NAV, the configured `riskFraction`, and
+OANDA's account-loss conversion; the preview also applies OANDA's per-order
+unit maximum. Exposure, margin, liquidity, and existing-position limits may
+further constrain an eventual order. The preview uses the current market price
+as its entry estimate, so a different limit/fill price changes the stop risk.
+The page displays OANDA's `pipLocation` and `pipSize` and converts the
+account-wide Global Stop Loss pips into price distance for the selected pair.
+If the daily data or conversion is unavailable, no suggestion is shown.
+
 This automated lifecycle evaluates the approved `IStrategy` on completed
 OANDA candles, submits protected broker market orders, and manages its own
 tagged trades using strategy exits, reversals, and the approved ROI schedule
