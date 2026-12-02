@@ -24,6 +24,11 @@ const emailEventDetails: Record<EmailNotificationEvent, { icon: string; title: s
     title: 'Trade blocked or not filled',
     description: 'Failed automatic entries/exits with the broker or risk-policy reason. Closed-market and holiday skips are never emailed.',
   },
+  risk_filter_rejected: {
+    icon: '🛑',
+    title: 'Aggregate risk filter rejected an order',
+    description: 'Manual or automatic entries rejected because projected stop risk exceeds the account-wide NAV limit or could not be verified.',
+  },
   supertrend_filter_rejected: {
     icon: '🧭',
     title: 'Supertrend filter rejected a signal',
@@ -76,6 +81,7 @@ function emptyEmailEvents(): Record<EmailNotificationEvent, boolean> {
     auto_trade_opened: false,
     auto_trade_closed: false,
     auto_trade_failed: false,
+    risk_filter_rejected: true,
     supertrend_filter_rejected: true,
     auto_execution_error: false,
     auto_hyperopt_started: false,

@@ -10,6 +10,18 @@ from freqtrade.forex.risk import units_for_fixed_risk
 
 
 @dataclass(frozen=True)
+class DailyVolatilityStop:
+    stop_price: Decimal
+    pip_size: Decimal
+    pip_distance: Decimal
+    atr_14: Decimal
+    ema_high_7: Decimal
+    ema_low_7: Decimal
+    buffer: Decimal
+    completed_daily_candles: int
+
+
+@dataclass(frozen=True)
 class RiskStopPreview:
     side: str
     entry_price: Decimal
@@ -76,6 +88,57 @@ def _daily_ema_high_low_7(candles: Sequence[OandaCandle]) -> tuple[Decimal, Deci
     return ema_high, ema_low
 
 
+def calculate_daily_volatility_stop(
+    *,
+    candles: Sequence[OandaCandle],
+    instrument: OandaInstrument,
+    side: str,
+    entry_price: Decimal,
+    spread: Decimal,
+) -> DailyVolatilityStop:
+    """Calculate the stop used by both the live account policy and its preview."""
+    normalized_side = side.upper()
+    if normalized_side not in {"BUY", "SELL"}:
+        raise ValueError("side must be BUY or SELL")
+    if (
+        not entry_price.is_finite()
+        or entry_price <= 0
+        or not instrument.pip_size.is_finite()
+        or instrument.pip_size <= 0
+        or not spread.is_finite()
+        or spread < 0
+    ):
+        raise ValueError("entry price, pip size, and spread must be valid")
+
+    completed = _completed_daily_candles(candles)
+    atr = _daily_atr_14(completed)
+    ema_high, ema_low = _daily_ema_high_low_7(completed)
+    buffer = max(spread, instrument.pip_size)
+    if normalized_side == "BUY":
+        raw_stop = min(entry_price - atr, ema_low) - buffer
+        rounding = ROUND_DOWN
+    else:
+        raw_stop = max(entry_price + atr, ema_high) + buffer
+        rounding = ROUND_UP
+    stop_price = raw_stop.quantize(
+        Decimal(1).scaleb(-instrument.display_precision),
+        rounding=rounding,
+    )
+    if not stop_price.is_finite() or stop_price <= 0:
+        raise ValueError("calculated stop price is not positive")
+
+    return DailyVolatilityStop(
+        stop_price=stop_price,
+        pip_size=instrument.pip_size,
+        pip_distance=abs(entry_price - stop_price) / instrument.pip_size,
+        atr_14=atr,
+        ema_high_7=ema_high,
+        ema_low_7=ema_low,
+        buffer=buffer,
+        completed_daily_candles=len(completed),
+    )
+
+
 def calculate_risk_stop_preview(
     *,
     candles: Sequence[OandaCandle],
@@ -93,7 +156,6 @@ def calculate_risk_stop_preview(
     if normalized_side not in {"BUY", "SELL"}:
         raise ValueError("side must be BUY or SELL")
 
-    completed = _completed_daily_candles(candles)
     if any(
         not value.is_finite() or value <= 0
         for value in (bid, ask, account_nav, quote_to_account_rate, instrument.pip_size)
@@ -105,29 +167,20 @@ def calculate_risk_stop_preview(
         raise ValueError("risk fraction must be greater than 0 and less than 1")
 
     entry_price = ask if normalized_side == "BUY" else bid
-    atr = _daily_atr_14(completed)
-    ema_high, ema_low = _daily_ema_high_low_7(completed)
-
-    buffer = max(spread, instrument.pip_size)
-    if normalized_side == "BUY":
-        raw_stop = min(entry_price - atr, ema_low) - buffer
-        rounding = ROUND_DOWN
-    else:
-        raw_stop = max(entry_price + atr, ema_high) + buffer
-        rounding = ROUND_UP
-    stop_price = raw_stop.quantize(
-        Decimal(1).scaleb(-instrument.display_precision),
-        rounding=rounding,
+    stop = calculate_daily_volatility_stop(
+        candles=candles,
+        instrument=instrument,
+        side=normalized_side,
+        entry_price=entry_price,
+        spread=spread,
     )
-    if stop_price <= 0:
-        raise ValueError("calculated stop price is not positive")
 
     risk_budget = account_nav * risk_fraction
     units = units_for_fixed_risk(
         account_equity=account_nav,
         risk_fraction=risk_fraction,
         entry_price=entry_price,
-        stop_price=stop_price,
+        stop_price=stop.stop_price,
         instrument=instrument,
         quote_to_account_rate=quote_to_account_rate,
     )
@@ -136,22 +189,24 @@ def calculate_risk_stop_preview(
             units,
             int(instrument.round_units(instrument.maximum_order_units)),
         )
-    estimated_risk = Decimal(units) * abs(entry_price - stop_price) * quote_to_account_rate
+    estimated_risk = (
+        Decimal(units) * abs(entry_price - stop.stop_price) * quote_to_account_rate
+    )
 
     return RiskStopPreview(
         side=normalized_side,
         entry_price=entry_price,
-        stop_price=stop_price,
+        stop_price=stop.stop_price,
         pip_size=instrument.pip_size,
-        pip_distance=abs(entry_price - stop_price) / instrument.pip_size,
-        atr_14=atr,
-        ema_high_7=ema_high,
-        ema_low_7=ema_low,
-        buffer=buffer,
+        pip_distance=stop.pip_distance,
+        atr_14=stop.atr_14,
+        ema_high_7=stop.ema_high_7,
+        ema_low_7=stop.ema_low_7,
+        buffer=stop.buffer,
         risk_fraction=risk_fraction,
         risk_budget=risk_budget,
         estimated_risk=estimated_risk,
         quote_to_account_rate=quote_to_account_rate,
         units=units,
-        completed_daily_candles=len(completed),
+        completed_daily_candles=stop.completed_daily_candles,
     )

@@ -31,6 +31,7 @@ from freqtrade.forex.models import (
     OandaPricing,
 )
 from freqtrade.forex.oanda import OandaAPIError, OandaClient
+from freqtrade.forex.portfolio_risk_filter import RiskFilterRejected
 from freqtrade.forex.state import OandaAccountState, OandaPosition
 from freqtrade.forex.strategy_loop import Signal
 from freqtrade.forex.trailing_manager import adaptive_trailing_distance, trailing_profile
@@ -137,7 +138,10 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         assert initial.json()["orderBookLevel"] == 1
         assert initial.json()["trailingProfitBufferPips"] == "2"
         assert initial.json()["globalStopLossEnabled"] is False
+        assert initial.json()["globalStopLossMode"] == "off"
         assert initial.json()["globalStopLossPips"] == "50"
+        assert initial.json()["highRiskFilterEnabled"] is True
+        assert initial.json()["maxAggregateStopRiskPercent"] == "5"
         assert initial.json()["cancelCorrelatedOrdersOnFill"] is False
 
         headers = _auth_headers(client)
@@ -158,6 +162,7 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
                 "trailingProfitBufferPips": "2.5",
                 "globalStopLossEnabled": True,
                 "globalStopLossPips": "65.5",
+                "maxAggregateStopRiskPercent": "3.5",
                 "cancelCorrelatedOrdersOnFill": True,
             },
             headers=headers,
@@ -167,7 +172,9 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         assert saved.json()["orderBookLevel"] == 3
         assert saved.json()["trailingProfitBufferPips"] == "2.5"
         assert saved.json()["globalStopLossEnabled"] is True
+        assert saved.json()["globalStopLossMode"] == "fixed_pips"
         assert saved.json()["globalStopLossPips"] == "65.5"
+        assert saved.json()["maxAggregateStopRiskPercent"] == "3.5"
         assert saved.json()["cancelCorrelatedOrdersOnFill"] is True
 
         reloaded = client.get("/api/v1/account/risk/portfolio/config")
@@ -175,7 +182,9 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         assert reloaded.json()["orderBookLevel"] == 3
         assert reloaded.json()["trailingProfitBufferPips"] == "2.5"
         assert reloaded.json()["globalStopLossEnabled"] is True
+        assert reloaded.json()["globalStopLossMode"] == "fixed_pips"
         assert reloaded.json()["globalStopLossPips"] == "65.5"
+        assert reloaded.json()["maxAggregateStopRiskPercent"] == "3.5"
         assert reloaded.json()["cancelCorrelatedOrdersOnFill"] is True
 
         invalid_source = client.post(
@@ -208,6 +217,21 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
             json={"cancelCorrelatedOrdersOnFill": "true"},
             headers=headers,
         )
+        invalid_stop_mode = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            json={"globalStopLossMode": "per_pair"},
+            headers=headers,
+        )
+        invalid_filter_enabled = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            json={"highRiskFilterEnabled": "true"},
+            headers=headers,
+        )
+        invalid_aggregate_limit = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            json={"maxAggregateStopRiskPercent": "0"},
+            headers=headers,
+        )
 
     with TestClient(create_app(tmp_path / "api.sqlite")) as restarted_client:
         after_restart = restarted_client.get("/api/v1/account/risk/portfolio/config")
@@ -218,11 +242,16 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
     assert invalid_stop.status_code == 400
     assert invalid_enabled.status_code == 400
     assert invalid_correlated_orders.status_code == 400
+    assert invalid_stop_mode.status_code == 400
+    assert invalid_filter_enabled.status_code == 400
+    assert invalid_aggregate_limit.status_code == 400
     assert after_restart.json()["entryPriceSource"] == "order_book_level"
     assert after_restart.json()["orderBookLevel"] == 3
     assert after_restart.json()["trailingProfitBufferPips"] == "2.5"
     assert after_restart.json()["globalStopLossEnabled"] is True
+    assert after_restart.json()["globalStopLossMode"] == "fixed_pips"
     assert after_restart.json()["globalStopLossPips"] == "65.5"
+    assert after_restart.json()["maxAggregateStopRiskPercent"] == "3.5"
     assert after_restart.json()["cancelCorrelatedOrdersOnFill"] is True
 
 
@@ -246,6 +275,97 @@ def test_correlated_pending_orders_share_either_pair_currency() -> None:
     ]
 
 
+def test_daily_volatility_mode_overrides_pair_stop_for_every_pair(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv(
+        "OANDA_PORTFOLIO_RISK_CONFIG_PATH",
+        str(tmp_path / "portfolio-risk.json"),
+    )
+    monkeypatch.setenv(
+        "FOREX_API_USERS_JSON",
+        json.dumps({"operator": {"password": "test-operator-password", "role": "operator"}}),
+    )
+
+    with TestClient(create_app(tmp_path / "api.sqlite")) as client:
+        headers = _auth_headers(client)
+        pair_stop = client.post(
+            "/api/v1/account/risk/config",
+            json={
+                "pair": "EUR/USD",
+                "stopLoss": "12",
+                "stopLossMode": "pips",
+            },
+            headers=headers,
+        )
+        daily_mode = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            json={"globalStopLossMode": "daily_volatility"},
+            headers=headers,
+        )
+        effective = client.get(
+            "/api/v1/account/risk/config",
+            params={"pair": "EUR/USD"},
+        )
+
+    assert pair_stop.status_code == 200, pair_stop.text
+    assert daily_mode.status_code == 200, daily_mode.text
+    assert daily_mode.json()["globalStopLossEnabled"] is True
+    assert daily_mode.json()["globalStopLossMode"] == "daily_volatility"
+    assert effective.status_code == 200, effective.text
+    assert effective.json()["stopLoss"] is None
+    assert effective.json()["stopLossSource"] == "portfolio-daily-volatility"
+    assert effective.json()["globalStopLossMode"] == "daily_volatility"
+
+
+@pytest.mark.asyncio
+async def test_auto_market_fallback_marks_aggregate_risk_rejection():
+    class FakeClient:
+        async def cancel_order(self, _order_id):
+            return None
+
+        async def get_open_trades(self):
+            return []
+
+    executor = OandaAutoStrategyExecutor(
+        FakeClient(),
+        SimpleNamespace(
+            environment=OandaEnvironment.PRACTICE,
+            execution_mode="practice",
+        ),
+        {},
+        {},
+    )
+
+    async def reject_risk(*_args, **_kwargs):
+        raise RiskFilterRejected("aggregate cap exceeded")
+
+    executor._protected_order_size = reject_risk
+    result = await executor._submit_final_market_entry(
+        "EUR_USD",
+        "EUR/USD",
+        "M15",
+        OandaPrice(
+            instrument="EUR_USD",
+            time="2026-02-12T16:00:00Z",
+            bid=Decimal("1.0998"),
+            ask=Decimal("1.1000"),
+        ),
+        {},
+        None,
+        {"clientOrderId": "retry-entry"},
+        "pending-entry",
+        "long",
+        "long",
+        "2026-02-12T16:00:00Z",
+    )
+
+    assert result["status"] == "blocked"
+    assert result["reason"] == "aggregate cap exceeded"
+    assert result["riskFilterRejected"] is True
+
+
 def test_legacy_global_stop_loss_distance_of_50_pips_is_preserved(
     tmp_path,
     monkeypatch,
@@ -262,6 +382,7 @@ def test_legacy_global_stop_loss_distance_of_50_pips_is_preserved(
 
     assert response.status_code == 200
     assert response.json()["globalStopLossEnabled"] is True
+    assert response.json()["globalStopLossMode"] == "fixed_pips"
     assert response.json()["globalStopLossPips"] == "50"
     assert json.loads(config_path.read_text(encoding="utf-8"))["globalStopLossPips"] == "50"
 
@@ -375,6 +496,7 @@ def test_global_stop_loss_is_attached_to_new_manual_market_orders(
             json={
                 "globalStopLossEnabled": True,
                 "globalStopLossPips": stop_pips,
+                "highRiskFilterEnabled": False,
             },
             headers=headers,
         )

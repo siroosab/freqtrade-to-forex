@@ -9,6 +9,7 @@ import {
   getBrokerPositions,
   getMarketQuote,
   getRiskStopPreview,
+  getAggregateStopRiskSummary,
   getOrdersChart,
   getSupertrendAnalysis,
   getRiskConfig,
@@ -18,6 +19,7 @@ import {
   savePortfolioRiskConfig,
   getSetupStatus,
   type PortfolioRiskConfig,
+  type AggregateStopRiskSummary,
   saveRiskConfig,
   getStrategyReview,
   type LiveQuote,
@@ -144,6 +146,12 @@ export function RiskPage() {
   const queryClient = useQueryClient()
   const { data, isLoading, isError, error } = useQuery({ queryKey: ['risk'], queryFn: getRiskSummary, refetchInterval: 10000 })
   const portfolioQuery = useQuery({ queryKey: ['portfolio-risk-summary'], queryFn: getPortfolioRiskSummary, refetchInterval: 5000, retry: false })
+  const aggregateRiskQuery = useQuery({
+    queryKey: ['aggregate-stop-risk'],
+    queryFn: getAggregateStopRiskSummary,
+    refetchInterval: 30000,
+    retry: false,
+  })
   const portfolioConfigQuery = useQuery({ queryKey: ['portfolio-risk-config'], queryFn: getPortfolioRiskConfig, retry: false })
   const [portfolioDraft, setPortfolioDraft] = useState<PortfolioRiskConfig | null>(null)
   const portfolioConfig = portfolioDraft ?? portfolioConfigQuery.data
@@ -156,12 +164,18 @@ export function RiskPage() {
     && portfolioConfig.trailingTimeCycleMinutes >= 15
     && portfolioConfig.trailingTimeCycleMinutes <= 4320
     && portfolioConfig.trailingTimeCycleMinutes % 15 === 0)
+  const aggregateRiskSettingsValid = Boolean(portfolioConfig
+    && Number.isFinite(Number(portfolioConfig.maxAggregateStopRiskPercent))
+    && Number(portfolioConfig.maxAggregateStopRiskPercent) >= 0.1
+    && Number(portfolioConfig.maxAggregateStopRiskPercent) <= 100)
+  const portfolioSettingsValid = trailingSettingsValid && aggregateRiskSettingsValid
   const portfolioMutation = useMutation({
     mutationFn: savePortfolioRiskConfig,
     onSuccess: async (saved) => {
       setPortfolioDraft(saved)
       queryClient.setQueryData(['portfolio-risk-config'], saved)
       await queryClient.invalidateQueries({ queryKey: ['portfolio-risk-summary'] })
+      await queryClient.invalidateQueries({ queryKey: ['aggregate-stop-risk'] })
     },
   })
   const correlatedProtectionMutation = useMutation({
@@ -376,6 +390,7 @@ export function RiskPage() {
 
   const quote: LiveQuote | undefined = quoteQuery.data
   const riskStopPreview: RiskStopPreview | undefined = riskStopPreviewQuery.data
+  const aggregateRisk: AggregateStopRiskSummary | undefined = aggregateRiskQuery.data
   const availableUnits = quote?.unitsAvailable?.default
   const availableLongUnits = Number(availableUnits?.long)
   const availableShortUnits = Number(availableUnits?.short)
@@ -457,6 +472,7 @@ export function RiskPage() {
   const precision = quote?.displayPrecision ?? (selectedPair.endsWith('/JPY') ? 3 : 5)
   const pipSize = Number(quote?.pipSize)
   const globalStopPriceDistance = portfolioConfig && Number.isFinite(pipSize) && pipSize > 0
+    && portfolioConfig.globalStopLossMode === 'fixed_pips'
     ? Number(portfolioConfig.globalStopLossPips) * pipSize
     : Number.NaN
   const expectedFxPipSize = quote?.instrumentType === 'CURRENCY'
@@ -653,12 +669,60 @@ export function RiskPage() {
               </div>
             })}
           </div>}
+          <div
+            className={`aggregate-risk-light aggregate-risk-light--${aggregateRisk?.level ?? 'red'}`}
+            role={aggregateRiskQuery.isError ? 'alert' : 'status'}
+            aria-live="polite"
+            aria-label="Aggregate stop risk status"
+          >
+            <span className="aggregate-risk-light__indicator" aria-hidden="true" />
+            <div className="aggregate-risk-light__content">
+              <strong>
+                {aggregateRiskQuery.isError
+                  ? 'Risk status unavailable'
+                  : aggregateRiskQuery.isLoading
+                    ? 'Checking aggregate stop risk'
+                    : `${aggregateRisk?.level.toUpperCase()} risk`}
+              </strong>
+              <span>
+                {aggregateRiskQuery.isError
+                  ? aggregateRiskQuery.error instanceof Error
+                    ? aggregateRiskQuery.error.message
+                    : 'Current stop risk could not be verified.'
+                  : aggregateRisk?.riskAmount === null
+                    ? aggregateRisk.reason ?? 'One or more positions have no valid protective stop.'
+                    : aggregateRisk
+                      ? `${Number(aggregateRisk.riskAmount).toFixed(2)} ${aggregateRisk.accountCurrency} of ${Number(aggregateRisk.limitAmount).toFixed(2)} ${aggregateRisk.accountCurrency} · ${Number(aggregateRisk.utilizationPercent ?? 0).toFixed(0)}% of limit`
+                      : 'Waiting for broker risk data.'}
+              </span>
+              {aggregateRisk && <small>
+                {aggregateRisk.filterEnabled
+                  ? aggregateRisk.blocked
+                    ? 'New entries are blocked until projected stop risk is within the limit.'
+                    : 'Entries above the account-wide limit are blocked; yellow ≤70%, orange >70–100%, red >100%.'
+                  : 'Monitoring only; the high-risk entry filter is disabled.'}
+                {aggregateRisk.unprotectedPositions > 0
+                  ? ` ${aggregateRisk.unprotectedPositions} position(s) or pending order(s) have unbounded risk.`
+                  : ''}
+              </small>}
+            </div>
+            <span className="aggregate-risk-light__level">
+              {aggregateRiskQuery.isError ? 'RED · UNVERIFIED' : aggregateRisk?.level.toUpperCase() ?? 'CHECKING'}
+            </span>
+          </div>
           {portfolioConfig && <>
             <div className="portfolio-risk-settings-strip" aria-label="Current account-wide settings">
               <div><span>Account exposure</span><strong>{portfolioConfig.maxAccountExposurePercent}%</strong></div>
-              <div><span>Global stop</span><strong>{portfolioConfig.globalStopLossEnabled
-                ? `${portfolioConfig.globalStopLossPips} pips`
-                : 'Off'}</strong></div>
+              <div><span>Global stop</span><strong>{portfolioConfig.globalStopLossMode === 'fixed_pips'
+                ? `Fixed · ${portfolioConfig.globalStopLossPips} pips`
+                : portfolioConfig.globalStopLossMode === 'daily_volatility'
+                  ? 'Daily volatility'
+                  : 'Off'}</strong></div>
+              <div><span>Aggregate stop-risk cap</span><strong>
+                {portfolioConfig.highRiskFilterEnabled
+                  ? `${portfolioConfig.maxAggregateStopRiskPercent}% NAV`
+                  : 'Monitor only'}
+              </strong></div>
               <div>
                 <span>Entry reference</span>
                 <strong>{portfolioConfig.entryPriceSource === 'order_book_level'
@@ -745,25 +809,33 @@ export function RiskPage() {
                 <span className="portfolio-risk-global-stop-mark" aria-hidden="true">⌖</span>
                 <div>
                   <h4 id="account-global-stop-heading">Global stop loss</h4>
-                  <p>Use one pip distance for new trades across every pair.</p>
+                  <p>Choose one account-wide stop policy for every pair.</p>
                 </div>
               </div>
-              <label className="portfolio-risk-global-stop-toggle">
-                <input
-                  type="checkbox"
-                  checked={portfolioConfig.globalStopLossEnabled}
-                  onChange={(event) => setPortfolioDraft({
-                    ...portfolioConfig,
-                    globalStopLossEnabled: event.target.checked,
-                  })}
-                />
-                <span className="portfolio-risk-global-stop-switch" aria-hidden="true" />
-                <span className="portfolio-risk-global-stop-toggle-copy">
-                  <strong>{portfolioConfig.globalStopLossEnabled ? 'Enabled for new trades' : 'Disabled'}</strong>
-                  <small>When off, each pair uses its own risk setting or approved Hyperopt stop.</small>
-                </span>
+              <label className="portfolio-risk-global-stop-mode" htmlFor="account-global-stop-mode">
+                <span>Stop policy · all pairs</span>
+                <select
+                  id="account-global-stop-mode"
+                  aria-describedby="account-global-stop-mode-help"
+                  value={portfolioConfig.globalStopLossMode}
+                  onChange={(event) => {
+                    const mode = event.target.value as PortfolioRiskConfig['globalStopLossMode']
+                    setPortfolioDraft({
+                      ...portfolioConfig,
+                      globalStopLossMode: mode,
+                      globalStopLossEnabled: mode !== 'off',
+                    })
+                  }}
+                >
+                  <option value="off">Off · use pair / Hyperopt stop</option>
+                  <option value="fixed_pips">Fixed global pip distance</option>
+                  <option value="daily_volatility">Daily volatility stop &amp; size preview</option>
+                </select>
+                <small id="account-global-stop-mode-help">
+                  Daily volatility uses the same D1 ATR(14), EMA high/low(7), and spread buffer as the preview.
+                </small>
               </label>
-              <label className="portfolio-risk-global-stop-distance" htmlFor="account-global-stop-pips">
+              {portfolioConfig.globalStopLossMode === 'fixed_pips' && <label className="portfolio-risk-global-stop-distance" htmlFor="account-global-stop-pips">
                 <span>Stop distance</span>
                 <span className="portfolio-risk-global-stop-input">
                   <input
@@ -778,15 +850,18 @@ export function RiskPage() {
                       ...portfolioConfig,
                       globalStopLossPips: event.target.value,
                     })}
-                    disabled={!portfolioConfig.globalStopLossEnabled}
                   />
                   <span>pips</span>
                 </span>
-              </label>
+              </label>}
               <p className="portfolio-risk-global-stop-note">
-                When enabled, the default is 50 pips. If a trade comes within 10 pips of this stop while the Supertrend filter approves its direction or is neutral, it is extended once by 15 pips.
+                {portfolioConfig.globalStopLossMode === 'daily_volatility'
+                  ? 'Applied to every new manual and automatic entry, overriding pair and Hyperopt stops. Existing positions are not modified. Automatic position sizing continues to use the configured riskFraction; manual units remain operator-selected. The fixed-stop 15-pip extension is not applied.'
+                  : portfolioConfig.globalStopLossMode === 'fixed_pips'
+                    ? 'A fixed distance is attached to new entries across every pair. The existing one-time 15-pip extension can apply when its Supertrend conditions are met.'
+                    : 'No account-wide stop is applied. New entries use their pair risk setting or approved Hyperopt stop.'}
               </p>
-              {quote?.pipSize && <p className="risk-pip-readout">
+              {portfolioConfig.globalStopLossMode === 'fixed_pips' && quote?.pipSize && <p className="risk-pip-readout">
                 {selectedPair}: OANDA metadata says 1 pip = {quote.pipSize}
                 {quote.pipLocation !== undefined ? ` (pipLocation ${quote.pipLocation})` : ''}.
                 {' '}{portfolioConfig.globalStopLossPips} pips = {Number.isFinite(globalStopPriceDistance)
@@ -805,7 +880,9 @@ export function RiskPage() {
                 <div className="risk-stop-preview-header">
                   <div>
                     <h4 id="risk-stop-preview-heading">Daily volatility stop &amp; size preview</h4>
-                    <p>Suggestion only — it does not place or modify an order.</p>
+                    <p>{portfolioConfig.globalStopLossMode === 'daily_volatility'
+                      ? 'Active account-wide for new entries; existing positions are unchanged.'
+                      : 'Suggestion only — it does not place or modify an order.'}</p>
                   </div>
                   <label>
                     <span>Trade direction</span>
@@ -863,6 +940,53 @@ export function RiskPage() {
                   </p>
                 </div>}
               </section>
+            </section>
+            <section className="portfolio-risk-filter-control" aria-labelledby="aggregate-risk-filter-heading">
+              <div className="portfolio-risk-global-stop-intro">
+                <span className="portfolio-risk-global-stop-mark" aria-hidden="true">◉</span>
+                <div>
+                  <h4 id="aggregate-risk-filter-heading">High-risk entry filter</h4>
+                  <p>Sum remaining stop risk across open trades, pending entries, and the proposed order.</p>
+                </div>
+              </div>
+              <label className="portfolio-risk-global-stop-toggle">
+                <input
+                  type="checkbox"
+                  checked={portfolioConfig.highRiskFilterEnabled}
+                  onChange={(event) => setPortfolioDraft({
+                    ...portfolioConfig,
+                    highRiskFilterEnabled: event.target.checked,
+                  })}
+                />
+                <span className="portfolio-risk-global-stop-switch" aria-hidden="true" />
+                <span className="portfolio-risk-global-stop-toggle-copy">
+                  <strong>{portfolioConfig.highRiskFilterEnabled ? 'Blocking enabled' : 'Monitoring only'}</strong>
+                  <small>Applies to manual and automatic entries; unknown stop risk blocks when enabled.</small>
+                </span>
+              </label>
+              <label className="portfolio-risk-filter-limit" htmlFor="aggregate-stop-risk-limit">
+                <span>Maximum aggregate risk · % NAV</span>
+                <span className="portfolio-risk-global-stop-input">
+                  <input
+                    id="aggregate-stop-risk-limit"
+                    aria-describedby="aggregate-stop-risk-help"
+                    type="number"
+                    min="0.1"
+                    max="100"
+                    step="0.1"
+                    value={portfolioConfig.maxAggregateStopRiskPercent}
+                    disabled={!portfolioConfig.highRiskFilterEnabled}
+                    onChange={(event) => setPortfolioDraft({
+                      ...portfolioConfig,
+                      maxAggregateStopRiskPercent: event.target.value,
+                    })}
+                  />
+                  <span>% NAV</span>
+                </span>
+              </label>
+              <p className="portfolio-risk-filter-note" id="aggregate-stop-risk-help">
+                Yellow ≤70%, orange &gt;70–100%, red &gt;100%. A red projected level blocks a new entry. Risk is measured from current executable quotes to broker stops; missing stops or conversion data fail closed.
+              </p>
             </section>
             <div className="portfolio-risk-control portfolio-risk-price-control">
               <label htmlFor="account-entry-price-source">
@@ -978,10 +1102,11 @@ export function RiskPage() {
               </small>
             </div>
             <div className="portfolio-risk-actions">
-              <button className="secondary-action" type="button" disabled={portfolioMutation.isPending || correlatedProtectionMutation.isPending || !trailingSettingsValid} onClick={() => portfolioMutation.mutate(portfolioConfig)}>{portfolioMutation.isPending ? 'Saving…' : '💾 Save portfolio settings'}</button>
-              <button className={portfolioConfig.stopped ? 'primary-action' : 'risk-emergency-button'} type="button" disabled={portfolioMutation.isPending || correlatedProtectionMutation.isPending || !trailingSettingsValid} onClick={() => portfolioMutation.mutate({ ...portfolioConfig, stopped: !portfolioConfig.stopped, stopReason: !portfolioConfig.stopped ? 'Manually stopped from the portfolio risk panel' : null })}>{portfolioConfig.stopped ? '▶ Resume trading' : '⛔ Stop new trades'}</button>
+              <button className="secondary-action" type="button" disabled={portfolioMutation.isPending || correlatedProtectionMutation.isPending || !portfolioSettingsValid} onClick={() => portfolioMutation.mutate(portfolioConfig)}>{portfolioMutation.isPending ? 'Saving…' : '💾 Save portfolio settings'}</button>
+              <button className={portfolioConfig.stopped ? 'primary-action' : 'risk-emergency-button'} type="button" disabled={portfolioMutation.isPending || correlatedProtectionMutation.isPending || !portfolioSettingsValid} onClick={() => portfolioMutation.mutate({ ...portfolioConfig, stopped: !portfolioConfig.stopped, stopReason: !portfolioConfig.stopped ? 'Manually stopped from the portfolio risk panel' : null })}>{portfolioConfig.stopped ? '▶ Resume trading' : '⛔ Stop new trades'}</button>
             </div>
-            {!trailingSettingsValid && <small className="portfolio-risk-feedback negative" role="alert">Use positive pip distances and a 15-minute cycle between 15 and 4320 minutes.</small>}
+            {!trailingSettingsValid && <small className="portfolio-risk-feedback negative" role="alert">Use positive trailing pip distances and a 15-minute cycle between 15 and 4320 minutes.</small>}
+            {!aggregateRiskSettingsValid && <small className="portfolio-risk-feedback negative" role="alert">Set the aggregate risk limit between 0.1% and 100% of NAV.</small>}
             {portfolioMutation.isSuccess && <small className="portfolio-risk-feedback positive">✅ Portfolio risk settings saved</small>}
             {portfolioMutation.isError && <small className="portfolio-risk-feedback negative">⚠️ {portfolioMutation.error instanceof Error ? portfolioMutation.error.message : 'Save failed'}</small>}
               </div>

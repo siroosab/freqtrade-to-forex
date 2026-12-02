@@ -23,7 +23,13 @@ from freqtrade.forex.market_calendar import instrument_schedule
 from freqtrade.forex.market_hours import market_schedule
 from freqtrade.forex.models import OandaHomeConversion, OandaInstrument, OandaPrice
 from freqtrade.forex.oanda import OandaAPIError, OandaClient, OandaMarketNotTradeableError
+from freqtrade.forex.portfolio_risk_filter import (
+    CandidateStopRisk,
+    RiskFilterRejected,
+    calculate_live_aggregate_stop_risk,
+)
 from freqtrade.forex.risk import units_for_fixed_risk
+from freqtrade.forex.risk_preview import calculate_daily_volatility_stop
 from freqtrade.forex.strategy_execution import (
     FreqtradeStrategyAdapter,
     approved_stop_distance_pips,
@@ -690,11 +696,15 @@ class OandaAutoStrategyExecutor:
                 signal = Signal.FLAT
         panel_stop_loss = risk.get("stopLoss")
         if (
-            panel_stop_loss is None
-            or not str(panel_stop_loss).strip()
-            or (
-                risk.get("stopLossOverride") is not True
-                and risk.get("stopLossSource") in {"approved-hyperopt", "default-policy"}
+            risk.get("stopLossSource") != "portfolio-daily-volatility"
+            and (
+                panel_stop_loss is None
+                or not str(panel_stop_loss).strip()
+                or (
+                    risk.get("stopLossOverride") is not True
+                    and risk.get("stopLossSource")
+                    in {"approved-hyperopt", "default-policy"}
+                )
             )
         ):
             risk = _risk_with_approved_stop_loss(
@@ -1471,6 +1481,7 @@ class OandaAutoStrategyExecutor:
                 "signalPrice": signal_price,
                 "status": "blocked",
                 "reason": str(exc),
+                "riskFilterRejected": isinstance(exc, RiskFilterRejected),
             }
         if self.pre_close_protection_enabled and _is_pre_close_window(datetime.now(UTC)):
             return {
@@ -1520,6 +1531,7 @@ class OandaAutoStrategyExecutor:
                 "signalPrice": signal_price,
                 "status": "blocked",
                 "reason": str(exc),
+                "riskFilterRejected": isinstance(exc, RiskFilterRejected),
             }
         if result.fill_price is None:
             return {
@@ -1637,6 +1649,7 @@ class OandaAutoStrategyExecutor:
                 "signalPrice": signal_price,
                 "status": "blocked",
                 "reason": str(exc),
+                "riskFilterRejected": isinstance(exc, RiskFilterRejected),
             }
         if result.fill_price is not None:
             return {
@@ -1860,6 +1873,7 @@ class OandaAutoStrategyExecutor:
                 price,
                 entry_price_override=limit_price,
                 include_depth_cap=_has_order_depth_capacity(price, str(side)),
+                exclude_pending_order_id=order_id,
             )
             result = await self.client.modify_order(
                 order_id,
@@ -1869,7 +1883,20 @@ class OandaAutoStrategyExecutor:
                 stop_loss_price=str(stop_price),
                 take_profit_price=str(take_profit) if take_profit is not None else None,
             )
-        except AutoExecutionError as exc:
+        except (AutoExecutionError, RiskFilterRejected) as exc:
+            if isinstance(exc, RiskFilterRejected):
+                await self.client.cancel_order(order_id)
+                self._clear_entry_retry(instrument)
+                return {
+                    "pair": pair,
+                    "timeframe": timeframe,
+                    "signal": signal_value,
+                    "candleTime": candle_time,
+                    "status": "blocked",
+                    "orderId": order_id,
+                    "reason": str(exc),
+                    "riskFilterRejected": True,
+                }
             if "order-book row" not in str(exc).lower():
                 raise
             await self.client.cancel_order(order_id)
@@ -1882,6 +1909,7 @@ class OandaAutoStrategyExecutor:
                 "status": "blocked",
                 "orderId": order_id,
                 "reason": str(exc),
+                "riskFilterRejected": isinstance(exc, RiskFilterRejected),
             }
         retry["orderId"] = result.order_id
         retry["row"] = next_row
@@ -1968,6 +1996,7 @@ class OandaAutoStrategyExecutor:
                 "status": "blocked",
                 "orderId": order_id,
                 "reason": str(exc),
+                "riskFilterRejected": isinstance(exc, RiskFilterRejected),
             }
         self._clear_entry_retry(instrument)
         if result.fill_price is None:
@@ -2167,6 +2196,7 @@ class OandaAutoStrategyExecutor:
         *,
         entry_price_override: Decimal | None = None,
         include_depth_cap: bool = True,
+        exclude_pending_order_id: str | None = None,
     ) -> tuple[Decimal, Decimal | None, int]:
         instrument_metadata = await self.client.get_instruments((price.instrument,))
         if not instrument_metadata:
@@ -2207,19 +2237,51 @@ class OandaAutoStrategyExecutor:
             self.order_book_level,
             pip_size=metadata.pip_size,
         )
+        async def stop_for_entry(entry: Decimal) -> Decimal:
+            if risk.get("stopLossSource") == "portfolio-daily-volatility":
+                try:
+                    candles = await self.client.get_candles(
+                        price.instrument,
+                        "D",
+                        count=31,
+                    )
+                    return calculate_daily_volatility_stop(
+                        candles=candles,
+                        instrument=metadata,
+                        side="BUY" if side == "long" else "SELL",
+                        entry_price=entry,
+                        spread=price.spread,
+                    ).stop_price
+                except (OandaAPIError, OSError, ValueError) as exc:
+                    message = f"Daily volatility stop is unavailable for {pair}: {exc}"
+                    if risk.get("highRiskFilterEnabled") is True:
+                        raise RiskFilterRejected(message) from exc
+                    raise AutoExecutionError(message) from exc
+            stop_loss = risk.get("stopLoss")
+            if risk.get("highRiskFilterEnabled") is True and (
+                stop_loss is None or not str(stop_loss).strip()
+            ):
+                raise RiskFilterRejected(
+                    f"Aggregate stop-risk filter requires a protective stop for {pair}."
+                )
+            result = _protection_price(
+                stop_loss,
+                str(risk.get("stopLossMode", "price")),
+                entry,
+                metadata,
+                side,
+                is_stop=True,
+            )
+            if result is None:
+                raise AutoExecutionError(f"Configure a stop loss for {pair}")
+            return result
+
         depth_units = (
             _depth_available_units(price, side, metadata.trade_units_precision)
             if include_depth_cap
             else None
         )
-        stop_price = _protection_price(
-            risk.get("stopLoss"),
-            str(risk.get("stopLossMode", "price")),
-            entry_price,
-            metadata,
-            side,
-            is_stop=True,
-        )
+        stop_price = await stop_for_entry(entry_price)
         take_profit = _protection_price(
             risk.get("takeProfit"),
             str(risk.get("takeProfitMode", "price")),
@@ -2280,14 +2342,7 @@ class OandaAutoStrategyExecutor:
             depth_levels = price.asks if side == "long" else price.bids
             if depth_levels:
                 entry_price = _depth_execution_price(price, side, units)
-                stop_price = _protection_price(
-                    risk.get("stopLoss"),
-                    str(risk.get("stopLossMode", "price")),
-                    entry_price,
-                    metadata,
-                    side,
-                    is_stop=True,
-                )
+                stop_price = await stop_for_entry(entry_price)
                 take_profit = _protection_price(
                     risk.get("takeProfit"),
                     str(risk.get("takeProfitMode", "price")),
@@ -2330,6 +2385,33 @@ class OandaAutoStrategyExecutor:
                 f"{pair} risk size, available market depth, or OANDA instrument limits "
                 "are below the minimum trade size"
             )
+        if risk.get("highRiskFilterEnabled") is True:
+            try:
+                assessment = await calculate_live_aggregate_stop_risk(
+                    self.client,
+                    account_nav=account.nav,
+                    account_currency=account.currency,
+                    max_risk_percent=Decimal(
+                        str(risk.get("maxAggregateStopRiskPercent", "5"))
+                    ),
+                    candidate=CandidateStopRisk(
+                        instrument=price.instrument,
+                        side="BUY" if side == "long" else "SELL",
+                        units=units,
+                        entry_price=entry_price,
+                        stop_price=stop_price,
+                        exclude_pending_order_id=exclude_pending_order_id,
+                    ),
+                )
+            except (OandaAPIError, OSError, InvalidOperation, ValueError) as exc:
+                raise RiskFilterRejected(
+                    f"Aggregate stop risk could not be verified for {pair}: {exc}"
+                ) from exc
+            if assessment.blocked:
+                raise RiskFilterRejected(
+                    assessment.reason
+                    or f"Aggregate stop risk exceeds the configured NAV limit for {pair}."
+                )
         return stop_price, take_profit, units
 
     async def _close_on_strategy_exit(

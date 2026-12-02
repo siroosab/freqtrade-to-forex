@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -7,7 +8,10 @@ from fastapi.testclient import TestClient
 
 from freqtrade.forex.api import create_app
 from freqtrade.forex.models import OandaCandle, OandaInstrument
-from freqtrade.forex.risk_preview import calculate_risk_stop_preview
+from freqtrade.forex.risk_preview import (
+    calculate_daily_volatility_stop,
+    calculate_risk_stop_preview,
+)
 
 
 def _candles(count: int = 30, base: str = "100") -> list[OandaCandle]:
@@ -76,9 +80,17 @@ def test_daily_stop_preview_uses_broker_pip_metadata_and_direction(
         risk_fraction=Decimal("0.01"),
         quote_to_account_rate=Decimal(1),
     )
+    live_policy_stop = calculate_daily_volatility_stop(
+        candles=_candles(),
+        instrument=_instrument(name, pip_location, precision),
+        side=side,
+        entry_price=Decimal("100.1") if side == "BUY" else Decimal("99.9"),
+        spread=Decimal("0.2"),
+    )
 
     assert preview.pip_size == expected_pip_size
     assert preview.stop_price == expected_stop
+    assert live_policy_stop.stop_price == preview.stop_price
     assert (
         preview.pip_distance
         == abs((Decimal("100.1") if side == "BUY" else Decimal("99.9")) - expected_stop)
@@ -188,3 +200,100 @@ def test_risk_stop_preview_endpoint_uses_oanda_loss_conversion_and_is_read_only(
     assert Decimal(result["stopPrice"]) > Decimal(result["entryPrice"])
     assert 0 < int(result["units"]) <= 10000
     assert Decimal(result["estimatedRisk"]) <= Decimal(result["riskBudget"])
+
+
+def test_daily_volatility_mode_overrides_manual_stop_for_new_market_order(
+    tmp_path,
+    monkeypatch,
+):
+    submitted_orders = []
+    portfolio_config_path = tmp_path / "portfolio-risk.json"
+    portfolio_config_path.write_text(
+        json.dumps(
+            {
+                "globalStopLossMode": "daily_volatility",
+                "globalStopLossEnabled": True,
+                "highRiskFilterEnabled": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(portfolio_config_path))
+    monkeypatch.setenv("OANDA_TOKEN", "test-token")
+    monkeypatch.setenv("OANDA_ACCOUNT_ID", "test-account")
+    monkeypatch.setenv("OANDA_ENVIRONMENT", "practice")
+    monkeypatch.setenv("OANDA_EXECUTION_MODE", "practice")
+    monkeypatch.setenv("OANDA_INSTRUMENTS", "HKD_JPY")
+
+    class FakeClient:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get_instruments(self, instruments):
+            assert instruments == ("HKD_JPY",)
+            return [_instrument("HKD_JPY", -2, 3)]
+
+        async def get_prices(self, instruments):
+            assert instruments == ("HKD_JPY",)
+            return [
+                SimpleNamespace(
+                    bid=Decimal("20.53894"),
+                    ask=Decimal("20.53904"),
+                    spread=Decimal("0.00010"),
+                )
+            ]
+
+        async def get_candles(self, instrument, granularity, *, count):
+            assert instrument == "HKD_JPY"
+            assert granularity == "D"
+            assert count == 31
+            return _candles(base="20.5")
+
+        async def get_open_trades(self):
+            return []
+
+        async def create_market_order(self, *_args, **kwargs):
+            submitted_orders.append(kwargs)
+            return SimpleNamespace(
+                order_id="order-1",
+                transaction_id="transaction-1",
+                fill_price=None,
+                units=Decimal("1000"),
+                cancel_reason=None,
+                trade_id=None,
+            )
+
+    monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
+    with TestClient(create_app(tmp_path / "daily-mode.sqlite")) as client:
+        login = client.post(
+            "/api/v1/auth/login",
+            json={
+                "username": "operator",
+                "password": "test-operator-password",
+            },
+        )
+        assert login.status_code == 200, login.text
+        response = client.post(
+            "/api/v1/orders/market",
+            json={
+                "symbol": "HKD/JPY",
+                "side": "BUY",
+                "units": 1000,
+                "stopLoss": "19.000",
+                "clientOrderId": "manual-ui-daily-stop",
+            },
+            headers={
+                "X-Session-Token": login.json()["sessionToken"],
+                "X-User-Role": "operator",
+                "X-CSRF-Token": login.json()["csrfToken"],
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    assert submitted_orders[0]["stop_loss_price"] == "19.529"

@@ -139,8 +139,10 @@ approved runtime strategy's actual per-pair signal and execution outcome; the
 separate strategy overview cards do not drive orders.
 Unchecking the start option only saves the account configuration.
 
-On `/risk`, the **Daily volatility stop & size preview** is informational and
-does not submit orders or change existing stops. It uses 30 completed D1
+On `/risk`, the **Daily volatility stop & size preview** is read-only by itself:
+it does not submit orders or change existing stops. When selected as the
+account-wide policy below, its stop calculation is attached to new entries.
+It uses 30 completed D1
 candles (at least 15 required), Wilder ATR(14), and EMA high/low(7), with the
 EMA initialized from the available daily history. For a long, the proposed
 stop is below both the entry-minus-1×ATR level and EMA low; for a short it is
@@ -151,9 +153,36 @@ OANDA's account-loss conversion; the preview also applies OANDA's per-order
 unit maximum. Exposure, margin, liquidity, and existing-position limits may
 further constrain an eventual order. The preview uses the current market price
 as its entry estimate, so a different limit/fill price changes the stop risk.
-The page displays OANDA's `pipLocation` and `pipSize` and converts the
-account-wide Global Stop Loss pips into price distance for the selected pair.
+In fixed-pip mode, the page displays OANDA's `pipLocation` and `pipSize` and
+converts the account-wide Global Stop Loss distance into price distance for
+the selected pair.
 If the daily data or conversion is unavailable, no suggestion is shown.
+
+The account-wide **Global stop loss** selector supports `Off`, `Fixed global
+pip distance`, and `Daily volatility stop & size preview`. Selecting daily
+volatility applies the same D1 ATR(14)/EMA high-low(7) calculation to every
+new manual and automatic entry, ahead of pair-level and Hyperopt stop settings.
+The stop uses the larger of current spread and one broker-defined pip as its
+buffer. Existing positions are not modified; automatic sizing still uses the
+configured `riskFraction`, while manual unit counts remain operator-selected.
+The one-time 15-pip extension is only used for the fixed-pip mode. Existing
+saved `globalStopLossEnabled` settings migrate to the corresponding fixed or
+off mode.
+
+The **High-risk entry filter** is account-wide and enabled by default. It adds
+the estimated loss from current executable quotes to protective stops for open
+trades, pending entry orders, and the proposed order, then compares the total
+with the configured NAV cap (5% by default). Yellow indicates up to 70% of the
+cap, orange is above 70% through 100%, and red is over 100%; red projected
+entries are rejected for both manual and automatic orders. Missing stops,
+invalid stop levels, or unavailable conversion data fail closed rather than
+being treated as zero risk. The cockpit refreshes the current account status;
+the actual entry check is repeated against live broker data before placement.
+The **Aggregate risk filter rejected an order** email event is enabled by
+default for both order types, but delivery requires Gmail SMTP notifications
+to be configured and enabled. This is a pre-trade check, not a broker-side
+atomic reservation: simultaneous submissions or trades opened outside this
+application can still change exposure between checks.
 
 This automated lifecycle evaluates the approved `IStrategy` on completed
 OANDA candles, submits protected broker market orders, and manages its own
@@ -220,8 +249,7 @@ direction, activates, pauses, or resumes trailing.
 An existing fixed stop remains in place until an adverse reversal qualifies.
 A trade with no fixed stop receives an emergency fixed stop while waiting.
 If the quote is not tradeable, no protection change is submitted. The
-account-wide **Global Stop Loss** distance defaults to 50 pips; its
-enabled/disabled setting is unchanged. For trades protected by this fixed
+account-wide **Global Stop Loss** fixed distance defaults to 50 pips. For trades protected by this fixed
 global stop, when executable price comes within 10 pips of the original stop
 and the Supertrend filter approves the trade's direction or is neutral, the stop is
 moved 15 pips farther from entry once per trade. The **Global stop loss

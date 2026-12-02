@@ -61,8 +61,21 @@ export type SupertrendAnalysis = {
     endTime: string
   }>
 }
-export type PortfolioRiskConfig = { maxOpenTrades: number; maxDrawdownPercent: number; dailyLossLimitPercent: number; maxMarginUsagePercent: number; maxAccountExposurePercent: number; entryPriceSource: 'market' | 'order_book' | 'order_book_level'; orderBookLevel: number; trailingActivationOffsetPips: string; trailingGapPips: string; trailingTimeCycleMinutes: number; trailingProfitBufferPips: string; trailingTimeCycleHours: number | string; globalStopLossEnabled: boolean; globalStopLossPips: string; cancelCorrelatedOrdersOnFill: boolean; stopped: boolean; stopReason: string | null; emailSummaryEnabled: boolean }
+export type PortfolioRiskConfig = { maxOpenTrades: number; maxDrawdownPercent: number; dailyLossLimitPercent: number; maxMarginUsagePercent: number; maxAccountExposurePercent: number; entryPriceSource: 'market' | 'order_book' | 'order_book_level'; orderBookLevel: number; trailingActivationOffsetPips: string; trailingGapPips: string; trailingTimeCycleMinutes: number; trailingProfitBufferPips: string; trailingTimeCycleHours: number | string; globalStopLossEnabled: boolean; globalStopLossMode: 'off' | 'fixed_pips' | 'daily_volatility'; globalStopLossPips: string; highRiskFilterEnabled: boolean; maxAggregateStopRiskPercent: string; cancelCorrelatedOrdersOnFill: boolean; stopped: boolean; stopReason: string | null; emailSummaryEnabled: boolean }
 export type PortfolioRiskSummary = RiskSummary & { config: PortfolioRiskConfig }
+export type AggregateStopRiskSummary = {
+  riskAmount: string | null
+  limitAmount: string
+  utilizationPercent: number | null
+  level: 'yellow' | 'orange' | 'red'
+  blocked: boolean
+  reason: string | null
+  unprotectedPositions: number
+  accountCurrency: string
+  filterEnabled: boolean
+  maxRiskPercent: string
+  updatedAt: string
+}
 export type LiquidityLevel = { price: string; units: string }
 export type LiveQuote = { pair: string; bid: string; ask: string; spread: string; time: string; tradeable: boolean; environment: string; displayName?: string; instrumentType?: string | null; displayPrecision: number; tradeUnitsPrecision: number; minimumTradeSize: string; maximumOrderUnits?: string | null; maximumPositionSize?: string | null; baseCurrency?: string | null; quoteCurrency?: string | null; pipSize?: string; pipLocation?: number; marginRate?: string | null; bids?: LiquidityLevel[]; asks?: LiquidityLevel[]; unitsAvailable?: Record<string, Record<string, string>> | null; accountCurrency?: string; marginAvailable?: string; marginUsed?: string | null; marginAvailableGbp?: string | null; marginConversionError?: string | null; quoteToAccountRate?: string | null; conversionError?: string | null }
 export type RiskStopPreview = {
@@ -182,6 +195,7 @@ export const EMAIL_NOTIFICATION_EVENT_KEYS = [
   'auto_trade_opened',
   'auto_trade_closed',
   'auto_trade_failed',
+  'risk_filter_rejected',
   'supertrend_filter_rejected',
   'auto_execution_error',
   'auto_hyperopt_started',
@@ -1423,6 +1437,15 @@ export async function getPortfolioRiskSummary(): Promise<PortfolioRiskSummary> {
   const response = await fetch(buildApiUrl('/api/v1/account/risk/portfolio'))
   if (!response.ok) throw new Error('Live portfolio risk unavailable')
   return response.json() as Promise<PortfolioRiskSummary>
+}
+export async function getAggregateStopRiskSummary(): Promise<AggregateStopRiskSummary> {
+  const response = await fetch(buildApiUrl('/api/v1/account/risk/aggregate-stop-risk'))
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`
+    try { detail = ((await response.json()) as { detail?: string }).detail ?? detail } catch { /* status is enough */ }
+    throw new Error(`Aggregate stop risk unavailable: ${detail}`)
+  }
+  return response.json() as Promise<AggregateStopRiskSummary>
 }
 export async function getRiskConfig(pair = 'EUR/USD'): Promise<RiskConfig> {
   const response = await fetch(buildApiUrl(`/api/v1/account/risk/config?pair=${encodeURIComponent(pair)}`))

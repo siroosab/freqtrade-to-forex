@@ -93,8 +93,16 @@ from freqtrade.forex.oanda import (
     OandaClient,
     discover_oanda_accounts,
 )
+from freqtrade.forex.portfolio_risk_filter import (
+    CandidateStopRisk,
+    RiskFilterUnavailable,
+    calculate_live_aggregate_stop_risk,
+)
 from freqtrade.forex.provider import OandaMarketDataProvider
-from freqtrade.forex.risk_preview import calculate_risk_stop_preview
+from freqtrade.forex.risk_preview import (
+    calculate_daily_volatility_stop,
+    calculate_risk_stop_preview,
+)
 from freqtrade.forex.strategy_catalog import discover_strategy_files, validate_strategy_upload
 from freqtrade.forex.strategy_execution import (
     FreqtradeStrategyAdapter,
@@ -1094,6 +1102,19 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         if not hmac.compare_digest(csrf_token, expected_csrf):
             raise HTTPException(status_code=403, detail="Invalid CSRF token")
 
+    def validate_read_access(
+        user_role: str | None,
+        session_token: str | None,
+    ) -> dict[str, str]:
+        session_user = resolve_session_user(session_token)
+        if session_user is None:
+            raise HTTPException(status_code=401, detail="Missing or invalid session token")
+        if user_role != session_user["role"]:
+            raise HTTPException(
+                status_code=403, detail="Forbidden: session role does not match request role"
+            )
+        return session_user
+
     def validate_service_admin_access(
         user_role: str | None,
         session_token: str | None,
@@ -1578,11 +1599,23 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "trailingActivationOffsetPips"
         ]
         risk["trailingTimeCycleHours"] = portfolio_risk["trailingTimeCycleHours"]
-        if portfolio_risk["globalStopLossEnabled"]:
+        risk["globalStopLossMode"] = portfolio_risk["globalStopLossMode"]
+        risk["highRiskFilterEnabled"] = portfolio_risk["highRiskFilterEnabled"]
+        risk["maxAggregateStopRiskPercent"] = portfolio_risk[
+            "maxAggregateStopRiskPercent"
+        ]
+        if portfolio_risk["globalStopLossMode"] == "fixed_pips":
             risk["stopLoss"] = portfolio_risk["globalStopLossPips"]
             risk["stopLossMode"] = "pips"
             risk["stopLossOverride"] = False
             risk["stopLossSource"] = "portfolio-global"
+            risk.pop("stopLossIssue", None)
+            return risk
+        if portfolio_risk["globalStopLossMode"] == "daily_volatility":
+            risk["stopLoss"] = None
+            risk["stopLossMode"] = "price"
+            risk["stopLossOverride"] = False
+            risk["stopLossSource"] = "portfolio-daily-volatility"
             risk.pop("stopLossIssue", None)
             return risk
         stop_loss_override = risk.get("stopLossOverride")
@@ -1625,7 +1658,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         reference_price: Decimal | None = None,
     ) -> str | None:
         config = load_portfolio_risk_state()
-        if not config["globalStopLossEnabled"]:
+        stop_mode = str(config["globalStopLossMode"])
+        if stop_mode == "off":
             return None
         instruments = await client.get_instruments((instrument,))
         if not instruments:
@@ -1634,7 +1668,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 detail=f"OANDA instrument metadata is unavailable for {instrument}",
             )
         metadata = instruments[0]
-        if reference_price is None:
+        quote = None
+        if reference_price is None or stop_mode == "daily_volatility":
             prices = await client.get_prices((instrument,))
             if not prices:
                 raise HTTPException(
@@ -1642,11 +1677,36 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     detail=f"OANDA market price is unavailable for {instrument}",
                 )
             quote = prices[0]
-            reference_price = quote.ask if side == "BUY" else quote.bid
+            if reference_price is None:
+                reference_price = quote.ask if side == "BUY" else quote.bid
         if not reference_price.is_finite() or reference_price <= 0:
             raise HTTPException(
                 status_code=503,
                 detail=f"OANDA returned an invalid entry price for {instrument}",
+            )
+        if stop_mode == "daily_volatility":
+            if quote is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"OANDA market spread is unavailable for {instrument}",
+                )
+            try:
+                candles = await client.get_candles(instrument, "D", count=31)
+                daily_stop = calculate_daily_volatility_stop(
+                    candles=candles,
+                    instrument=metadata,
+                    side=side,
+                    entry_price=reference_price,
+                    spread=quote.spread,
+                )
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Daily volatility stop is unavailable for {instrument}: {exc}",
+                ) from exc
+            return format(
+                daily_stop.stop_price,
+                f".{metadata.display_precision}f",
             )
         stop_distance = Decimal(str(config["globalStopLossPips"])) * metadata.pip_size
         stop_price = reference_price + (stop_distance if side == "SELL" else -stop_distance)
@@ -1660,6 +1720,123 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 detail=f"Global stop-loss distance is invalid for {instrument} at this price",
             )
         return format(stop_price, f".{metadata.display_precision}f")
+
+    async def enforce_aggregate_stop_risk_filter(
+        client: OandaClient,
+        *,
+        instrument: str,
+        side: str,
+        units: int,
+        entry_price: Decimal,
+        stop_loss: object,
+        order_source: str,
+        username: str,
+        role: str,
+    ) -> None:
+        config = load_portfolio_risk_state()
+        if not config["highRiskFilterEnabled"]:
+            return
+        try:
+            stop_price = (
+                Decimal(str(stop_loss))
+                if stop_loss is not None and str(stop_loss).strip()
+                else None
+            )
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="Protective stop price must be a number",
+            ) from exc
+
+        try:
+            account = await client.get_account_summary()
+            assessment = await calculate_live_aggregate_stop_risk(
+                client,
+                account_nav=account.nav,
+                account_currency=account.currency,
+                max_risk_percent=Decimal(
+                    str(config["maxAggregateStopRiskPercent"])
+                ),
+                candidate=CandidateStopRisk(
+                    instrument=instrument,
+                    side=side,
+                    units=units,
+                    entry_price=entry_price,
+                    stop_price=stop_price,
+                ),
+            )
+        except (OandaAPIError, RiskFilterUnavailable, ValueError) as exc:
+            reason = f"Aggregate stop risk could not be verified: {exc}"
+            queue_email_notification(
+                "risk_filter_rejected",
+                "High-risk order rejected",
+                {
+                    "Pair": instrument.replace("_", "/"),
+                    "Side": side,
+                    "Units": units,
+                    "Order type": order_source,
+                    "Reason": reason,
+                    "Time": datetime.now(UTC).isoformat(),
+                },
+            )
+            record_audit_event(
+                "risk.aggregate_stop_filter",
+                details={
+                    "instrument": instrument,
+                    "side": side,
+                    "units": units,
+                    "source": order_source,
+                    "reason": reason,
+                    "status": "rejected",
+                },
+                username=username,
+                role=role,
+                allowed=False,
+            )
+            raise HTTPException(status_code=503, detail=reason) from exc
+
+        if not assessment.blocked:
+            return
+        reason = assessment.reason or "The aggregate stop-risk limit was exceeded."
+        queue_email_notification(
+            "risk_filter_rejected",
+            "High-risk order rejected",
+            {
+                "Pair": instrument.replace("_", "/"),
+                "Side": side,
+                "Units": units,
+                "Order type": order_source,
+                "Projected risk": (
+                    f"{assessment.risk_amount:.2f}"
+                    if assessment.risk_amount is not None
+                    else "Unbounded"
+                ),
+                "Risk limit": f"{assessment.limit_amount:.2f}",
+                "Reason": reason,
+                "Time": datetime.now(UTC).isoformat(),
+            },
+        )
+        record_audit_event(
+            "risk.aggregate_stop_filter",
+            details={
+                "instrument": instrument,
+                "side": side,
+                "units": units,
+                "source": order_source,
+                "riskAmount": (
+                    str(assessment.risk_amount)
+                    if assessment.risk_amount is not None
+                    else None
+                ),
+                "limitAmount": str(assessment.limit_amount),
+                "reason": reason,
+                "status": "rejected",
+            },
+            username=username,
+            role=role,
+            allowed=False,
+        )
+        raise HTTPException(status_code=403, detail=reason)
 
     def read_strategy_execution_state() -> dict[str, object]:
         if not strategy_execution_state_path.exists():
@@ -2025,14 +2202,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "from the strategies folder; approve an available strategy"
                     )
             risk = effective_risk_config_for_pair(pair)
-            if not risk.get("stopLoss"):
+            if (
+                risk.get("stopLossSource") != "portfolio-daily-volatility"
+                and not risk.get("stopLoss")
+            ):
                 issues.append(
                     str(
                         risk.get("stopLossIssue")
                         or f"Configure a stop loss for {pair} in Risk controls"
                     )
                 )
-            else:
+            elif risk.get("stopLossSource") != "portfolio-daily-volatility":
                 try:
                     stop_loss_value = Decimal(str(risk["stopLoss"]))
                 except (InvalidOperation, TypeError, ValueError):
@@ -2254,6 +2434,21 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     "fillPrice", result.get("entryPrice", "—")
                                 ),
                                 "Order ID": result.get("orderId", "—"),
+                                "Time": state["lastCycleAt"],
+                            },
+                        )
+                    elif status == "blocked" and result.get("riskFilterRejected") is True:
+                        queue_email_notification(
+                            "risk_filter_rejected",
+                            "Aggregate stop-risk filter rejected a trade",
+                            {
+                                "Pair": result.get("pair", "—"),
+                                "Signal": result.get("signal", "—"),
+                                "Units": result.get("units", "—"),
+                                "Reason": result.get(
+                                    "reason",
+                                    "The aggregate stop-risk limit was exceeded.",
+                                ),
                                 "Time": state["lastCycleAt"],
                             },
                         )
@@ -3548,7 +3743,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "trailingProfitBufferPips": "2",
             "trailingTimeCycleHours": 24,
             "globalStopLossEnabled": False,
+            "globalStopLossMode": "off",
             "globalStopLossPips": "50",
+            "highRiskFilterEnabled": True,
+            "maxAggregateStopRiskPercent": "5",
             "cancelCorrelatedOrdersOnFill": False,
         }
 
@@ -3565,6 +3763,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     raise HTTPException(status_code=500, detail="Portfolio risk configuration is unavailable") from exc
             if not isinstance(loaded, dict):
                 loaded = {}
+            if "globalStopLossMode" not in loaded:
+                loaded["globalStopLossMode"] = (
+                    "fixed_pips"
+                    if loaded.get("globalStopLossEnabled") is True
+                    else "off"
+                )
             if "trailingActivationOffsetPips" not in loaded:
                 loaded["trailingActivationOffsetPips"] = loaded.get(
                     "trailingProfitBufferPips", defaults["trailingActivationOffsetPips"]
@@ -3581,11 +3785,41 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     loaded["trailingTimeCycleMinutes"] = defaults["trailingTimeCycleMinutes"]
             PORTFOLIO_RISK_STATE = loaded
         merged = {**defaults, **PORTFOLIO_RISK_STATE}
-        if not isinstance(merged["globalStopLossEnabled"], bool):
+        if not isinstance(merged["globalStopLossMode"], str) or merged[
+            "globalStopLossMode"
+        ] not in {"off", "fixed_pips", "daily_volatility"}:
             raise HTTPException(
                 status_code=500,
-                detail="Saved account-wide stop-loss enabled flag is invalid",
+                detail="Saved account-wide stop-loss mode is invalid",
             )
+        merged["globalStopLossEnabled"] = merged["globalStopLossMode"] != "off"
+        if not isinstance(merged["highRiskFilterEnabled"], bool):
+            raise HTTPException(
+                status_code=500,
+                detail="Saved aggregate stop-risk filter enabled flag is invalid",
+            )
+        try:
+            aggregate_risk_percent = Decimal(
+                str(merged["maxAggregateStopRiskPercent"])
+            )
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Saved aggregate stop-risk limit is invalid",
+            ) from exc
+        if (
+            not aggregate_risk_percent.is_finite()
+            or aggregate_risk_percent < Decimal("0.1")
+            or aggregate_risk_percent > Decimal(100)
+        ):
+            raise HTTPException(
+                status_code=500,
+                detail="Saved aggregate stop-risk limit must be between 0.1 and 100% NAV",
+            )
+        merged["maxAggregateStopRiskPercent"] = format(
+            aggregate_risk_percent,
+            "f",
+        )
         if not isinstance(merged["cancelCorrelatedOrdersOnFill"], bool):
             raise HTTPException(
                 status_code=500,
@@ -3913,13 +4147,68 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         candidate["trailingTimeCycleHours"] = candidate[
             "trailingTimeCycleMinutes"
         ] / 60
-        if "globalStopLossEnabled" in payload:
+        if "globalStopLossMode" in payload:
+            global_stop_mode = payload["globalStopLossMode"]
+            if not isinstance(global_stop_mode, str) or global_stop_mode not in {
+                "off",
+                "fixed_pips",
+                "daily_volatility",
+            }:
+                raise HTTPException(
+                    status_code=400,
+                    detail="globalStopLossMode must be off, fixed_pips, or daily_volatility",
+                )
+            if "globalStopLossEnabled" in payload and (
+                not isinstance(payload["globalStopLossEnabled"], bool)
+                or payload["globalStopLossEnabled"]
+                != (global_stop_mode != "off")
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="globalStopLossEnabled must match globalStopLossMode",
+                )
+            candidate["globalStopLossMode"] = global_stop_mode
+            candidate["globalStopLossEnabled"] = global_stop_mode != "off"
+        elif "globalStopLossEnabled" in payload:
             if not isinstance(payload["globalStopLossEnabled"], bool):
                 raise HTTPException(
                     status_code=400,
                     detail="globalStopLossEnabled must be a boolean",
                 )
             candidate["globalStopLossEnabled"] = payload["globalStopLossEnabled"]
+            candidate["globalStopLossMode"] = (
+                "fixed_pips" if payload["globalStopLossEnabled"] else "off"
+            )
+        if "highRiskFilterEnabled" in payload:
+            if not isinstance(payload["highRiskFilterEnabled"], bool):
+                raise HTTPException(
+                    status_code=400,
+                    detail="highRiskFilterEnabled must be a boolean",
+                )
+            candidate["highRiskFilterEnabled"] = payload["highRiskFilterEnabled"]
+        if "maxAggregateStopRiskPercent" in payload:
+            try:
+                aggregate_risk_percent = Decimal(
+                    str(payload["maxAggregateStopRiskPercent"])
+                )
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="maxAggregateStopRiskPercent must be a number",
+                ) from exc
+            if (
+                not aggregate_risk_percent.is_finite()
+                or aggregate_risk_percent < Decimal("0.1")
+                or aggregate_risk_percent > Decimal(100)
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="maxAggregateStopRiskPercent must be between 0.1 and 100% NAV",
+                )
+            candidate["maxAggregateStopRiskPercent"] = format(
+                aggregate_risk_percent,
+                "f",
+            )
         if "cancelCorrelatedOrdersOnFill" in payload:
             if not isinstance(payload["cancelCorrelatedOrdersOnFill"], bool):
                 raise HTTPException(
@@ -3970,6 +4259,56 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             return await live_portfolio_risk()
         except (OandaAPIError, ValueError, InvalidOperation) as exc:
             raise HTTPException(status_code=503, detail=f"Live portfolio risk unavailable: {exc}") from exc
+
+    @app.get("/api/v1/account/risk/aggregate-stop-risk")
+    async def aggregate_stop_risk_summary(
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict:
+        validate_read_access(user_role, session_token)
+        config = load_portfolio_risk_state()
+        try:
+            settings = OandaSettings.from_environment()
+            async with OandaClient(
+                settings.token,
+                settings.account_id,
+                settings.environment,
+            ) as client:
+                account = await client.get_account_summary()
+                assessment = await calculate_live_aggregate_stop_risk(
+                    client,
+                    account_nav=account.nav,
+                    account_currency=account.currency,
+                    max_risk_percent=Decimal(
+                        str(config["maxAggregateStopRiskPercent"])
+                    ),
+                )
+        except (OandaAPIError, RiskFilterUnavailable, ValueError, InvalidOperation) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Aggregate stop risk unavailable: {exc}",
+            ) from exc
+        return {
+            "riskAmount": (
+                format(assessment.risk_amount, "f")
+                if assessment.risk_amount is not None
+                else None
+            ),
+            "limitAmount": format(assessment.limit_amount, "f"),
+            "utilizationPercent": (
+                float(assessment.utilization_percent)
+                if assessment.utilization_percent is not None
+                else None
+            ),
+            "level": assessment.level,
+            "blocked": assessment.blocked,
+            "reason": assessment.reason,
+            "unprotectedPositions": assessment.unprotected_positions,
+            "accountCurrency": account.currency,
+            "filterEnabled": config["highRiskFilterEnabled"],
+            "maxRiskPercent": config["maxAggregateStopRiskPercent"],
+            "updatedAt": datetime.now(UTC).isoformat(),
+        }
 
     @app.get("/api/v1/account/risk")
     async def account_risk() -> dict:
@@ -5489,11 +5828,47 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     settings_obj.environment,
                 ) as client:
                     await enforce_live_portfolio_risk(client)
-                    if not stop_loss:
+                    portfolio_config = load_portfolio_risk_state()
+                    entry_price = None
+                    if (
+                        portfolio_config["highRiskFilterEnabled"]
+                        or portfolio_config["globalStopLossMode"] == "daily_volatility"
+                        or not stop_loss
+                    ):
+                        prices = await client.get_prices((instrument,))
+                        if not prices:
+                            raise HTTPException(
+                                status_code=503,
+                                detail=f"OANDA market price is unavailable for {instrument}",
+                            )
+                        quote = prices[0]
+                        entry_price = quote.ask if side == "BUY" else quote.bid
+                    if (
+                        portfolio_config["globalStopLossMode"] == "daily_volatility"
+                        or not stop_loss
+                    ):
                         stop_loss = await account_global_stop_loss_price(
                             client,
                             instrument,
                             side,
+                            entry_price,
+                        )
+                    if portfolio_config["highRiskFilterEnabled"]:
+                        if entry_price is None:
+                            raise HTTPException(
+                                status_code=503,
+                                detail="Current entry price is unavailable for risk verification",
+                            )
+                        await enforce_aggregate_stop_risk_filter(
+                            client,
+                            instrument=instrument,
+                            side=side,
+                            units=units,
+                            entry_price=entry_price,
+                            stop_loss=stop_loss,
+                            order_source="manual market",
+                            username=str(resolved_user["username"]),
+                            role=str(resolved_user["role"]),
                         )
                     trade_extensions = (
                         {
@@ -5695,13 +6070,31 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 settings.token, settings.account_id, settings.environment
             ) as client:
                 await enforce_live_portfolio_risk(client)
+                portfolio_config = load_portfolio_risk_state()
                 stop_loss = payload.get("stopLoss")
-                if not stop_loss:
+                if (
+                    portfolio_config["globalStopLossMode"] == "daily_volatility"
+                    or not stop_loss
+                ):
                     stop_loss = await account_global_stop_loss_price(
                         client,
                         symbol.replace("/", "_"),
                         side,
                         price,
+                    )
+                if portfolio_config["highRiskFilterEnabled"]:
+                    await enforce_aggregate_stop_risk_filter(
+                        client,
+                        instrument=symbol.replace("/", "_"),
+                        side=side,
+                        units=int(units),
+                        entry_price=price,
+                        stop_loss=stop_loss,
+                        order_source="manual limit",
+                        username=(resolve_session_user(session_token) or {}).get(
+                            "username", "anonymous"
+                        ),
+                        role=user_role or "viewer",
                     )
                 result = await client.create_limit_order(
                     symbol.replace("/", "_"),
@@ -11441,7 +11834,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     })
                                     persist_trailing_direction_state()
 
-                                if config["globalStopLossEnabled"]:
+                                if config["globalStopLossMode"] == "fixed_pips":
                                     extended_stop = global_stop_loss_extension_price(
                                         trade,
                                         quote,

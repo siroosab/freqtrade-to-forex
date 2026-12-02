@@ -46,9 +46,10 @@ def test_email_settings_are_validated_and_app_password_is_persisted(tmp_path):
         assert path.stat().st_mode & 0o777 == 0o600
 
 
-def test_supertrend_filter_rejection_email_is_enabled_by_default_and_for_existing_settings(tmp_path):
+def test_filter_rejection_emails_are_enabled_by_default_and_for_existing_settings(tmp_path):
     settings = default_email_notification_settings()
     assert settings["events"]["supertrend_filter_rejected"] is True
+    assert settings["events"]["risk_filter_rejected"] is True
     assert settings["events"]["trailing_direction_changed"] is False
     assert settings["events"]["global_stop_loss_extended"] is False
 
@@ -67,6 +68,7 @@ def test_supertrend_filter_rejection_email_is_enabled_by_default_and_for_existin
     loaded = load_email_notification_settings(path)
 
     assert loaded["events"]["supertrend_filter_rejected"] is True
+    assert loaded["events"]["risk_filter_rejected"] is True
     assert loaded["events"]["global_stop_loss_extended"] is False
 
 
