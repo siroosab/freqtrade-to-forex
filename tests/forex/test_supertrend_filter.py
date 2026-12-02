@@ -138,6 +138,7 @@ def test_supertrend_is_neutral_when_direction_history_is_too_short() -> None:
 
 def test_supertrend_timeframes_include_all_requested_oanda_granularities() -> None:
     expected = {
+        "5m": ("M5", "M5"),
         "15m": ("M15", "M15"),
         "30m": ("M30", "M30"),
         "1h": ("H1", "H1"),
@@ -160,8 +161,8 @@ def test_supertrend_timeframes_include_all_requested_oanda_granularities() -> No
     assert required_supertrend_candle_count("15m", "1h", 850) == 225
     assert required_supertrend_candle_count("15m", "1h", 900) == 237
     assert required_supertrend_candle_count("15m", "1h", 1000) == 262
-    with pytest.raises(ValueError, match="15m, 30m"):
-        validate_supertrend_timeframe("5m")
+    with pytest.raises(ValueError, match="5m, 15m"):
+        validate_supertrend_timeframe("M2")
 
 
 def test_monthly_supertrend_uses_calendar_month_boundaries() -> None:

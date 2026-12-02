@@ -108,7 +108,7 @@ export function ForexChart({
   large?: boolean
   priceGuides?: PriceGuide[]
   supertrend?: {
-    timeframe: 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M'
+    timeframe: 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M'
     atrPeriod: number
     multiplier: number
     currentSupertrend: number | null
@@ -116,7 +116,7 @@ export function ForexChart({
     points: ChartSupertrendPoint[]
     zones: ChartSupertrendZone[]
   }
-  onSupertrendTimeframeChange?: (timeframe: 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M') => void
+  onSupertrendTimeframeChange?: (timeframe: 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M') => void
   activePriceGuide?: string
   onPriceGuideChange?: (id: string, price: number) => void
   height?: number

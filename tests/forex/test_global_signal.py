@@ -137,8 +137,24 @@ def test_global_signal_settings_have_safe_defaults() -> None:
         "exit_mode": "normal",
         "min_zone_candles": 10,
         "entry_mode": "immediate",
-        "entry_tracking_seconds": 180,
+        "entry_tracking_seconds": 600,
     }
+
+
+@pytest.mark.parametrize(
+    ("primary", "auxiliary"),
+    [("M5", "M5"), ("M5", "M15"), ("5m", "15m")],
+)
+def test_global_signal_supports_five_minute_primary_timeframe(
+    primary: str,
+    auxiliary: str,
+) -> None:
+    settings = validate_global_signal_settings({
+        "globalSignalPrimaryTimeframe": primary,
+        "globalSignalAuxiliaryTimeframe": auxiliary,
+    })
+
+    assert settings["primary_timeframe"] == "M5"
 
 
 def _minute_history(start: str = "2026-10-13T11:40:00Z") -> list[dict[str, str]]:

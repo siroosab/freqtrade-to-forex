@@ -18,7 +18,7 @@ export type RiskConfig = {
   maxExposure: string
   maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'
   side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE' | 'AUTO'
-  supertrendTimeframe: 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M'
+  supertrendTimeframe: 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M'
   globalSignalEnabled: boolean
   globalSignalPrimaryTimeframe: RiskConfig['supertrendTimeframe']
   globalSignalAuxiliaryTimeframe: RiskConfig['supertrendTimeframe']

@@ -36,18 +36,20 @@ const ENTRY_PRICE_SOURCES: Array<{
   { value: 'order_book', label: 'Weighted order-book depth' },
   { value: 'order_book_level', label: 'Specific order-book row' },
 ]
-const GLOBAL_SIGNAL_TIMEFRAMES = ['M15', 'M30', 'H1', 'H4', 'H12', 'D', 'W', 'M'] as const
+const GLOBAL_SIGNAL_TIMEFRAMES = ['M5', 'M15', 'M30', 'H1', 'H4', 'H12', 'D', 'W', 'M'] as const
 const GLOBAL_SIGNAL_TIMEFRAME_RANK: Record<RiskConfig['supertrendTimeframe'], number> = {
-  M15: 0,
-  M30: 1,
-  H1: 2,
-  H4: 3,
-  H12: 4,
-  D: 5,
-  W: 6,
-  M: 7,
+  M5: 0,
+  M15: 1,
+  M30: 2,
+  H1: 3,
+  H4: 4,
+  H12: 5,
+  D: 6,
+  W: 7,
+  M: 8,
 }
 const GLOBAL_SIGNAL_TIMEFRAME_LABELS: Record<RiskConfig['supertrendTimeframe'], string> = {
+  M5: '5 minutes',
   M15: '15 minutes',
   M30: '30 minutes',
   H1: '1 hour',
@@ -1197,17 +1199,22 @@ export function RiskPage() {
                   </label>
                   {form.globalSignalEntryMode === 'trailing' && <>
                     <label className="field-block">
-                      <span>Tracking time (seconds)</span>
+                      <span>Tracking time (minutes)</span>
                       <input
                         type="number"
-                        min={15}
-                        max={3600}
+                        min={1}
+                        max={60}
                         step={1}
-                        value={form.globalSignalEntryTrackingSeconds}
-                        onChange={(event) => update(
-                          'globalSignalEntryTrackingSeconds',
-                          Number(event.target.value),
+                        value={Math.max(
+                          1,
+                          Math.ceil(form.globalSignalEntryTrackingSeconds / 60),
                         )}
+                        onChange={(event) => {
+                          const minutes = Number(event.target.value)
+                          if (Number.isFinite(minutes)) {
+                            update('globalSignalEntryTrackingSeconds', minutes * 60)
+                          }
+                        }}
                       />
                     </label>
                   </>}
@@ -1219,13 +1226,13 @@ export function RiskPage() {
                     ? ' Signal exits close only profitable positions; losing positions stay under current broker risk controls. '
                     : ' Normal strategy and ROI exits remain in control. '}
                   {form.globalSignalEntryMode === 'trailing'
-                    ? ` Inverse trailing tracks one-minute extremes and live quotes for ${form.globalSignalEntryTrackingSeconds} seconds. Entry needs a rebound of at least the median one-minute range and a completed candle close beyond the prior candle's high or low. If no reversal qualifies before timeout, no entry is placed.`
+                    ? ` Inverse trailing tracks one-minute extremes and live quotes for ${Math.ceil(form.globalSignalEntryTrackingSeconds / 60)} minutes. Entry needs a rebound of at least the median one-minute range and a completed candle close beyond the prior candle's high or low. If no reversal qualifies before timeout, no entry is placed.`
                     : ' A full primary candle is left between exit and re-entry.'}
                 </p>
               </>}
               {!globalSignalSettingsValid && (
                 <small className="risk-trade-status--error" role="alert">
-                  Check the zone length (1–1000 candles), tracking duration (15–3600 seconds), and auxiliary timeframe.
+                  Check the zone length (1–1000 candles), tracking duration (1–60 minutes), and auxiliary timeframe.
                 </small>
               )}
               {globalSignalSettingsUnsaved && (

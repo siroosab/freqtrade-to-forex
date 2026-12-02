@@ -16,6 +16,7 @@ from freqtrade.timeframe import timeframe_to_seconds
 
 
 SUPERTREND_TIMEFRAMES = {
+    "M5": "5m",
     "M15": "15m",
     "M30": "30m",
     "H1": "1h",
@@ -57,9 +58,13 @@ class SupertrendAnalysis(TypedDict):
 
 def validate_supertrend_timeframe(value: object) -> str:
     if not isinstance(value, str):
-        raise ValueError("Supertrend timeframe must be 15m, 30m, 1h, 4h, 12h, 1d, 1w, or 1M")
+        raise ValueError(
+            "Supertrend timeframe must be 5m, 15m, 30m, 1h, 4h, 12h, 1d, 1w, or 1M"
+        )
     normalized = value.strip().upper()
     aliases = {
+        "5": "M5",
+        "5M": "M5",
         "15": "M15",
         "15M": "M15",
         "30": "M30",
@@ -77,7 +82,9 @@ def validate_supertrend_timeframe(value: object) -> str:
     }
     normalized = aliases.get(normalized, normalized)
     if normalized not in SUPERTREND_TIMEFRAMES:
-        raise ValueError("Supertrend timeframe must be 15m, 30m, 1h, 4h, 12h, 1d, 1w, or 1M")
+        raise ValueError(
+            "Supertrend timeframe must be 5m, 15m, 30m, 1h, 4h, 12h, 1d, 1w, or 1M"
+        )
     return normalized
 
 

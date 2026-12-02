@@ -20,7 +20,7 @@ GLOBAL_SIGNAL_DEFAULTS = {
     "globalSignalExitMode": "normal",
     "globalSignalMinZoneCandles": 10,
     "globalSignalEntryMode": "immediate",
-    "globalSignalEntryTrackingSeconds": 180,
+    "globalSignalEntryTrackingSeconds": 600,
 }
 GLOBAL_SIGNAL_MIN_ZONE_CANDLES = 1000
 GLOBAL_SIGNAL_MIN_ENTRY_TRACKING_SECONDS = 15

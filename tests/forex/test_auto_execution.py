@@ -3157,7 +3157,7 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "side": "AUTO",
                 "supertrendTimeframe": "H12",
                 "globalSignalEnabled": True,
-                "globalSignalPrimaryTimeframe": "M30",
+                "globalSignalPrimaryTimeframe": "M5",
                 "globalSignalAuxiliaryTimeframe": "H4",
                 "globalSignalExitMode": "signal",
                 "globalSignalMinZoneCandles": 10,
@@ -3168,7 +3168,7 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
         invalid_timeframe = client.post(
             "/api/v1/account/risk/config",
             headers=headers,
-            json={"pair": "EUR/USD", "supertrendTimeframe": "5m"},
+            json={"pair": "EUR/USD", "supertrendTimeframe": "M1"},
         )
         invalid_global_timeframe = client.post(
             "/api/v1/account/risk/config",
@@ -3193,12 +3193,12 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
     assert default.json()["globalSignalEnabled"] is False
     assert default.json()["globalSignalMinZoneCandles"] == 10
     assert default.json()["globalSignalEntryMode"] == "immediate"
-    assert default.json()["globalSignalEntryTrackingSeconds"] == 180
+    assert default.json()["globalSignalEntryTrackingSeconds"] == 600
     assert "globalSignalEntryRetracementPips" not in default.json()
     assert saved.status_code == 200, saved.text
     assert saved.json()["supertrendTimeframe"] == "H12"
     assert saved.json()["globalSignalEnabled"] is True
-    assert saved.json()["globalSignalPrimaryTimeframe"] == "M30"
+    assert saved.json()["globalSignalPrimaryTimeframe"] == "M5"
     assert saved.json()["globalSignalAuxiliaryTimeframe"] == "H4"
     assert saved.json()["globalSignalExitMode"] == "signal"
     assert saved.json()["globalSignalEntryMode"] == "trailing"
@@ -3209,7 +3209,7 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
     assert invalid_tracking_duration.status_code == 400
     assert reloaded.json()["supertrendTimeframe"] == "H12"
     assert reloaded.json()["globalSignalEnabled"] is True
-    assert reloaded.json()["globalSignalPrimaryTimeframe"] == "M30"
+    assert reloaded.json()["globalSignalPrimaryTimeframe"] == "M5"
     assert reloaded.json()["globalSignalEntryMode"] == "trailing"
     assert reloaded.json()["globalSignalEntryTrackingSeconds"] == 240
     assert "globalSignalEntryRetracementPips" not in reloaded.json()

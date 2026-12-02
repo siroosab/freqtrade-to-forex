@@ -33,7 +33,7 @@ example is not evidence of improved expectancy.
   feature is configured independently for each pair and is off by default.
 - **Indicator:** Standard Supertrend, ATR period 10 and multiplier 3. The
   auxiliary timeframe must be equal to or higher than the primary timeframe.
-  Supported choices are M15, M30, H1, H4, H12, D, W, and M.
+  Supported choices are M5, M15, M30, H1, H4, H12, D, W, and M.
 - **Candle handling:** Only completed candles are used. The auxiliary
   Supertrend direction is aligned to each completed primary candle. Missing or
   neutral direction produces no entry. No incomplete candle is used to
@@ -48,7 +48,7 @@ example is not evidence of improved expectancy.
   available history starts inside a LONG or SHORT zone.
 - **Inverse trailing entry (optional):** After a qualified signal, the executor
   samples executable OANDA quotes and requests one-minute candles until the
-  configured timeout (default 180 seconds). Up to 20 completed one-minute
+  configured timeout (default 10 minutes). Up to 20 completed one-minute
   candles provide a median high-low range, bounded below by the current spread
   and one pip, for the adaptive rebound distance. LONG tracks the lowest ask and
   completed one-minute low; SHORT tracks the highest bid and completed
@@ -114,6 +114,8 @@ execution of the rules as evidence of a durable edge.
 
 1. The default is disabled, with M15 primary, H1 auxiliary, a 10-candle
    minimum prior zone, normal strategy/ROI exits, and immediate entry mode.
+   When inverse trailing is selected, its default tracking duration is 10
+   minutes. The API continues to store that duration in seconds.
 2. The minimum-zone rule applies to Global Signal entries and signal exits.
    Existing loss-side trailing reacts to the selected Global auxiliary
    Supertrend direction using its established risk policy.
