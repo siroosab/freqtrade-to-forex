@@ -26,7 +26,6 @@ export type RiskConfig = {
   globalSignalMinZoneCandles: number
   globalSignalEntryMode: 'immediate' | 'trailing'
   globalSignalEntryTrackingSeconds: number
-  globalSignalEntryRetracementPips: string
   stopLoss: string | null
   stopLossMode: 'percent' | 'price' | 'pips'
   trailingProfitBufferPips: string
@@ -670,17 +669,24 @@ export type GlobalSignalEntryTracking = {
   quoteTime: string
   currentPrice: string
   bestPrice: string
+  bestPriceTime?: string
   triggerPrice: string
   pipSize: string
   displayPrecision: number
   trackingSeconds: number
-  retracementDistancePips: string
+  adaptiveDistance?: string
+  algorithmVersion?: string
+  replacementRequested?: boolean
+  replacementCount?: number
+  fallbackEntryAttempted?: boolean
   cancelReason?: string
+  minuteHistory?: Array<{ time: string; high: string; low: string }>
   samples: Array<{
     time: string
     price: string
     bestPrice: string
     triggerPrice: string
+    adaptiveDistance?: string
   }>
 }
 
@@ -709,6 +715,7 @@ export type AutoExecutionStatus = {
   pairStatuses: AutoExecutionPairStatus[]
   results: AutoExecutionResult[]
   globalSignalEntryTracking?: Record<string, GlobalSignalEntryTracking>
+  globalSignalEntryTrackingHistory?: GlobalSignalEntryTracking[]
 }
 
 export type RecentStrategySignal = {

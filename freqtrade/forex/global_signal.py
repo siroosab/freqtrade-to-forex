@@ -21,12 +21,10 @@ GLOBAL_SIGNAL_DEFAULTS = {
     "globalSignalMinZoneCandles": 10,
     "globalSignalEntryMode": "immediate",
     "globalSignalEntryTrackingSeconds": 180,
-    "globalSignalEntryRetracementPips": "10",
 }
 GLOBAL_SIGNAL_MIN_ZONE_CANDLES = 1000
 GLOBAL_SIGNAL_MIN_ENTRY_TRACKING_SECONDS = 15
 GLOBAL_SIGNAL_MAX_ENTRY_TRACKING_SECONDS = 3600
-GLOBAL_SIGNAL_MAX_ENTRY_RETRACEMENT_PIPS = Decimal(1000)
 
 
 class GlobalSignalSettings(TypedDict):
@@ -37,7 +35,6 @@ class GlobalSignalSettings(TypedDict):
     min_zone_candles: int
     entry_mode: str
     entry_tracking_seconds: int
-    entry_retracement_pips: str
 
 
 class GlobalSignalTransition(TypedDict):
@@ -122,25 +119,6 @@ def validate_global_signal_settings(
             "globalSignalEntryTrackingSeconds must be an integer between 15 and 3600"
         )
 
-    raw_retracement_pips = config.get(
-        "globalSignalEntryRetracementPips",
-        GLOBAL_SIGNAL_DEFAULTS["globalSignalEntryRetracementPips"],
-    )
-    try:
-        entry_retracement_pips = Decimal(str(raw_retracement_pips).strip())
-    except (InvalidOperation, TypeError, ValueError) as exc:
-        raise ValueError(
-            "globalSignalEntryRetracementPips must be a positive number no greater than 1000"
-        ) from exc
-    if (
-        not entry_retracement_pips.is_finite()
-        or entry_retracement_pips <= 0
-        or entry_retracement_pips > GLOBAL_SIGNAL_MAX_ENTRY_RETRACEMENT_PIPS
-    ):
-        raise ValueError(
-            "globalSignalEntryRetracementPips must be a positive number no greater than 1000"
-        )
-
     return {
         "enabled": enabled,
         "primary_timeframe": primary_timeframe,
@@ -149,7 +127,6 @@ def validate_global_signal_settings(
         "min_zone_candles": min_zone_candles,
         "entry_mode": entry_mode,
         "entry_tracking_seconds": entry_tracking_seconds,
-        "entry_retracement_pips": format(entry_retracement_pips.normalize(), "f"),
     }
 
 
@@ -171,6 +148,14 @@ def _validate_global_signal_tracking_context(
         raise ValueError("Global Signal tracking time must include a timezone")
     if not isinstance(quote_time, str) or not quote_time:
         raise ValueError("Global Signal quote time is unavailable")
+    try:
+        parsed_quote_time = datetime.fromisoformat(
+            quote_time.replace("Z", "+00:00")
+        )
+    except ValueError as exc:
+        raise ValueError("Global Signal quote time is invalid") from exc
+    if parsed_quote_time.tzinfo is None:
+        raise ValueError("Global Signal quote time must include a timezone")
     if not isinstance(settings_key, str) or not settings_key:
         raise ValueError("Global Signal entry settings are invalid")
     if (
@@ -189,28 +174,190 @@ def _validate_global_signal_tracking_context(
         raise ValueError("Global Signal instrument precision is invalid")
 
 
-def _parse_global_signal_quote(
-    bid: object,
-    ask: object,
-    retracement_distance_pips: object,
-) -> tuple[Decimal, Decimal, Decimal]:
+def _parse_global_signal_quote(bid: object, ask: object) -> tuple[Decimal, Decimal]:
     try:
         bid_price = Decimal(str(bid))
         ask_price = Decimal(str(ask))
-        distance = Decimal(str(retracement_distance_pips))
     except (InvalidOperation, TypeError, ValueError) as exc:
-        raise ValueError("Global Signal quote or entry distance is invalid") from exc
+        raise ValueError("Global Signal quote is invalid") from exc
     if (
         not bid_price.is_finite()
         or not ask_price.is_finite()
         or bid_price <= 0
         or ask_price < bid_price
-        or not distance.is_finite()
-        or distance <= 0
-        or distance > GLOBAL_SIGNAL_MAX_ENTRY_RETRACEMENT_PIPS
     ):
-        raise ValueError("Global Signal quote or entry distance is invalid")
-    return bid_price, ask_price, distance
+        raise ValueError("Global Signal quote is invalid")
+    return bid_price, ask_price
+
+
+def _adaptive_retracement_distance(
+    minute_candles: Sequence[Mapping[str, object]],
+    *,
+    spread: Decimal,
+    pip_size: Decimal,
+) -> Decimal:
+    ranges: list[Decimal] = []
+    for candle in minute_candles[-20:]:
+        try:
+            high = Decimal(str(candle["high"]))
+            low = Decimal(str(candle["low"]))
+        except (KeyError, InvalidOperation, TypeError, ValueError):
+            continue
+        if high.is_finite() and low.is_finite() and high >= low > 0:
+            ranges.append(high - low)
+    if not ranges:
+        raise ValueError("Completed one-minute candle history is unavailable")
+
+    ranges.sort()
+    middle = len(ranges) // 2
+    median_range = (
+        ranges[middle]
+        if len(ranges) % 2
+        else (ranges[middle - 1] + ranges[middle]) / Decimal(2)
+    )
+    return max(median_range, spread, pip_size)
+
+
+def _minute_extreme_after_start(
+    minute_candles: Sequence[Mapping[str, object]],
+    *,
+    side: str,
+    started_at: datetime,
+) -> tuple[Decimal, datetime] | None:
+    first_full_minute = started_at.replace(second=0, microsecond=0)
+    if first_full_minute < started_at:
+        first_full_minute += timedelta(minutes=1)
+
+    extremes: list[tuple[Decimal, datetime]] = []
+    for candle in minute_candles:
+        candle_time = candle.get("date", candle.get("time"))
+        try:
+            candle_started_at = datetime.fromisoformat(
+                str(candle_time).replace("Z", "+00:00")
+            )
+            candle_high = Decimal(str(candle["high"]))
+            candle_low = Decimal(str(candle["low"]))
+        except (KeyError, InvalidOperation, TypeError, ValueError):
+            continue
+        if (
+            candle_started_at.tzinfo is not None
+            and candle_started_at.astimezone(UTC) >= first_full_minute
+            and candle_high.is_finite()
+            and candle_low.is_finite()
+            and candle_low > 0
+        ):
+            candle_end = candle_started_at.astimezone(UTC) + timedelta(minutes=1)
+            extremes.append((
+                candle_low if side == "LONG" else candle_high,
+                candle_end,
+            ))
+
+    if not extremes:
+        return None
+    return (
+        min(extremes, key=lambda item: item[0])
+        if side == "LONG"
+        else max(extremes, key=lambda item: item[0])
+    )
+
+
+def _minute_structure_break_after_best(
+    minute_candles: Sequence[Mapping[str, object]],
+    *,
+    side: str,
+    best_price_time: datetime,
+) -> bool:
+    parsed_candles: list[tuple[datetime, Decimal, Decimal, Decimal]] = []
+    for candle in minute_candles:
+        candle_time = candle.get("date", candle.get("time"))
+        try:
+            candle_started_at = datetime.fromisoformat(
+                str(candle_time).replace("Z", "+00:00")
+            )
+            candle_high = Decimal(str(candle["high"]))
+            candle_low = Decimal(str(candle["low"]))
+            candle_close = Decimal(str(candle["close"]))
+        except (KeyError, InvalidOperation, TypeError, ValueError):
+            continue
+        if (
+            candle_started_at.tzinfo is not None
+            and candle_high.is_finite()
+            and candle_low.is_finite()
+            and candle_close.is_finite()
+            and candle_low > 0
+        ):
+            parsed_candles.append((
+                candle_started_at.astimezone(UTC),
+                candle_high,
+                candle_low,
+                candle_close,
+            ))
+
+    parsed_candles.sort(key=lambda candle: candle[0])
+    for previous, current in zip(parsed_candles, parsed_candles[1:]):
+        candle_end = current[0] + timedelta(minutes=1)
+        if candle_end <= best_price_time:
+            continue
+        if side == "SHORT" and current[3] < previous[2]:
+            return True
+        if side == "LONG" and current[3] > previous[1]:
+            return True
+    return False
+
+
+def _trailing_entry_levels(
+    *,
+    side: str,
+    current_price: Decimal,
+    current_time: datetime,
+    best_price: Decimal,
+    best_price_time: datetime,
+    minute_candles: Sequence[Mapping[str, object]],
+    started_at: datetime,
+    spread: Decimal,
+    pip_size: Decimal,
+) -> tuple[Decimal, datetime, Decimal, Decimal, bool]:
+    distance = _adaptive_retracement_distance(
+        minute_candles,
+        spread=spread,
+        pip_size=pip_size,
+    )
+    minute_extreme = _minute_extreme_after_start(
+        minute_candles,
+        side=side,
+        started_at=started_at,
+    )
+    candidates = [
+        (best_price, best_price_time),
+        (current_price, current_time),
+    ]
+    if minute_extreme is not None:
+        candidates.append(minute_extreme)
+    best_price, best_price_time = (
+        min(candidates, key=lambda item: item[0])
+        if side == "LONG"
+        else max(candidates, key=lambda item: item[0])
+    )
+    trigger_price = (
+        best_price + distance if side == "LONG" else best_price - distance
+    )
+    price_retraced = (
+        current_price >= trigger_price
+        if side == "LONG"
+        else current_price <= trigger_price
+    )
+    structure_broken = _minute_structure_break_after_best(
+        minute_candles,
+        side=side,
+        best_price_time=best_price_time,
+    )
+    return (
+        best_price,
+        best_price_time,
+        distance,
+        trigger_price,
+        price_retraced and structure_broken,
+    )
 
 
 def _cancel_global_signal_tracking(
@@ -226,12 +373,13 @@ def _cancel_global_signal_tracking(
 
 def _parse_global_signal_tracking_state(
     state: dict[str, object],
-) -> tuple[Decimal, Decimal, datetime, datetime, list[dict[str, str]]]:
+) -> tuple[Decimal, Decimal, datetime, datetime, datetime, list[dict[str, str]]]:
     try:
         best_price = Decimal(str(state["bestPrice"]))
         pip_size = Decimal(str(state["pipSize"]))
         started_at = datetime.fromisoformat(str(state["startedAt"]))
         expires_at = datetime.fromisoformat(str(state["expiresAt"]))
+        best_price_time = datetime.fromisoformat(str(state["bestPriceTime"]))
         samples = state["samples"]
     except (KeyError, InvalidOperation, TypeError, ValueError) as exc:
         raise ValueError("Persisted Global Signal entry state is invalid") from exc
@@ -242,6 +390,7 @@ def _parse_global_signal_tracking_state(
         or pip_size <= 0
         or started_at.tzinfo is None
         or expires_at.tzinfo is None
+        or best_price_time.tzinfo is None
         or not isinstance(samples, list)
         or len(samples) > 256
         or any(
@@ -254,7 +403,14 @@ def _parse_global_signal_tracking_state(
         )
     ):
         raise ValueError("Persisted Global Signal entry state is invalid")
-    return best_price, pip_size, started_at, expires_at, samples
+    return (
+        best_price,
+        pip_size,
+        started_at,
+        expires_at,
+        best_price_time.astimezone(UTC),
+        samples,
+    )
 
 
 def _resume_global_signal_tracking(
@@ -264,12 +420,11 @@ def _resume_global_signal_tracking(
     signal_time: str,
     settings_key: str,
     tracking_seconds: int,
-    distance: Decimal,
     pip_size: object | None,
     now: datetime,
 ) -> tuple[
     dict[str, object],
-    tuple[Decimal, Decimal, datetime, datetime, list[dict[str, str]]] | None,
+    tuple[Decimal, Decimal, datetime, datetime, datetime, list[dict[str, str]]] | None,
     bool,
 ]:
     state_signal_time = state.get("signalTime")
@@ -285,16 +440,13 @@ def _resume_global_signal_tracking(
         raise ValueError("Persisted Global Signal entry state is invalid")
     if state_signal_time != signal_time:
         return {}, None, True
+    if state.get("algorithmVersion") != "minute-candle-v2":
+        return {}, None, True
     if status != "tracking":
         return state, None, False
     if state.get("side") != side:
         return _cancel_global_signal_tracking(state, now, "signal_changed"), None, False
-    if (
-        state.get("settingsKey") != settings_key
-        or state.get("trackingSeconds") != tracking_seconds
-        or str(state.get("retracementDistancePips"))
-        != format(distance.normalize(), "f")
-    ):
+    if state.get("settingsKey") != settings_key or state.get("trackingSeconds") != tracking_seconds:
         return _cancel_global_signal_tracking(state, now, "settings_changed"), None, False
 
     tracking_values = _parse_global_signal_tracking_state(state)
@@ -322,14 +474,14 @@ def advance_global_signal_entry_tracking(
     bid: object,
     ask: object,
     pip_size: object | None,
+    minute_candles: Sequence[Mapping[str, object]],
     tracking_seconds: int,
-    retracement_distance_pips: object,
     settings_key: str,
     now: datetime,
     quote_time: str,
     display_precision: int,
 ) -> tuple[dict[str, object], bool]:
-    """Track executable quotes and trigger after a price reversal, never from candles."""
+    """Track quotes and minute-candle extremes using a volatility-adaptive reversal."""
     _validate_global_signal_tracking_context(
         side=side,
         signal_time=signal_time,
@@ -339,11 +491,7 @@ def advance_global_signal_entry_tracking(
         quote_time=quote_time,
         display_precision=display_precision,
     )
-    bid_price, ask_price, distance = _parse_global_signal_quote(
-        bid,
-        ask,
-        retracement_distance_pips,
-    )
+    bid_price, ask_price = _parse_global_signal_quote(bid, ask)
 
     current_price = ask_price if side == "LONG" else bid_price
     state = dict(tracking) if tracking is not None else {}
@@ -356,7 +504,6 @@ def advance_global_signal_entry_tracking(
             signal_time=signal_time,
             settings_key=settings_key,
             tracking_seconds=tracking_seconds,
-            distance=distance,
             pip_size=pip_size,
             now=now,
         )
@@ -373,29 +520,61 @@ def advance_global_signal_entry_tracking(
         if not tracker_pip_size.is_finite() or tracker_pip_size <= 0:
             raise ValueError("Global Signal instrument pip size is invalid")
         best_price = current_price
+        best_price_time = datetime.fromisoformat(
+            quote_time.replace("Z", "+00:00")
+        ).astimezone(UTC)
         started_at = now.astimezone(UTC)
         expires_at = started_at + timedelta(seconds=tracking_seconds)
         samples: list[dict[str, str]] = []
     else:
         if tracking_values is None:
             raise ValueError("Persisted Global Signal entry state is invalid")
-        best_price, tracker_pip_size, started_at, expires_at, samples = tracking_values
+        (
+            best_price,
+            tracker_pip_size,
+            started_at,
+            expires_at,
+            best_price_time,
+            samples,
+        ) = tracking_values
         started_at = started_at.astimezone(UTC)
 
-    if side == "LONG":
-        best_price = min(best_price, current_price)
-        trigger_price = best_price + distance * tracker_pip_size
-        triggered = current_price >= trigger_price
-    else:
-        best_price = max(best_price, current_price)
-        trigger_price = best_price - distance * tracker_pip_size
-        triggered = current_price <= trigger_price
+    quote_datetime = datetime.fromisoformat(
+        quote_time.replace("Z", "+00:00")
+    ).astimezone(UTC)
+
+    state["minuteHistory"] = [
+        {
+            "time": str(candle.get("date", candle.get("time", ""))),
+            "high": str(candle.get("high", "")),
+            "low": str(candle.get("low", "")),
+        }
+        for candle in minute_candles[-20:]
+    ]
+    (
+        best_price,
+        best_price_time,
+        distance,
+        trigger_price,
+        triggered,
+    ) = _trailing_entry_levels(
+        side=side,
+        current_price=current_price,
+        current_time=quote_datetime,
+        best_price=best_price,
+        best_price_time=best_price_time,
+        minute_candles=minute_candles,
+        started_at=started_at,
+        spread=ask_price - bid_price,
+        pip_size=tracker_pip_size,
+    )
 
     samples.append({
         "time": quote_time,
         "price": format(current_price, "f"),
         "bestPrice": format(best_price, "f"),
         "triggerPrice": format(trigger_price, "f"),
+        "adaptiveDistance": format(distance, "f"),
     })
     state.update({
         "side": side,
@@ -403,14 +582,17 @@ def advance_global_signal_entry_tracking(
         "status": "triggered" if triggered else "tracking",
         "startedAt": started_at.isoformat(),
         "expiresAt": expires_at.isoformat(),
+        "bestPriceTime": best_price_time.isoformat(),
         "quoteTime": quote_time,
         "currentPrice": format(current_price, "f"),
         "bestPrice": format(best_price, "f"),
+        "bestPriceTime": best_price_time.isoformat(),
         "triggerPrice": format(trigger_price, "f"),
+        "adaptiveDistance": format(distance, "f"),
         "pipSize": format(tracker_pip_size, "f"),
         "displayPrecision": display_precision,
         "trackingSeconds": tracking_seconds,
-        "retracementDistancePips": format(distance.normalize(), "f"),
+        "algorithmVersion": "minute-candle-v2",
         "settingsKey": settings_key,
         "samples": samples[-256:],
     })

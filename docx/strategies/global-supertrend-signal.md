@@ -22,6 +22,11 @@ The strongest argument against the approach is that it may simply buy late
 after an up-move and sell late after a down-move, without adding information
 beyond the underlying price trend.
 
+Inverse trailing's M1 close confirmation may avoid some shallow pullbacks but
+can also enter late or miss a fast reversal. A close beyond the prior candle
+extreme does not establish that a larger trend has changed, and a single chart
+example is not evidence of improved expectancy.
+
 ## Rules
 
 - **Markets:** Any pair already configured for OANDA automatic execution. The
@@ -42,16 +47,24 @@ beyond the underlying price trend.
   inverse trailing entry. No initial entry is inferred merely because the
   available history starts inside a LONG or SHORT zone.
 - **Inverse trailing entry (optional):** After a qualified signal, the executor
-  tracks executable OANDA quote snapshots until the configured timeout (default
-  180 seconds). LONG tracks the lowest ask and triggers when ask rebounds by the
-  configured distance (default 10 pips); SHORT tracks the highest bid and
-  triggers when bid falls by that distance. Quotes are sampled once per
-  automatic execution cycle (normally every 15 seconds), not from a streaming
-  tick feed. If the threshold is not reached before timeout, the setup expires
-  without an order. A changed qualified direction or settings, disabling Global
-  Signal, or stopping automatic execution cancels the setup. A signal-mode
-  profitable close starts tracking from the first quote after close; unlike
-  immediate mode, it does not wait a full primary candle.
+  samples executable OANDA quotes and requests one-minute candles until the
+  configured timeout (default 180 seconds). Up to 20 completed one-minute
+  candles provide a median high-low range, bounded below by the current spread
+  and one pip, for the adaptive rebound distance. LONG tracks the lowest ask and
+  completed one-minute low; SHORT tracks the highest bid and completed
+  one-minute high. Entry requires both a quote retracement of at least that
+  distance and a completed one-minute close beyond the prior candle's high
+  (LONG) or low (SHORT), after the current best price was established. Quotes
+  are sampled once per automatic execution cycle (normally every 15 seconds),
+  not from a streaming tick feed. If no confirmed reversal qualifies before
+  timeout, the entry is skipped; the account-wide **Entry price reference** is
+  not used for an expired trailing signal. A missing pending order can trigger
+  one replacement attempt through the configured entry pricing policy, but
+  only for a confirmed trailing entry whose cancellation is verified. A changed
+  qualified direction or settings cancels the setup. Disabling Global Signal
+  or stopping automation ends active tracking but keeps its chart record. A
+  signal-mode profitable close starts tracking from the first quote after
+  close; unlike immediate mode, it does not wait a full primary candle.
 - **Exit — normal:** The selected strategy's existing exit-signal and ROI
   behavior remains in effect. Existing broker stop-loss and take-profit
   protection also remains in effect.
@@ -66,7 +79,9 @@ beyond the underlying price trend.
   completed primary candle. In inverse trailing mode, a qualified direction
   starts quote tracking instead. When triggered, the entry still passes through
   the existing side, position, sizing, order-pricing, and risk gates.
-- **Chart history:** In signal-exit mode, qualified reversals that occur while
+- **Chart history:** The dashboard retains up to 50 completed inverse-trailing
+  attempts per account, including timed-out, cancelled, triggered, and replaced
+  entries. In signal-exit mode, qualified reversals that occur while
   an earlier position is still open are shown as WAIT markers. They describe a
   direction signal, not an executed trade; the position remains open until its
   profitable signal exit or existing broker risk controls close it. Historical
@@ -107,7 +122,10 @@ execution of the rules as evidence of a durable edge.
    conversion.
 4. Inverse entry tracking samples the executable quote returned during each
    automatic execution cycle; the usual cycle interval is 15 seconds and may
-   be affected by service delays.
+   be affected by service delays. The full median of up to 20 completed
+   one-minute ranges is a chosen confirmation threshold, not a statistically
+   optimized parameter. The M1 structure-break confirmation can delay or miss
+   a valid reversal, and it cannot guarantee a profitable entry.
 
 ## Verdict
 

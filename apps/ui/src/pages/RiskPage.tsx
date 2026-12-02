@@ -330,7 +330,6 @@ export function RiskPage() {
     || pairConfig.globalSignalMinZoneCandles !== form.globalSignalMinZoneCandles
     || pairConfig.globalSignalEntryMode !== form.globalSignalEntryMode
     || pairConfig.globalSignalEntryTrackingSeconds !== form.globalSignalEntryTrackingSeconds
-    || pairConfig.globalSignalEntryRetracementPips !== form.globalSignalEntryRetracementPips
   ))
   const globalAuxiliaryOptions = GLOBAL_SIGNAL_TIMEFRAMES.filter(
     (candidate) => GLOBAL_SIGNAL_TIMEFRAME_RANK[candidate]
@@ -340,9 +339,6 @@ export function RiskPage() {
     && Number.isInteger(form.globalSignalEntryTrackingSeconds)
     && form.globalSignalEntryTrackingSeconds >= 15
     && form.globalSignalEntryTrackingSeconds <= 3600
-    && Number.isFinite(Number(form.globalSignalEntryRetracementPips))
-    && Number(form.globalSignalEntryRetracementPips) > 0
-    && Number(form.globalSignalEntryRetracementPips) <= 1000
     && (!form.globalSignalEnabled || (
       Number.isInteger(form.globalSignalMinZoneCandles)
       && form.globalSignalMinZoneCandles >= 1
@@ -1214,21 +1210,6 @@ export function RiskPage() {
                         )}
                       />
                     </label>
-                    <label className="field-block">
-                      <span>Reversal distance (pips)</span>
-                      <input
-                        type="number"
-                        min="0.1"
-                        max="1000"
-                        step="any"
-                        inputMode="decimal"
-                        value={form.globalSignalEntryRetracementPips}
-                        onChange={(event) => update(
-                          'globalSignalEntryRetracementPips',
-                          event.target.value,
-                        )}
-                      />
-                    </label>
                   </>}
                 </div>
                 <p className="global-signal-rule">
@@ -1238,13 +1219,13 @@ export function RiskPage() {
                     ? ' Signal exits close only profitable positions; losing positions stay under current broker risk controls. '
                     : ' Normal strategy and ROI exits remain in control. '}
                   {form.globalSignalEntryMode === 'trailing'
-                    ? ` Inverse trailing tracks the best executable quote from each automatic cycle (normally every 15 seconds) for ${form.globalSignalEntryTrackingSeconds} seconds and enters only after a ${form.globalSignalEntryRetracementPips}-pip reversal; an untriggered setup expires.`
+                    ? ` Inverse trailing tracks one-minute extremes and live quotes for ${form.globalSignalEntryTrackingSeconds} seconds. Entry needs a rebound of at least the median one-minute range and a completed candle close beyond the prior candle's high or low. If no reversal qualifies before timeout, no entry is placed.`
                     : ' A full primary candle is left between exit and re-entry.'}
                 </p>
               </>}
               {!globalSignalSettingsValid && (
                 <small className="risk-trade-status--error" role="alert">
-                  Check the zone length (1–1000 candles), tracking duration (15–3600 seconds), positive reversal distance (up to 1000 pips), and auxiliary timeframe.
+                  Check the zone length (1–1000 candles), tracking duration (15–3600 seconds), and auxiliary timeframe.
                 </small>
               )}
               {globalSignalSettingsUnsaved && (

@@ -12,8 +12,8 @@ import pandas as pd
 
 from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.global_signal import (
-    GlobalSignalTransition,
     GlobalSignalSettings,
+    GlobalSignalTransition,
     advance_global_signal_entry_tracking,
     global_signal_active_transition,
     global_signal_transitions,
@@ -340,6 +340,7 @@ class OandaAutoStrategyExecutor:
         global_signal_last_processed: dict[str, str] | None = None,
         global_signal_pending_entries: dict[str, dict[str, object]] | None = None,
         global_signal_entry_tracking: dict[str, dict[str, object]] | None = None,
+        global_signal_entry_tracking_history: list[dict[str, object]] | None = None,
         entry_retries: dict[str, dict[str, object]] | None = None,
         checkpoint: Callable[[], None] | None = None,
         pre_close_protection_enabled: bool = False,
@@ -373,6 +374,11 @@ class OandaAutoStrategyExecutor:
             global_signal_entry_tracking
             if global_signal_entry_tracking is not None
             else {}
+        )
+        self.global_signal_entry_tracking_history = (
+            global_signal_entry_tracking_history
+            if global_signal_entry_tracking_history is not None
+            else []
         )
         self.entry_retries = entry_retries if entry_retries is not None else {}
         self.checkpoint = checkpoint
@@ -595,10 +601,14 @@ class OandaAutoStrategyExecutor:
             pending_was_cleared = (
                 self.global_signal_pending_entries.pop(instrument, None) is not None
             )
-            tracking_was_cleared = (
-                self.global_signal_entry_tracking.pop(instrument, None) is not None
-            )
-            if (pending_was_cleared or tracking_was_cleared) and self.checkpoint:
+            tracking_was_cancelled = False
+            if self.global_signal_entry_tracking.get(instrument, {}).get("status") == "tracking":
+                self._cancel_global_signal_entry_tracking(
+                    instrument,
+                    "global_signal_disabled",
+                )
+                tracking_was_cancelled = True
+            if (pending_was_cleared or tracking_was_cancelled) and self.checkpoint:
                 self.checkpoint()
 
         adapter = await self._strategy_adapter(
@@ -812,7 +822,10 @@ class OandaAutoStrategyExecutor:
             tracking_state = self.global_signal_entry_tracking.get(instrument)
             tracking_active = (
                 isinstance(tracking_state, dict)
-                and tracking_state.get("status") == "tracking"
+                and (
+                    tracking_state.get("status") == "tracking"
+                    or tracking_state.get("replacementRequested") is True
+                )
             )
             if (
                 self.global_signal_last_processed.get(instrument) == candle_time
@@ -1027,6 +1040,76 @@ class OandaAutoStrategyExecutor:
                         "status": "entry_tracking",
                         "entryTracking": tracking_state,
                     }
+                elif (
+                    tracking_state.get("status") == "triggered"
+                    and tracking_state.get("replacementRequested") is True
+                ):
+                    raw_replacement_count = tracking_state.get("replacementCount", 0)
+                    if (
+                        isinstance(raw_replacement_count, bool)
+                        or not isinstance(raw_replacement_count, int)
+                        or raw_replacement_count < 0
+                    ):
+                        raise AutoExecutionError(
+                            f"Global Signal replacement count is invalid for {pair}"
+                        )
+                    if (
+                        raw_replacement_count >= 1
+                        or active_global_transition["side"] != tracking_state.get("side")
+                        or tracking_state.get("algorithmVersion") != "minute-candle-v2"
+                    ):
+                        self._mark_global_processed(instrument, candle_time)
+                        if tracking_state.get("algorithmVersion") != "minute-candle-v2":
+                            reason = (
+                                "The saved entry tracking rules are outdated; "
+                                "no replacement was sent."
+                            )
+                        elif raw_replacement_count >= 1:
+                            reason = (
+                                "The one permitted replacement entry has already "
+                                "been attempted."
+                            )
+                        else:
+                            reason = (
+                                "The qualified Global Signal direction changed; "
+                                "no replacement was sent."
+                            )
+                        return {
+                            "pair": pair,
+                            "timeframe": entry_timeframe,
+                            "signal": Signal.FLAT.value,
+                            "candleTime": candle_time,
+                            "status": "no_entry",
+                            "entryTracking": tracking_state,
+                            "reason": reason,
+                        }
+                    tracking_state["replacementRequested"] = False
+                    tracking_state["replacementCount"] = 1
+                    self._mark_global_processed(instrument, candle_time)
+                    signal = (
+                        Signal.LONG
+                        if tracking_state["side"] == "LONG"
+                        else Signal.SHORT
+                    )
+                    global_signal_entry_triggered = (
+                        tracking_state["status"] == "triggered"
+                    )
+                    if self.checkpoint:
+                        self.checkpoint()
+                elif tracking_state.get("status") == "expired":
+                    self._mark_global_processed(instrument, candle_time)
+                    return {
+                        "pair": pair,
+                        "timeframe": entry_timeframe,
+                        "signal": Signal.FLAT.value,
+                        "candleTime": candle_time,
+                        "status": "entry_tracking_expired",
+                        "entryTracking": tracking_state,
+                        "reason": (
+                            "No confirmed one-minute reversal occurred before "
+                            "the tracking timeout; the entry was skipped."
+                        ),
+                    }
                 elif tracking_state.get("status") != "tracking":
                     self._mark_global_processed(instrument, candle_time)
                     return {
@@ -1063,8 +1146,8 @@ class OandaAutoStrategyExecutor:
                             "status": "entry_tracking_expired",
                             "entryTracking": tracking_state,
                             "reason": (
-                                "The Global Signal entry retracement was not reached "
-                                "before timeout."
+                                "No confirmed one-minute reversal occurred before "
+                                "the tracking timeout; the entry was skipped."
                             ),
                         }
                     elif tracking_state.get("status") == "cancelled":
@@ -1100,7 +1183,11 @@ class OandaAutoStrategyExecutor:
                     "status": "no_entry",
                 }
 
-        entry_candle_time = price.time if global_signal_entry_triggered else candle_time
+        entry_candle_time = (
+            price.time
+            if global_signal_entry_triggered
+            else candle_time
+        )
         entry_signal_price = (
             str(price.ask if signal is Signal.LONG else price.bid)
             if global_signal_entry_triggered
@@ -1616,7 +1703,7 @@ class OandaAutoStrategyExecutor:
         account: Any,
         pending_orders: list[dict[str, Any]],
         retry: dict[str, object],
-    ) -> dict[str, object]:
+    ) -> dict[str, object] | None:
         order_id = str(retry.get("orderId", ""))
         row = retry.get("row")
         side = retry.get("side")
@@ -1638,7 +1725,43 @@ class OandaAutoStrategyExecutor:
             None,
         )
         if existing_order is None:
+            tracking = self.global_signal_entry_tracking.get(instrument)
+            replacement_count = tracking.get("replacementCount", 0) if tracking else 0
+            transactions = await self.client.get_order_transactions(count=100)
+            resolved_transaction = next(
+                (
+                    transaction
+                    for transaction in reversed(transactions)
+                    if str(transaction.get("orderID", "")) == order_id
+                ),
+                None,
+            )
+            if (
+                tracking is not None
+                    and tracking.get("status") == "triggered"
+                    and tracking.get("algorithmVersion") == "minute-candle-v2"
+                and isinstance(replacement_count, int)
+                and not isinstance(replacement_count, bool)
+                and replacement_count < 1
+                and resolved_transaction is not None
+                and resolved_transaction.get("type") == "ORDER_CANCEL"
+            ):
+                tracking["replacementRequested"] = True
+                if self.checkpoint:
+                    self.checkpoint()
+                self._clear_entry_retry(instrument)
+                return None
             self._clear_entry_retry(instrument)
+            reason = (
+                "The OANDA entry order was filled, but its position is not yet visible; "
+                "replacement was suppressed to prevent a duplicate."
+                if resolved_transaction is not None
+                and resolved_transaction.get("type") == "ORDER_FILL"
+                else (
+                    "The OANDA entry order is no longer pending, and its cancellation "
+                    "could not be confirmed; replacement was suppressed."
+                )
+            )
             return {
                 "pair": pair,
                 "timeframe": timeframe,
@@ -1646,10 +1769,7 @@ class OandaAutoStrategyExecutor:
                 "candleTime": candle_time,
                 "status": "blocked",
                 "orderId": order_id,
-                "reason": (
-                    "The OANDA entry order is no longer pending; "
-                    "no replacement order was sent."
-                ),
+                "reason": reason,
             }
 
         try:
@@ -1926,6 +2046,22 @@ class OandaAutoStrategyExecutor:
         settings: GlobalSignalSettings,
     ) -> tuple[dict[str, object], bool]:
         existing = self.global_signal_entry_tracking.get(instrument)
+        if existing is not None and (
+            existing.get("signalTime") != signal_time
+            or existing.get("algorithmVersion") != "minute-candle-v2"
+        ):
+            if existing.get("status") == "tracking":
+                existing = self._cancel_global_signal_entry_tracking(
+                    instrument,
+                    (
+                        "signal_changed"
+                        if existing.get("signalTime") != signal_time
+                        else "tracking_algorithm_changed"
+                    ),
+                )
+            self._archive_global_signal_entry_tracking(existing)
+            existing = None
+
         pip_size: Decimal | None = None
         if existing is None or existing.get("signalTime") != signal_time:
             metadata = await self.client.get_instruments((instrument,))
@@ -1946,6 +2082,12 @@ class OandaAutoStrategyExecutor:
                 )
             display_precision = raw_display_precision
 
+        minute_raw = await self.client.get_candles(instrument, "M1", count=20)
+        minute_candles = _candle_frame(minute_raw)
+        if len(minute_candles) < 3:
+            raise AutoExecutionError(
+                f"At least three completed one-minute candles are required to track {pair}"
+            )
         try:
             tracking, triggered = advance_global_signal_entry_tracking(
                 existing,
@@ -1954,8 +2096,8 @@ class OandaAutoStrategyExecutor:
                 bid=price.bid,
                 ask=price.ask,
                 pip_size=pip_size,
+                minute_candles=minute_candles.to_dict("records"),
                 tracking_seconds=settings["entry_tracking_seconds"],
-                retracement_distance_pips=settings["entry_retracement_pips"],
                 settings_key="|".join((
                     settings["primary_timeframe"],
                     settings["auxiliary_timeframe"],
@@ -1963,7 +2105,7 @@ class OandaAutoStrategyExecutor:
                     str(settings["min_zone_candles"]),
                     settings["entry_mode"],
                     str(settings["entry_tracking_seconds"]),
-                    settings["entry_retracement_pips"],
+                    "minute-candle-v2",
                 )),
                 now=datetime.now(UTC),
                 quote_time=price.time,
@@ -1980,6 +2122,21 @@ class OandaAutoStrategyExecutor:
         if self.checkpoint:
             self.checkpoint()
         return tracking, triggered
+
+    def _archive_global_signal_entry_tracking(
+        self,
+        tracking: dict[str, object],
+    ) -> None:
+        key = (tracking.get("instrument"), tracking.get("signalTime"))
+        if any(
+            (item.get("instrument"), item.get("signalTime")) == key
+            for item in self.global_signal_entry_tracking_history
+        ):
+            return
+        self.global_signal_entry_tracking_history.append(dict(tracking))
+        del self.global_signal_entry_tracking_history[:-50]
+        if self.checkpoint:
+            self.checkpoint()
 
     def _cancel_global_signal_entry_tracking(
         self,

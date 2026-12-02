@@ -2203,6 +2203,26 @@ button:disabled {
   border-left-color: var(--terminal-negative);
 }
 
+.entry-tracking-card--expired {
+  border-left-color: var(--terminal-warning);
+}
+
+.entry-tracking-card--cancelled {
+  border-left-color: var(--terminal-muted);
+}
+
+.entry-tracking-card--triggered .entry-tracking-side {
+  color: var(--terminal-positive);
+}
+
+.entry-tracking-card--expired .entry-tracking-side {
+  color: var(--terminal-warning);
+}
+
+.entry-tracking-card--cancelled .entry-tracking-side {
+  color: var(--terminal-muted);
+}
+
 .entry-tracking-heading {
   align-items: center;
   margin-bottom: 14px;
@@ -2272,6 +2292,12 @@ button:disabled {
   stroke: var(--terminal-accent);
 }
 
+.entry-tracking-minute-range {
+  stroke: color-mix(in srgb, var(--terminal-muted) 72%, transparent);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
 .entry-tracking-line--best {
   stroke: var(--terminal-positive);
   stroke-dasharray: 5 3;
@@ -2312,6 +2338,13 @@ button:disabled {
 
 .entry-tracking-legend i.best {
   background: var(--terminal-positive);
+}
+
+.entry-tracking-legend .minute-range {
+  width: 2px;
+  height: 12px;
+  border-radius: 0;
+  background: var(--terminal-muted);
 }
 
 .entry-tracking-legend i.trigger {

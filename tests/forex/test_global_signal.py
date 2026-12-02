@@ -122,8 +122,6 @@ def test_signal_history_matches_each_exit_to_its_entry_from_the_chart_end() -> N
         ({"globalSignalEntryMode": "unknown"}, "must be immediate or trailing"),
         ({"globalSignalEntryTrackingSeconds": 14}, "integer between 15 and 3600"),
         ({"globalSignalEntryTrackingSeconds": True}, "integer between 15 and 3600"),
-        ({"globalSignalEntryRetracementPips": "NaN"}, "positive number"),
-        ({"globalSignalEntryRetracementPips": "1001"}, "positive number"),
     ],
 )
 def test_global_signal_settings_reject_invalid_values(override, message) -> None:
@@ -140,62 +138,302 @@ def test_global_signal_settings_have_safe_defaults() -> None:
         "min_zone_candles": 10,
         "entry_mode": "immediate",
         "entry_tracking_seconds": 180,
-        "entry_retracement_pips": "10",
     }
 
 
-def test_long_trailing_entry_tracks_lowest_ask_then_triggers_upward() -> None:
+def _minute_history(start: str = "2026-10-13T11:40:00Z") -> list[dict[str, str]]:
+    start_time = datetime.fromisoformat(start.replace("Z", "+00:00"))
+    return [
+        {
+            "date": (start_time + timedelta(minutes=index)).isoformat(),
+            "high": "1.1002",
+            "low": "1.0998",
+            "close": "1.1000",
+        }
+        for index in range(20)
+    ]
+
+
+def test_short_trailing_requires_full_retracement_and_a_later_m1_low_break() -> None:
+    now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
+    history = _minute_history()
+    tracking, triggered = advance_global_signal_entry_tracking(
+        None,
+        side="SHORT",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1000",
+        ask="1.1001",
+        pip_size="0.0001",
+        minute_candles=history,
+        tracking_seconds=300,
+        settings_key="M15|H1|normal|10|trailing|300|minute-candle-v1",
+        now=now,
+        quote_time="2026-10-13T12:00:00Z",
+        display_precision=5,
+    )
+    assert not triggered
+
+    tracking, triggered = advance_global_signal_entry_tracking(
+        tracking,
+        side="SHORT",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1020",
+        ask="1.1021",
+        pip_size=None,
+        minute_candles=[
+            *history,
+            {
+                "date": "2026-10-13T12:00:00Z",
+                "high": "1.1018",
+                "low": "1.1017",
+                "close": "1.1018",
+            },
+        ],
+        tracking_seconds=300,
+        settings_key="M15|H1|normal|10|trailing|300|minute-candle-v1",
+        now=now + timedelta(minutes=1, seconds=15),
+        quote_time="2026-10-13T12:01:15Z",
+        display_precision=5,
+    )
+    assert not triggered
+
+    tracking, triggered = advance_global_signal_entry_tracking(
+        tracking,
+        side="SHORT",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1015",
+        ask="1.1016",
+        pip_size=None,
+        minute_candles=[
+            *history,
+            {
+                "date": "2026-10-13T12:00:00Z",
+                "high": "1.1018",
+                "low": "1.1018",
+                "close": "1.1018",
+            },
+            {
+                "date": "2026-10-13T12:01:00Z",
+                "high": "1.1020",
+                "low": "1.1019",
+                "close": "1.1019",
+            },
+        ],
+        tracking_seconds=300,
+        settings_key="M15|H1|normal|10|trailing|300|minute-candle-v1",
+        now=now + timedelta(minutes=2, seconds=15),
+        quote_time="2026-10-13T12:02:15Z",
+        display_precision=5,
+    )
+    assert not triggered
+    assert tracking["adaptiveDistance"] == "0.0004"
+
+    tracking, triggered = advance_global_signal_entry_tracking(
+        tracking,
+        side="SHORT",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1015",
+        ask="1.1016",
+        pip_size=None,
+        minute_candles=[
+            *history,
+            {
+                "date": "2026-10-13T12:00:00Z",
+                "high": "1.1018",
+                "low": "1.1018",
+                "close": "1.1018",
+            },
+            {
+                "date": "2026-10-13T12:01:00Z",
+                "high": "1.1020",
+                "low": "1.1019",
+                "close": "1.1019",
+            },
+            {
+                "date": "2026-10-13T12:02:00Z",
+                "high": "1.1018",
+                "low": "1.1014",
+                "close": "1.1015",
+            },
+        ],
+        tracking_seconds=300,
+        settings_key="M15|H1|normal|10|trailing|300|minute-candle-v1",
+        now=now + timedelta(minutes=3, seconds=15),
+        quote_time="2026-10-13T12:03:15Z",
+        display_precision=5,
+    )
+
+    assert triggered
+    assert tracking["bestPrice"] == "1.1020"
+    assert tracking["adaptiveDistance"] == "0.0004"
+
+
+def test_long_trailing_requires_full_retracement_and_a_later_m1_high_break() -> None:
+    now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
+    history = _minute_history()
+    tracking, triggered = advance_global_signal_entry_tracking(
+        None,
+        side="LONG",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1001",
+        ask="1.1002",
+        pip_size="0.0001",
+        minute_candles=history,
+        tracking_seconds=300,
+        settings_key="M15|H1|normal|10|trailing|300|minute-candle-v1",
+        now=now,
+        quote_time="2026-10-13T12:00:00Z",
+        display_precision=5,
+    )
+    assert not triggered
+
+    tracking, triggered = advance_global_signal_entry_tracking(
+        tracking,
+        side="LONG",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.0989",
+        ask="1.0990",
+        pip_size=None,
+        minute_candles=[
+            *history,
+            {
+                "date": "2026-10-13T12:00:00Z",
+                "high": "1.1002",
+                "low": "1.0995",
+                "close": "1.0997",
+            },
+        ],
+        tracking_seconds=300,
+        settings_key="M15|H1|normal|10|trailing|300|minute-candle-v1",
+        now=now + timedelta(minutes=1, seconds=15),
+        quote_time="2026-10-13T12:01:15Z",
+        display_precision=5,
+    )
+    assert not triggered
+
+    tracking, triggered = advance_global_signal_entry_tracking(
+        tracking,
+        side="LONG",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.0994",
+        ask="1.0995",
+        pip_size=None,
+        minute_candles=[
+            *history,
+            {
+                "date": "2026-10-13T12:00:00Z",
+                "high": "1.1002",
+                "low": "1.0995",
+                "close": "1.0997",
+            },
+            {
+                "date": "2026-10-13T12:01:00Z",
+                "high": "1.1000",
+                "low": "1.0992",
+                "close": "1.0999",
+            },
+        ],
+        tracking_seconds=300,
+        settings_key="M15|H1|normal|10|trailing|300|minute-candle-v1",
+        now=now + timedelta(minutes=2, seconds=15),
+        quote_time="2026-10-13T12:02:15Z",
+        display_precision=5,
+    )
+    assert not triggered
+
+    tracking, triggered = advance_global_signal_entry_tracking(
+        tracking,
+        side="LONG",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.0993",
+        ask="1.0994",
+        pip_size=None,
+        minute_candles=[
+            *history,
+            {
+                "date": "2026-10-13T12:00:00Z",
+                "high": "1.1002",
+                "low": "1.0995",
+                "close": "1.0997",
+            },
+            {
+                "date": "2026-10-13T12:01:00Z",
+                "high": "1.1000",
+                "low": "1.0992",
+                "close": "1.0999",
+            },
+            {
+                "date": "2026-10-13T12:02:00Z",
+                "high": "1.1003",
+                "low": "1.0991",
+                "close": "1.1003",
+            },
+        ],
+        tracking_seconds=300,
+        settings_key="M15|H1|normal|10|trailing|300|minute-candle-v1",
+        now=now + timedelta(minutes=3, seconds=15),
+        quote_time="2026-10-13T12:03:15Z",
+        display_precision=5,
+    )
+
+    assert triggered
+    assert tracking["bestPrice"] == "1.0990"
+    assert tracking["adaptiveDistance"] == "0.0004"
+
+
+def test_long_trailing_entry_waits_for_confirmed_upward_reversal() -> None:
     now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
     tracking, triggered = advance_global_signal_entry_tracking(
         None,
         side="LONG",
         signal_time="2026-10-13T11:45:00Z",
-        bid="1.1000",
+        bid="1.1001",
         ask="1.1002",
         pip_size="0.0001",
+        minute_candles=_minute_history(),
         tracking_seconds=180,
-        retracement_distance_pips="1",
-        settings_key="M15|H1|signal|10|trailing|180|1",
+        settings_key="M15|H1|signal|10|trailing|180|minute-candle-v1",
         now=now,
         quote_time="2026-10-13T12:00:00Z",
         display_precision=5,
     )
     assert not triggered
     assert tracking["bestPrice"] == "1.1002"
-    assert tracking["triggerPrice"] == "1.1003"
+    assert tracking["triggerPrice"] == "1.1006"
+    assert tracking["adaptiveDistance"] == "0.0004"
 
     tracking, triggered = advance_global_signal_entry_tracking(
         tracking,
         side="LONG",
         signal_time="2026-10-13T11:45:00Z",
-        bid="1.1001",
+        bid="1.1002",
         ask="1.1003",
         pip_size=None,
+        minute_candles=_minute_history(),
         tracking_seconds=180,
-        retracement_distance_pips="1",
-        settings_key="M15|H1|signal|10|trailing|180|1",
+        settings_key="M15|H1|signal|10|trailing|180|minute-candle-v1",
         now=now + timedelta(seconds=15),
         quote_time="2026-10-13T12:00:15Z",
         display_precision=5,
     )
 
-    assert triggered
-    assert tracking["status"] == "triggered"
+    assert not triggered
+    assert tracking["status"] == "tracking"
     assert tracking["currentPrice"] == "1.1003"
 
 
-def test_short_trailing_entry_tracks_highest_bid_then_triggers_downward() -> None:
+def test_short_trailing_entry_ignores_a_shallow_pullback() -> None:
     now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
     tracking, triggered = advance_global_signal_entry_tracking(
         None,
         side="SHORT",
         signal_time="2026-10-13T11:45:00Z",
         bid="1.1000",
-        ask="1.1002",
+        ask="1.1001",
         pip_size=Decimal("0.0001"),
+        minute_candles=_minute_history(),
         tracking_seconds=180,
-        retracement_distance_pips="1",
-        settings_key="M15|H1|normal|10|trailing|180|1",
+        settings_key="M15|H1|normal|10|trailing|180|minute-candle-v1",
         now=now,
         quote_time="2026-10-13T12:00:00Z",
         display_precision=5,
@@ -207,19 +445,66 @@ def test_short_trailing_entry_tracks_highest_bid_then_triggers_downward() -> Non
         side="SHORT",
         signal_time="2026-10-13T11:45:00Z",
         bid="1.0999",
-        ask="1.1001",
+        ask="1.1000",
         pip_size=None,
+        minute_candles=_minute_history(),
         tracking_seconds=180,
-        retracement_distance_pips="1",
-        settings_key="M15|H1|normal|10|trailing|180|1",
+        settings_key="M15|H1|normal|10|trailing|180|minute-candle-v1",
         now=now + timedelta(seconds=15),
         quote_time="2026-10-13T12:00:15Z",
         display_precision=5,
     )
 
-    assert triggered
+    assert not triggered
     assert tracking["bestPrice"] == "1.1000"
-    assert tracking["triggerPrice"] == "1.0999"
+    assert tracking["triggerPrice"] == "1.0996"
+    assert tracking["adaptiveDistance"] == "0.0004"
+
+
+def test_trailing_entry_uses_completed_minute_extreme_and_robust_distance() -> None:
+    now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
+    tracking, _ = advance_global_signal_entry_tracking(
+        None,
+        side="LONG",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1001",
+        ask="1.1002",
+        pip_size="0.0001",
+        minute_candles=_minute_history(),
+        tracking_seconds=180,
+        settings_key="M15|H1|normal|10|trailing|180|minute-candle-v1",
+        now=now,
+        quote_time="2026-10-13T12:00:00Z",
+        display_precision=5,
+    )
+    minute_candles = [
+        *_minute_history(),
+        {
+            "date": "2026-10-13T12:01:00Z",
+            "high": "1.1005",
+            "low": "1.0990",
+        },
+    ]
+
+    tracking, triggered = advance_global_signal_entry_tracking(
+        tracking,
+        side="LONG",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1001",
+        ask="1.1002",
+        pip_size=None,
+        minute_candles=minute_candles,
+        tracking_seconds=180,
+        settings_key="M15|H1|normal|10|trailing|180|minute-candle-v1",
+        now=now + timedelta(minutes=2),
+        quote_time="2026-10-13T12:02:00Z",
+        display_precision=5,
+    )
+
+    assert not triggered
+    assert tracking["bestPrice"] == "1.0990"
+    assert tracking["adaptiveDistance"] == "0.0004"
+    assert tracking["samples"][-1]["adaptiveDistance"] == "0.0004"
 
 
 def test_trailing_entry_expires_and_cancels_when_settings_change() -> None:
@@ -231,9 +516,9 @@ def test_trailing_entry_expires_and_cancels_when_settings_change() -> None:
         bid="1.1000",
         ask="1.1002",
         pip_size="0.0001",
+        minute_candles=_minute_history(),
         tracking_seconds=180,
-        retracement_distance_pips="1",
-        settings_key="M15|H1|normal|10|trailing|180|1",
+        settings_key="M15|H1|normal|10|trailing|180|minute-candle-v1",
         now=now,
         quote_time="2026-10-13T12:00:00Z",
         display_precision=5,
@@ -246,9 +531,9 @@ def test_trailing_entry_expires_and_cancels_when_settings_change() -> None:
         bid="1.1000",
         ask="1.1002",
         pip_size=None,
+        minute_candles=_minute_history(),
         tracking_seconds=180,
-        retracement_distance_pips="1",
-        settings_key="M15|H1|normal|10|trailing|180|1",
+        settings_key="M15|H1|normal|10|trailing|180|minute-candle-v1",
         now=now + timedelta(seconds=180),
         quote_time="2026-10-13T12:03:00Z",
         display_precision=5,
@@ -263,9 +548,9 @@ def test_trailing_entry_expires_and_cancels_when_settings_change() -> None:
         bid="1.1000",
         ask="1.1002",
         pip_size=None,
+        minute_candles=_minute_history(),
         tracking_seconds=180,
-        retracement_distance_pips="2",
-        settings_key="M15|H1|normal|10|trailing|180|2",
+        settings_key="M15|H1|normal|10|trailing|180|minute-candle-v1|changed",
         now=now + timedelta(seconds=15),
         quote_time="2026-10-13T12:00:15Z",
         display_precision=5,
@@ -281,9 +566,9 @@ def test_trailing_entry_expires_and_cancels_when_settings_change() -> None:
         bid="1.1000",
         ask="1.1002",
         pip_size=None,
+        minute_candles=_minute_history(),
         tracking_seconds=180,
-        retracement_distance_pips="1",
-        settings_key="M30|H1|normal|10|trailing|180|1",
+        settings_key="M30|H1|normal|10|trailing|180|minute-candle-v1",
         now=now + timedelta(seconds=15),
         quote_time="2026-10-13T12:00:15Z",
         display_precision=5,

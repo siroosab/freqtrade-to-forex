@@ -520,7 +520,19 @@ function GlobalSignalEntryChart({
       sample.priceValue,
       sample.bestValue,
       sample.triggerValue,
-    ].every((value) => Number.isFinite(value) && value > 0))
+    ].every((value) => Number.isFinite(value) && value > 0)
+      && Number.isFinite(sample.timestamp))
+  const minuteRanges = (tracker.minuteHistory ?? [])
+    .map((candle) => ({
+      timestamp: Date.parse(candle.time),
+      high: Number(candle.high),
+      low: Number(candle.low),
+    }))
+    .filter((candle) => Number.isFinite(candle.timestamp)
+      && Number.isFinite(candle.high)
+      && Number.isFinite(candle.low)
+      && candle.low > 0
+      && candle.high >= candle.low)
   const plotSamples = samples.length ? samples : [{
     time: tracker.quoteTime,
     timestamp: Date.parse(tracker.quoteTime),
@@ -531,7 +543,8 @@ function GlobalSignalEntryChart({
     sample.priceValue,
     sample.bestValue,
     sample.triggerValue,
-  ].every((value) => Number.isFinite(value) && value > 0))
+  ].every((value) => Number.isFinite(value) && value > 0)
+    && Number.isFinite(sample.timestamp))
   if (!plotSamples.length) {
     return <p className="entry-tracking-chart-empty">Valid quote samples are not available.</p>
   }
@@ -544,17 +557,28 @@ function GlobalSignalEntryChart({
     sample.priceValue,
     sample.bestValue,
     sample.triggerValue,
-  ])
+  ]).concat(minuteRanges.flatMap((candle) => [candle.high, candle.low]))
   const low = Math.min(...prices)
   const high = Math.max(...prices)
   const padding = Math.max((high - low) * 0.12, Math.abs(high) * 0.000001)
   const lowBound = low - padding
   const highBound = high + padding
-  const firstTime = plotSamples[0].timestamp
-  const lastTime = plotSamples[plotSamples.length - 1].timestamp
+  const firstTime = Math.min(
+    plotSamples[0].timestamp,
+    ...minuteRanges.map((candle) => candle.timestamp),
+  )
+  const lastTime = Math.max(
+    plotSamples[plotSamples.length - 1].timestamp,
+    ...minuteRanges.map((candle) => candle.timestamp),
+  )
   const hasTimeRange = Number.isFinite(firstTime)
     && Number.isFinite(lastTime)
     && lastTime > firstTime
+  const xForTime = (timestamp: number) => left + (
+    hasTimeRange
+      ? ((timestamp - firstTime) / (lastTime - firstTime)) * (right - left)
+      : (right - left) / 2
+  )
   const x = (index: number) => left + (
     hasTimeRange
       ? ((plotSamples[index].timestamp - firstTime) / (lastTime - firstTime)) * (right - left)
@@ -574,39 +598,68 @@ function GlobalSignalEntryChart({
   const progress = Number.isFinite(elapsed) && tracker.trackingSeconds > 0
     ? Math.min(100, elapsed / tracker.trackingSeconds * 100)
     : 0
+  const trackerStatus = tracker.status === 'tracking'
+    ? 'Tracking'
+    : tracker.status === 'triggered'
+      ? 'Entry signal triggered'
+      : tracker.status === 'expired'
+        ? tracker.fallbackEntryAttempted
+          ? 'Expired · legacy fallback attempted'
+          : 'Expired · no entry'
+        : `Cancelled${tracker.cancelReason ? ` · ${tracker.cancelReason.replaceAll('_', ' ')}` : ''}`
   const formatPrice = (value: number) => value.toFixed(precision)
+  const adaptiveDistance = Number(tracker.adaptiveDistance)
   const formatTime = (value: string) => {
     const timestamp = Date.parse(value)
     return Number.isFinite(timestamp)
       ? new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
       : '—'
   }
-  const midPoint = plotSamples[Math.floor((plotSamples.length - 1) / 2)]
+  const formatTimestamp = (value: number) => Number.isFinite(value)
+    ? formatTime(new Date(value).toISOString())
+    : '—'
+  const midpointTime = firstTime + (lastTime - firstTime) / 2
 
   return (
-    <article className={`entry-tracking-card entry-tracking-card--${tracker.side.toLowerCase()}`}>
+    <article className={`entry-tracking-card entry-tracking-card--${tracker.side.toLowerCase()} entry-tracking-card--${tracker.status}`}>
       <header className="entry-tracking-heading">
         <div>
           <strong>{tracker.pair}</strong>
           <span className={`entry-tracking-side entry-tracking-side--${tracker.side.toLowerCase()}`}>
-            {tracker.side} entry · live tracking
+            {tracker.side} entry · {trackerStatus}
           </span>
         </div>
         <small>Signal {formatTime(tracker.signalTime)}</small>
       </header>
       <div className="entry-tracking-chart-heading">
-        <span>Best quote and reversal trigger</span>
-        <strong>{remaining > 0 ? `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')} remaining` : 'Expiring'}</strong>
+        <span>One-minute range and live quote</span>
+        <strong>{tracker.status === 'tracking'
+          ? remaining > 0
+            ? `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')} remaining`
+            : 'Expiring'
+          : trackerStatus}</strong>
       </div>
       <svg
         className="entry-tracking-chart"
         viewBox="0 0 520 156"
         role="img"
-        aria-label={`${tracker.pair} ${tracker.side} inverse trailing entry. Current ${formatPrice(Number(tracker.currentPrice))}, best ${formatPrice(Number(tracker.bestPrice))}, trigger ${formatPrice(Number(tracker.triggerPrice))}.`}
+        aria-label={`${tracker.pair} ${tracker.side} inverse trailing entry ${trackerStatus}. Current ${formatPrice(Number(tracker.currentPrice))}, best ${formatPrice(Number(tracker.bestPrice))}, trigger ${formatPrice(Number(tracker.triggerPrice))}.`}
       >
         <title>{`${tracker.pair} ${tracker.side} inverse trailing entry tracking`}</title>
         {[top, (top + bottom) / 2, bottom].map((lineY) => (
           <line key={lineY} className="entry-tracking-gridline" x1={left} x2={right} y1={lineY} y2={lineY} />
+        ))}
+        {minuteRanges.map((candle) => (
+          <line
+            key={candle.timestamp}
+            className="entry-tracking-minute-range"
+            x1={xForTime(candle.timestamp)}
+            x2={xForTime(candle.timestamp)}
+            y1={y(candle.high)}
+            y2={y(candle.low)}
+          >
+            <title>{`One-minute range ${formatPrice(candle.low)}–${formatPrice(candle.high)}`}</title>
+          </line>
         ))}
         <path className="entry-tracking-line entry-tracking-line--trigger" d={path('triggerValue')} />
         <path className="entry-tracking-line entry-tracking-line--best" d={path('bestValue')} />
@@ -616,19 +669,24 @@ function GlobalSignalEntryChart({
             {formatPrice(value)}
           </text>
         ))}
-        <text className="entry-tracking-axis" x={left} y="151" textAnchor="start">{formatTime(plotSamples[0].time)}</text>
-        <text className="entry-tracking-axis" x={(left + right) / 2} y="151" textAnchor="middle">{formatTime(midPoint.time)}</text>
-        <text className="entry-tracking-axis" x={right} y="151" textAnchor="end">{formatTime(plotSamples[plotSamples.length - 1].time)}</text>
+        <text className="entry-tracking-axis" x={left} y="151" textAnchor="start">{formatTimestamp(firstTime)}</text>
+        <text className="entry-tracking-axis" x={(left + right) / 2} y="151" textAnchor="middle">{formatTimestamp(midpointTime)}</text>
+        <text className="entry-tracking-axis" x={right} y="151" textAnchor="end">{formatTimestamp(lastTime)}</text>
       </svg>
       <div className="entry-tracking-legend" aria-hidden="true">
-        <span><i className="current" />Executable quote</span>
-        <span><i className="best" />Best tracked quote</span>
+        <span><i className="current" />Live executable quote</span>
+        <span><i className="minute-range" />Prior 1-minute candle range</span>
+        <span><i className="best" />Best one-minute / quote price</span>
         <span><i className="trigger" />Entry trigger</span>
       </div>
       <div className="entry-tracking-metrics">
         <div><small>Current</small><strong>{formatPrice(Number(tracker.currentPrice))}</strong></div>
-        <div><small>Best quote</small><strong>{formatPrice(Number(tracker.bestPrice))}</strong></div>
-        <div><small>Trigger</small><strong>{formatPrice(Number(tracker.triggerPrice))}</strong></div>
+        <div><small>Best tracked price</small><strong>{formatPrice(Number(tracker.bestPrice))}</strong></div>
+        <div><small>Adaptive rebound</small><strong>
+          {Number.isFinite(adaptiveDistance) && adaptiveDistance > 0
+            ? formatPrice(adaptiveDistance)
+            : '—'}
+        </strong></div>
       </div>
       <div
         className="entry-tracking-progress"
@@ -642,9 +700,15 @@ function GlobalSignalEntryChart({
       </div>
       <p className="entry-tracking-caption">
         {tracker.side === 'LONG'
-          ? 'Tracking the lowest ask; entry triggers after an upward reversal.'
-          : 'Tracking the highest bid; entry triggers after a downward reversal.'}
-        {' '}Distance: {tracker.retracementDistancePips} pips · expires {formatTime(tracker.expiresAt)}.
+          ? 'Tracking the lowest ask and completed one-minute lows; entry needs a full-range rebound and a one-minute close above the prior high.'
+          : 'Tracking the highest bid and completed one-minute highs; entry needs a full-range pullback and a one-minute close below the prior low.'}
+        {' '}Rebound distance is at least the median range of up to 20 prior one-minute candles.
+        {tracker.status === 'expired' && (tracker.fallbackEntryAttempted
+          ? ' This record used the previous timeout fallback behavior.'
+          : ' No confirmed reversal arrived before timeout, so no entry was placed.')}
+        {tracker.status === 'cancelled' && tracker.cancelReason
+          ? ` Tracking ended: ${tracker.cancelReason.replaceAll('_', ' ')}.`
+          : ''}
       </p>
     </article>
   )
@@ -920,13 +984,19 @@ export function DashboardPage() {
     },
   })
   const autoExecution = autoExecutionQuery.data
-  const activeGlobalEntryTrackers = Object.values(
-    autoExecution?.globalSignalEntryTracking ?? {},
-  ).filter((tracker) => (
-    autoExecution?.enabled === true
-    && autoExecution.workerRunning
-    && tracker.status === 'tracking'
-  ))
+  const activeGlobalEntryTrackers = useMemo(() => {
+    const records = [
+      ...Object.values(autoExecution?.globalSignalEntryTracking ?? {}),
+      ...(autoExecution?.globalSignalEntryTrackingHistory ?? []),
+    ]
+    const unique = new Map<string, GlobalSignalEntryTracking>()
+    for (const tracker of records) {
+      unique.set(`${tracker.instrument}:${tracker.signalTime}`, tracker)
+    }
+    return [...unique.values()]
+      .sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt))
+      .slice(0, 20)
+  }, [autoExecution?.globalSignalEntryTracking, autoExecution?.globalSignalEntryTrackingHistory])
   const fastTradeMutation = useMutation({
     mutationFn: setFastTrade,
     onSuccess: async () => {
@@ -1932,18 +2002,18 @@ export function DashboardPage() {
               </table>
             </div>
             {activeGlobalEntryTrackers.length > 0 && (
-              <section className="entry-tracking-section" aria-label="Global Signal live entry tracking">
+              <section className="entry-tracking-section" aria-label="Global Signal entry tracking history">
                 <div className="entry-tracking-section-heading">
                   <div>
                     <p className="eyebrow">Global Signal</p>
-                    <h4>Inverse trailing entry</h4>
+                      <h4>Inverse trailing entry history</h4>
                   </div>
-                  <span>{activeGlobalEntryTrackers.length} tracking</span>
+                    <span>{activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'tracking').length} active · {activeGlobalEntryTrackers.length} recent</span>
                 </div>
                 <div className="entry-tracking-grid" aria-live="polite">
                   {activeGlobalEntryTrackers.map((tracker) => (
                     <GlobalSignalEntryChart
-                      key={tracker.instrument}
+                        key={`${tracker.instrument}:${tracker.signalTime}`}
                       tracker={tracker}
                       now={clockNow}
                     />

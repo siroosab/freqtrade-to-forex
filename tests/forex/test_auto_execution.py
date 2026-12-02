@@ -416,6 +416,7 @@ class FakeOandaClient:
         self.open_positions: list[OandaPosition] = []
         self.open_positions_requests = 0
         self.pending_orders: list[dict] = []
+        self.order_transactions: list[dict] = []
         self.cancelled_order_ids: list[str] = []
         self.cancel_order_error: str | None = None
         self.modified_orders: list[tuple[str, dict]] = []
@@ -443,6 +444,9 @@ class FakeOandaClient:
 
     async def get_pending_orders(self) -> list[dict]:
         return self.pending_orders
+
+    async def get_order_transactions(self, *, count: int = 100) -> list[dict]:
+        return self.order_transactions[-count:]
 
     async def cancel_order(self, order_id: str) -> None:
         if self.cancel_order_error:
@@ -699,7 +703,11 @@ def test_global_signal_gap_entry_is_eligible_on_following_primary_candle() -> No
 
 
 @pytest.mark.asyncio
-async def test_global_signal_trailing_entry_waits_for_live_quote_retracement(monkeypatch) -> None:
+@pytest.mark.parametrize("scenario", ["shallow_pullback", "timeout", "replacement"])
+async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
+    monkeypatch,
+    scenario,
+) -> None:
     client = FakeOandaClient(_candles("long"))
     executor = _executor(client)
     checkpointed_tracking: dict[str, dict[str, object]] = {}
@@ -715,7 +723,6 @@ async def test_global_signal_trailing_entry_waits_for_live_quote_retracement(mon
         "globalSignalMinZoneCandles": 1,
         "globalSignalEntryMode": "trailing",
         "globalSignalEntryTrackingSeconds": 180,
-        "globalSignalEntryRetracementPips": "1",
     })
 
     class StrategyAdapter:
@@ -800,15 +807,35 @@ async def test_global_signal_trailing_entry_waits_for_live_quote_retracement(mon
 
     assert first["status"] == "entry_tracking"
     assert first["entryTracking"]["status"] == "tracking"
+    assert ("EUR_USD", "M1", 20) in client.candle_requests
     assert checkpointed_tracking["EUR_USD"]["status"] == "tracking"
     assert not executed
 
-    quotes[0] = replace(
-        quotes[0],
-        time="2026-10-13T12:00:15Z",
-        bid=Decimal("1.1001"),
-        ask=Decimal("1.1003"),
-    )
+    if scenario == "timeout":
+        tracking = executor.global_signal_entry_tracking["EUR_USD"]
+        tracking["expiresAt"] = "2020-01-01T00:00:00+00:00"
+    elif scenario == "replacement":
+        executor.entry_price_source = "order_book_level"
+        executor.global_signal_entry_tracking["EUR_USD"]["status"] = "triggered"
+        client.order_transactions.append({
+            "type": "ORDER_CANCEL",
+            "orderID": "missing-order",
+        })
+        executor.entry_retries["EUR_USD"] = {
+            "orderId": "missing-order",
+            "clientOrderId": "auto-eur-usd",
+            "side": "long",
+            "signal": "long",
+            "candleTime": "2026-10-13T12:00:00Z",
+            "row": 1,
+        }
+    elif scenario == "shallow_pullback":
+        quotes[0] = replace(
+            quotes[0],
+            time="2026-10-13T12:00:15Z",
+            bid=Decimal("1.1003"),
+            ask=Decimal("1.1005"),
+        )
     second = await executor._run_pair(
         "EUR_USD",
         "EUR/USD",
@@ -818,12 +845,35 @@ async def test_global_signal_trailing_entry_waits_for_live_quote_retracement(mon
         [],
         [],
     )
-
-    assert second["status"] == "filled"
-    assert executed["signal"] is Signal.LONG
-    assert executed["signal_price"] == "1.1003"
-    assert executed["candle_time"] == "2026-10-13T12:00:15Z"
-    assert executor.global_signal_entry_tracking["EUR_USD"]["status"] == "triggered"
+    if scenario == "replacement":
+        assert second["status"] == "filled", second
+        assert executed["signal"] is Signal.LONG
+        assert executed["signal_price"] == "1.1002"
+        assert executed["candle_time"] == "2026-10-13T12:00:00Z"
+    elif scenario == "timeout":
+        assert second["status"] == "entry_tracking_expired", second
+        assert not executed
+        assert "entry was skipped" in str(second["reason"])
+    else:
+        assert second["status"] == "entry_tracking", second
+        assert not executed
+    assert executor.global_signal_entry_tracking["EUR_USD"]["status"] == (
+        "expired"
+        if scenario == "timeout"
+        else "triggered"
+        if scenario == "replacement"
+        else "tracking"
+    )
+    if scenario == "timeout":
+        assert "fallbackEntryAttempted" not in (
+            executor.global_signal_entry_tracking["EUR_USD"]
+        )
+    if scenario == "replacement":
+        assert (
+            executor.global_signal_entry_tracking["EUR_USD"]["replacementCount"]
+            == 1
+        )
+        assert executor.entry_retries == {}
 
 
 @pytest.mark.asyncio
@@ -1484,6 +1534,81 @@ async def test_order_book_entry_reprices_every_ten_minutes_then_uses_market(
     assert client.cancelled_order_ids == ["row-order-replacement-1-replacement-2"]
     assert len(client.orders) == 2
     assert retries == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("transaction", "algorithm_version", "replacement_expected"),
+    [
+        (
+            {"type": "ORDER_CANCEL", "orderID": "missing-order"},
+            "minute-candle-v2",
+            True,
+        ),
+        (
+            {"type": "ORDER_CANCEL", "orderID": "missing-order"},
+            "minute-candle-v1",
+            False,
+        ),
+        (
+            {"type": "ORDER_FILL", "orderID": "missing-order"},
+            "minute-candle-v2",
+            False,
+        ),
+        (None, "minute-candle-v2", False),
+    ],
+)
+async def test_missing_global_signal_pending_order_replacement_requires_confirmed_cancel(
+    transaction,
+    algorithm_version,
+    replacement_expected,
+) -> None:
+    client = FakeOandaClient(_candles("long"))
+    retry = {
+        "orderId": "missing-order",
+        "clientOrderId": "auto-eur-usd",
+        "side": "long",
+        "signal": "long",
+        "candleTime": "2026-10-13T12:00:00Z",
+        "row": 1,
+    }
+    retries = {"EUR_USD": retry}
+    executor = _executor(
+        client,
+        entry_price_source="order_book_level",
+        entry_retries=retries,
+    )
+    tracker = {
+        "status": "triggered",
+        "side": "LONG",
+        "signalTime": "2026-10-13T11:45:00Z",
+        "algorithmVersion": algorithm_version,
+        "replacementCount": 0,
+    }
+    executor.global_signal_entry_tracking["EUR_USD"] = tracker
+    if transaction is not None:
+        client.order_transactions.append(transaction)
+    price = (await client.get_prices(("EUR_USD",)))[0]
+
+    result = await executor._advance_order_book_entry(
+        "EUR_USD",
+        "EUR/USD",
+        "M15",
+        price,
+        {},
+        SimpleNamespace(),
+        [],
+        retry,
+    )
+
+    assert retries == {}
+    if replacement_expected:
+        assert result is None
+        assert tracker["replacementRequested"] is True
+    else:
+        assert result is not None
+        assert result["status"] == "blocked"
+        assert tracker.get("replacementRequested") is None
 
 
 @pytest.mark.asyncio
@@ -2965,22 +3090,31 @@ def test_auto_execution_status_exposes_and_stop_clears_global_entry_tracking(
         "currentPrice": "1.1002",
         "bestPrice": "1.1002",
         "triggerPrice": "1.1012",
+        "adaptiveDistance": "0.0010",
         "pipSize": "0.0001",
-        "settingsKey": "M15|H1|normal|10|trailing|180|10",
+        "settingsKey": "M15|H1|normal|10|trailing|180|minute-candle-v1",
         "trackingSeconds": 180,
         "displayPrecision": 5,
-        "retracementDistancePips": "10",
+        "algorithmVersion": "minute-candle-v1",
+        "minuteHistory": [{"time": "2026-10-13T11:59:00Z", "high": "1.1", "low": "1.0"}],
         "samples": [{
             "time": "2026-10-13T12:00:00Z",
             "price": "1.1002",
             "bestPrice": "1.1002",
             "triggerPrice": "1.1012",
+            "adaptiveDistance": "0.0010",
         }],
+    }
+    previous_tracker = {
+        **tracker,
+        "status": "expired",
+        "fallbackEntryAttempted": True,
     }
     state_path.write_text(
         json.dumps({
             "enabled": False,
             "globalSignalEntryTracking": {"EUR_USD": tracker},
+            "globalSignalEntryTrackingHistory": [previous_tracker],
         }),
         encoding="utf-8",
     )
@@ -2996,9 +3130,17 @@ def test_auto_execution_status_exposes_and_stop_clears_global_entry_tracking(
 
     assert visible.status_code == 200
     assert visible.json()["globalSignalEntryTracking"]["EUR_USD"]["status"] == "tracking"
+    assert (
+        visible.json()["globalSignalEntryTrackingHistory"][0]["status"]
+        == "expired"
+    )
     assert stopped.status_code == 200, stopped.text
     assert cleared.status_code == 200
-    assert cleared.json()["globalSignalEntryTracking"] == {}
+    assert cleared.json()["globalSignalEntryTracking"]["EUR_USD"]["status"] == "cancelled"
+    assert (
+        cleared.json()["globalSignalEntryTracking"]["EUR_USD"]["cancelReason"]
+        == "automation_stopped"
+    )
 
 
 def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypatch) -> None:
@@ -3021,7 +3163,6 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "globalSignalMinZoneCandles": 10,
                 "globalSignalEntryMode": "trailing",
                 "globalSignalEntryTrackingSeconds": 240,
-                "globalSignalEntryRetracementPips": "2.5",
             },
         )
         invalid_timeframe = client.post(
@@ -3046,14 +3187,6 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "globalSignalEntryTrackingSeconds": 3601,
             },
         )
-        invalid_retracement = client.post(
-            "/api/v1/account/risk/config",
-            headers=headers,
-            json={
-                "pair": "EUR/USD",
-                "globalSignalEntryRetracementPips": "0",
-            },
-        )
         reloaded = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
 
     assert default.json()["supertrendTimeframe"] == "H1"
@@ -3061,7 +3194,7 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
     assert default.json()["globalSignalMinZoneCandles"] == 10
     assert default.json()["globalSignalEntryMode"] == "immediate"
     assert default.json()["globalSignalEntryTrackingSeconds"] == 180
-    assert default.json()["globalSignalEntryRetracementPips"] == "10"
+    assert "globalSignalEntryRetracementPips" not in default.json()
     assert saved.status_code == 200, saved.text
     assert saved.json()["supertrendTimeframe"] == "H12"
     assert saved.json()["globalSignalEnabled"] is True
@@ -3070,17 +3203,16 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
     assert saved.json()["globalSignalExitMode"] == "signal"
     assert saved.json()["globalSignalEntryMode"] == "trailing"
     assert saved.json()["globalSignalEntryTrackingSeconds"] == 240
-    assert saved.json()["globalSignalEntryRetracementPips"] == "2.5"
+    assert "globalSignalEntryRetracementPips" not in saved.json()
     assert invalid_timeframe.status_code == 400
     assert invalid_global_timeframe.status_code == 400
     assert invalid_tracking_duration.status_code == 400
-    assert invalid_retracement.status_code == 400
     assert reloaded.json()["supertrendTimeframe"] == "H12"
     assert reloaded.json()["globalSignalEnabled"] is True
     assert reloaded.json()["globalSignalPrimaryTimeframe"] == "M30"
     assert reloaded.json()["globalSignalEntryMode"] == "trailing"
     assert reloaded.json()["globalSignalEntryTrackingSeconds"] == 240
-    assert reloaded.json()["globalSignalEntryRetracementPips"] == "2.5"
+    assert "globalSignalEntryRetracementPips" not in reloaded.json()
 
 
 def test_broker_positions_show_the_live_trailing_stop_price(tmp_path, monkeypatch) -> None:
