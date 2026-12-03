@@ -1300,7 +1300,7 @@ export function RiskPage() {
                   ))}
                 </div>
               </fieldset>
-              {form.side === 'AUTO' && <section className="supertrend-settings" aria-label="Supertrend filter settings">
+              {form.side === 'AUTO' && !form.globalSignalEnabled && <section className="supertrend-settings" aria-label="Supertrend filter settings">
                 <div className="supertrend-settings-heading">
                   <strong>Supertrend direction filter</strong>
                   <small>Uses the standard Supertrend (ATR 10, multiplier 3). Uptrend approves LONG, downtrend approves SHORT, and unavailable warm-up history is neutral.</small>
