@@ -2180,7 +2180,7 @@ button:disabled {
 
 .entry-tracking-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
 }
 
@@ -2209,6 +2209,35 @@ button:disabled {
 
 .entry-tracking-card--cancelled {
   border-left-color: var(--terminal-muted);
+}
+
+.entry-tracking-card--tracking {
+  border-color: color-mix(in srgb, var(--terminal-accent) 70%, var(--terminal-line));
+  border-left: 4px solid var(--terminal-accent);
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--terminal-accent) 16%, transparent), transparent 62%),
+    var(--terminal-canvas);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--terminal-accent) 14%, transparent);
+}
+
+.entry-tracking-card--triggered {
+  border-color: color-mix(in srgb, var(--terminal-positive) 72%, var(--terminal-line));
+  border-left: 4px solid var(--terminal-positive);
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--terminal-positive) 12%, transparent), transparent 62%),
+    var(--terminal-canvas);
+}
+
+.entry-tracking-card--expired {
+  border-color: color-mix(in srgb, var(--terminal-warning) 72%, var(--terminal-line));
+  border-left: 4px solid var(--terminal-warning);
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--terminal-warning) 12%, transparent), transparent 62%),
+    var(--terminal-canvas);
+}
+
+.entry-tracking-card--tracking .entry-tracking-side {
+  color: var(--terminal-accent);
 }
 
 .entry-tracking-card--triggered .entry-tracking-side {
@@ -2241,6 +2270,31 @@ button:disabled {
 .entry-tracking-side {
   font-size: 0.72rem;
   font-weight: 650;
+}
+
+.entry-tracking-card--tracking .entry-tracking-side::before,
+.entry-tracking-card--triggered .entry-tracking-side::before,
+.entry-tracking-card--expired .entry-tracking-side::before {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  content: '';
+  vertical-align: 1px;
+}
+
+.entry-tracking-card--tracking .entry-tracking-side::before {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--terminal-accent) 18%, transparent);
+}
+
+.entry-tracking-card--triggered .entry-tracking-side::before {
+  border-radius: 1px;
+}
+
+.entry-tracking-card--expired .entry-tracking-side::before {
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
 }
 
 .entry-tracking-side--long {
@@ -2403,10 +2457,74 @@ button:disabled {
   line-height: 1.45;
 }
 
+.entry-tracking-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.entry-tracking-pagination button {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--terminal-line);
+  border-radius: 6px;
+  background: var(--terminal-canvas);
+  color: var(--terminal-text);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.entry-tracking-pagination button:hover:not(:disabled) {
+  border-color: var(--terminal-accent);
+  background: color-mix(in srgb, var(--terminal-accent) 10%, var(--terminal-canvas));
+}
+
+.entry-tracking-pagination button[aria-current='page'] {
+  border-color: var(--terminal-accent);
+  background: color-mix(in srgb, var(--terminal-accent) 18%, var(--terminal-canvas));
+  color: var(--terminal-accent);
+  font-weight: 700;
+}
+
+.entry-tracking-pagination button:focus-visible {
+  outline: 2px solid var(--terminal-accent);
+  outline-offset: 2px;
+}
+
+.entry-tracking-pagination button:disabled {
+  color: var(--terminal-muted);
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.entry-tracking-pagination > span {
+  padding: 0 3px;
+  color: var(--terminal-muted);
+}
+
 @media (max-width: 900px) {
+  .entry-tracking-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .trade-details-grid {
     grid-template-columns: minmax(0, 1fr);
     gap: 18px;
+  }
+
+  @media (max-width: 600px) {
+    .entry-tracking-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .entry-tracking-pagination button {
+      min-width: 36px;
+    }
   }
 
   .trade-detail-chart-block,

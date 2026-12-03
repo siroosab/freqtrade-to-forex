@@ -924,6 +924,7 @@ export function DashboardPage() {
   const [marketOpenProtectionSelected, setMarketOpenProtectionSelected] = useState<boolean | null>(null)
   const [fastTradeSelected, setFastTradeSelected] = useState<boolean | null>(null)
   const [clockNow, setClockNow] = useState(() => Date.now())
+  const [globalEntryHistoryPage, setGlobalEntryHistoryPage] = useState(1)
   const [signalQuoteChecks, setSignalQuoteChecks] = useState<Record<string, {
     signal?: string
     referencePrice?: string
@@ -986,17 +987,40 @@ export function DashboardPage() {
   const autoExecution = autoExecutionQuery.data
   const activeGlobalEntryTrackers = useMemo(() => {
     const records = [
-      ...Object.values(autoExecution?.globalSignalEntryTracking ?? {}),
       ...(autoExecution?.globalSignalEntryTrackingHistory ?? []),
+      ...Object.values(autoExecution?.globalSignalEntryTracking ?? {}),
     ]
     const unique = new Map<string, GlobalSignalEntryTracking>()
     for (const tracker of records) {
       unique.set(`${tracker.instrument}:${tracker.signalTime}`, tracker)
     }
     return [...unique.values()]
-      .sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt))
-      .slice(0, 20)
+      .sort((left, right) => {
+        const activeDifference = Number(right.status === 'tracking')
+          - Number(left.status === 'tracking')
+        if (activeDifference !== 0) return activeDifference
+        return Date.parse(right.startedAt) - Date.parse(left.startedAt)
+      })
   }, [autoExecution?.globalSignalEntryTracking, autoExecution?.globalSignalEntryTrackingHistory])
+  const globalEntryHistoryPageCount = Math.max(
+    1,
+    Math.ceil(activeGlobalEntryTrackers.length / 3),
+  )
+  const currentGlobalEntryHistoryPage = Math.min(
+    globalEntryHistoryPage,
+    globalEntryHistoryPageCount,
+  )
+  const globalEntryHistoryStart = currentGlobalEntryHistoryPage <= 4
+    ? 1
+    : Math.min(currentGlobalEntryHistoryPage - 1, globalEntryHistoryPageCount - 3)
+  const globalEntryHistoryPages = Array.from(
+    { length: Math.min(4, globalEntryHistoryPageCount - globalEntryHistoryStart + 1) },
+    (_, index) => globalEntryHistoryStart + index,
+  )
+  const visibleGlobalEntryTrackers = activeGlobalEntryTrackers.slice(
+    (currentGlobalEntryHistoryPage - 1) * 3,
+    currentGlobalEntryHistoryPage * 3,
+  )
   const fastTradeMutation = useMutation({
     mutationFn: setFastTrade,
     onSuccess: async () => {
@@ -2008,17 +2032,78 @@ export function DashboardPage() {
                     <p className="eyebrow">Global Signal</p>
                       <h4>Inverse trailing entry history</h4>
                   </div>
-                    <span>{activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'tracking').length} active · {activeGlobalEntryTrackers.length} recent</span>
+                    <span>{activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'tracking').length} active · {activeGlobalEntryTrackers.length} total</span>
                 </div>
                 <div className="entry-tracking-grid" aria-live="polite">
-                  {activeGlobalEntryTrackers.map((tracker) => (
+                  {visibleGlobalEntryTrackers.map((tracker) => (
                     <GlobalSignalEntryChart
-                        key={`${tracker.instrument}:${tracker.signalTime}`}
+                      key={`${tracker.instrument}:${tracker.signalTime}`}
                       tracker={tracker}
                       now={clockNow}
                     />
                   ))}
                 </div>
+                {globalEntryHistoryPageCount > 1 && (
+                  <nav className="entry-tracking-pagination" aria-label="Inverse trailing history pages">
+                    <button
+                      type="button"
+                      onClick={() => setGlobalEntryHistoryPage(
+                        Math.max(1, currentGlobalEntryHistoryPage - 1),
+                      )}
+                      disabled={currentGlobalEntryHistoryPage === 1}
+                    >
+                      Previous
+                    </button>
+                    {globalEntryHistoryStart > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          aria-label="Page 1"
+                          onClick={() => setGlobalEntryHistoryPage(1)}
+                        >
+                          1
+                        </button>
+                        {globalEntryHistoryStart > 2 && <span aria-hidden="true">…</span>}
+                      </>
+                    )}
+                    {globalEntryHistoryPages.map((page) => (
+                      <button
+                        key={page}
+                        type="button"
+                        aria-label={`Page ${page}`}
+                        aria-current={page === currentGlobalEntryHistoryPage ? 'page' : undefined}
+                        onClick={() => setGlobalEntryHistoryPage(page)}
+                      >
+                        {page}
+                      </button>
+                    ))}
+                    {globalEntryHistoryPages[globalEntryHistoryPages.length - 1]
+                      < globalEntryHistoryPageCount && (
+                      <>
+                        <span aria-hidden="true">…</span>
+                        <button
+                          type="button"
+                          aria-label={`Page ${globalEntryHistoryPageCount}`}
+                          onClick={() => setGlobalEntryHistoryPage(globalEntryHistoryPageCount)}
+                        >
+                          {globalEntryHistoryPageCount}
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setGlobalEntryHistoryPage(
+                        Math.min(
+                          globalEntryHistoryPageCount,
+                          currentGlobalEntryHistoryPage + 1,
+                        ),
+                      )}
+                      disabled={currentGlobalEntryHistoryPage === globalEntryHistoryPageCount}
+                    >
+                      Next
+                    </button>
+                  </nav>
+                )}
               </section>
             )}
           </div>
