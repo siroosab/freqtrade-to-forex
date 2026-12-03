@@ -135,9 +135,9 @@ def test_global_signal_settings_have_safe_defaults() -> None:
         "primary_timeframe": "M15",
         "auxiliary_timeframe": "H1",
         "exit_mode": "normal",
-        "min_zone_candles": 10,
-        "entry_mode": "immediate",
-        "entry_tracking_seconds": 600,
+        "min_zone_candles": 15,
+        "entry_mode": "trailing",
+        "entry_tracking_seconds": 900,
     }
 
 

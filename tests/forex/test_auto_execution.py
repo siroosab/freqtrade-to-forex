@@ -3362,9 +3362,9 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
 
     assert default.json()["supertrendTimeframe"] == "H1"
     assert default.json()["globalSignalEnabled"] is False
-    assert default.json()["globalSignalMinZoneCandles"] == 10
-    assert default.json()["globalSignalEntryMode"] == "immediate"
-    assert default.json()["globalSignalEntryTrackingSeconds"] == 600
+    assert default.json()["globalSignalMinZoneCandles"] == 15
+    assert default.json()["globalSignalEntryMode"] == "trailing"
+    assert default.json()["globalSignalEntryTrackingSeconds"] == 900
     assert "globalSignalEntryRetracementPips" not in default.json()
     assert saved.status_code == 200, saved.text
     assert saved.json()["supertrendTimeframe"] == "H12"

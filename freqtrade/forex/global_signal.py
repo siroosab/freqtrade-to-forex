@@ -18,9 +18,9 @@ GLOBAL_SIGNAL_DEFAULTS = {
     "globalSignalPrimaryTimeframe": "M15",
     "globalSignalAuxiliaryTimeframe": "H1",
     "globalSignalExitMode": "normal",
-    "globalSignalMinZoneCandles": 10,
-    "globalSignalEntryMode": "immediate",
-    "globalSignalEntryTrackingSeconds": 600,
+    "globalSignalMinZoneCandles": 15,
+    "globalSignalEntryMode": "trailing",
+    "globalSignalEntryTrackingSeconds": 900,
 }
 GLOBAL_SIGNAL_MIN_ZONE_CANDLES = 1000
 GLOBAL_SIGNAL_MIN_ENTRY_TRACKING_SECONDS = 15

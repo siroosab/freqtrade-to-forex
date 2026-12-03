@@ -213,11 +213,22 @@ export function RiskPage() {
     && revision.strategyClass === pairStrategy
     && normalizeTimeframe(revision.timeframe) === normalizeTimeframe(pairTimeframe ?? ''))
   const approvedHyperopt = revisionMatches && revision ? revision.hyperopt ?? null : null
+  const configQuery = useQuery({ queryKey: ['risk-config', selectedPair], queryFn: () => getRiskConfig(selectedPair), enabled: Boolean(selectedPair) })
+  const [formDrafts, setFormDrafts] = useState<Record<string, RiskConfig>>({})
+  const pairConfig = configQuery.data?.pair.replace('_', '/').toUpperCase() === selectedPair.toUpperCase()
+    ? configQuery.data
+    : null
+  const form = formDrafts[selectedPair] ?? pairConfig
+  const update = <Key extends keyof RiskConfig,>(key: Key, value: RiskConfig[Key]) => setFormDrafts((current) => {
+    const config = current[selectedPair] ?? form ?? configQuery.data
+    return config ? { ...current, [selectedPair]: { ...config, [key]: value } } : current
+  })
   const [timeframeOverride, setTimeframeOverride] = useState<string | null>(null)
   const timeframe = timeframeOverride
-    ?? chartTimeframeFromStrategy(pairTimeframe, 'M15')
+    ?? (form?.globalSignalEnabled
+      ? form.globalSignalPrimaryTimeframe
+      : chartTimeframeFromStrategy(pairTimeframe, 'M15'))
   const [countMultiplier, setCountMultiplier] = useState(1)
-  const configQuery = useQuery({ queryKey: ['risk-config', selectedPair], queryFn: () => getRiskConfig(selectedPair), enabled: Boolean(selectedPair) })
   const chartQuery = useQuery({
     queryKey: ['risk-chart', selectedPair, timeframe, countMultiplier],
     queryFn: () => getOrdersChart(selectedPair, timeframe, chartCandleCount(countMultiplier)),
@@ -245,7 +256,6 @@ export function RiskPage() {
     refetchInterval: 3000,
     retry: false,
   })
-  const [formDrafts, setFormDrafts] = useState<Record<string, RiskConfig>>({})
   const [portfolioControlsExpanded, setPortfolioControlsExpanded] = useState(false)
   const saveMutation = useMutation({
     mutationFn: saveRiskConfig,
@@ -309,15 +319,6 @@ export function RiskPage() {
     kind: 'protection' | 'average'
   } | null>(null)
 
-  const pairConfig = configQuery.data?.pair.replace('_', '/').toUpperCase() === selectedPair.toUpperCase()
-    ? configQuery.data
-    : null
-  const rawForm = formDrafts[selectedPair] ?? pairConfig
-  const form = rawForm
-  const update = <Key extends keyof RiskConfig,>(key: Key, value: RiskConfig[Key]) => setFormDrafts((current) => {
-    const config = current[selectedPair] ?? form ?? configQuery.data
-    return config ? { ...current, [selectedPair]: { ...config, [key]: value } } : current
-  })
   const supertrendTimeframe = form?.supertrendTimeframe ?? 'H1'
   const analysisPrimaryTimeframe = form?.globalSignalEnabled
     ? form.globalSignalPrimaryTimeframe
@@ -1335,7 +1336,10 @@ export function RiskPage() {
                   <input
                     type="checkbox"
                     checked={form.globalSignalEnabled}
-                    onChange={(event) => update('globalSignalEnabled', event.target.checked)}
+                    onChange={(event) => {
+                      setTimeframeOverride(null)
+                      update('globalSignalEnabled', event.target.checked)
+                    }}
                   />
                   <span>{form.globalSignalEnabled ? 'Enabled' : 'Off'}</span>
                 </label>
@@ -1348,6 +1352,7 @@ export function RiskPage() {
                       value={form.globalSignalPrimaryTimeframe}
                       onChange={(event) => {
                         const nextTimeframe = event.target.value as RiskConfig['supertrendTimeframe']
+                        setTimeframeOverride(null)
                         update('globalSignalPrimaryTimeframe', nextTimeframe)
                         if (
                           GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalAuxiliaryTimeframe]
