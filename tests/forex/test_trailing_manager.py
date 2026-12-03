@@ -1,12 +1,14 @@
+from dataclasses import replace
 from decimal import Decimal
 
 import pandas as pd
 import pytest
 
-from freqtrade.forex.models import OandaInstrument, OandaPrice
+from freqtrade.forex.models import OandaCandle, OandaInstrument, OandaPrice
 from freqtrade.forex.trailing_manager import (
     adaptive_trailing_distance,
     analyze_swing_structure,
+    automatic_trailing_parameters,
     best_favorable_price,
     favorable_profit_pips,
     global_stop_loss_extension_price,
@@ -190,6 +192,82 @@ def test_trailing_profile_decays_activation_and_gap_together_to_breakeven() -> N
     assert cycle_end.gap_pips == Decimal(0)
     assert after_cycle.activation_offset_pips == Decimal(0)
     assert after_cycle.gap_pips == Decimal(0)
+
+
+def test_automatic_trailing_parameters_use_completed_candles_and_pair_pip_size(
+    instrument: OandaInstrument,
+) -> None:
+    def candles(range_size: str, complete: bool = True) -> list[OandaCandle]:
+        half_range = Decimal(range_size) / Decimal(2)
+        return [
+            OandaCandle(
+                time=f"2026-01-{index + 1:02d}T00:00:00Z",
+                complete=complete,
+                open=Decimal(1),
+                high=Decimal(1) + half_range,
+                low=Decimal(1) - half_range,
+                close=Decimal(1),
+                volume=1,
+            )
+            for index in range(15)
+        ]
+
+    profile = automatic_trailing_parameters(
+        candles("0.002"),
+        candles("0.010"),
+        candles("0.050"),
+        instrument,
+    )
+
+    assert profile.activation_offset_pips == Decimal("100.0")
+    assert profile.initial_gap_pips == Decimal("40.0")
+    assert profile.cycle_minutes == 300
+    assert profile.completed_m5_candles == 15
+    assert profile.completed_h1_candles == 15
+    assert profile.completed_d1_candles == 15
+
+    jpy_instrument = OandaInstrument(
+        name="HKD_JPY",
+        display_name="HKD/JPY",
+        pip_location=-2,
+        display_precision=3,
+        trade_units_precision=0,
+        minimum_trade_size=Decimal(1),
+        minimum_trailing_stop_distance=Decimal("0.02"),
+    )
+    jpy_profile = automatic_trailing_parameters(
+        candles("0.002"),
+        candles("0.010"),
+        candles("0.050"),
+        jpy_instrument,
+    )
+    assert jpy_profile.activation_offset_pips == Decimal("1.0")
+    assert jpy_profile.initial_gap_pips == Decimal("2.0")
+
+    capped_profile = automatic_trailing_parameters(
+        candles("0.002"),
+        candles("0.010"),
+        candles("0.050"),
+        replace(instrument, maximum_trailing_stop_distance=Decimal("0.0003")),
+    )
+    assert capped_profile.initial_gap_pips == Decimal("3.0")
+
+
+def test_automatic_trailing_parameters_require_completed_atr_history(
+    instrument: OandaInstrument,
+) -> None:
+    candle = OandaCandle(
+        time="2026-01-01T00:00:00Z",
+        complete=True,
+        open=Decimal(1),
+        high=Decimal("1.01"),
+        low=Decimal("0.99"),
+        close=Decimal(1),
+        volume=1,
+    )
+
+    with pytest.raises(ValueError, match="at least 15 completed candles"):
+        automatic_trailing_parameters([candle] * 14, [candle] * 15, [candle] * 15, instrument)
 
 
 @pytest.mark.parametrize(

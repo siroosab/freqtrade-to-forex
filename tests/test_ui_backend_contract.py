@@ -1560,6 +1560,125 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
     assert restored_eur.json()["supertrendTimeframe"] == "H4"
 
 
+def test_pair_trailing_mode_persists_activation_time_without_exposing_it(
+    tmp_path,
+    monkeypatch,
+):
+    risk_path = tmp_path / "risk-config.json"
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
+
+    with TestClient(create_app(tmp_path / "trailing-mode.sqlite")) as client:
+        default = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+        automatic = client.post(
+            "/api/v1/account/risk/config",
+            headers=_auth_headers(client),
+            json={"pair": "EUR/USD", "trailingParameterMode": "automatic"},
+        )
+        persisted = json.loads(risk_path.read_text(encoding="utf-8"))
+        invalid = client.post(
+            "/api/v1/account/risk/config",
+            headers=_auth_headers(client),
+            json={"pair": "EUR/USD", "trailingParameterMode": "adaptive"},
+        )
+        malformed = client.post(
+            "/api/v1/account/risk/config",
+            headers=_auth_headers(client),
+            json={"pair": "EUR/USD", "trailingParameterMode": []},
+        )
+
+    with TestClient(create_app(tmp_path / "trailing-mode-restarted.sqlite")) as restarted:
+        restored = restarted.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+        manual = restarted.post(
+            "/api/v1/account/risk/config",
+            headers=_auth_headers(restarted),
+            json={"pair": "EUR/USD", "trailingParameterMode": "manual"},
+        )
+        persisted_manual = json.loads(risk_path.read_text(encoding="utf-8"))
+
+    assert default.json()["trailingParameterMode"] == "manual"
+    assert automatic.status_code == 200
+    assert automatic.json()["trailingParameterMode"] == "automatic"
+    assert "trailingAutoEnabledAt" not in automatic.json()
+    assert persisted["EUR/USD"]["trailingParameterMode"] == "automatic"
+    assert persisted["EUR/USD"]["trailingAutoEnabledAt"]
+    assert invalid.status_code == 400
+    assert malformed.status_code == 400
+    assert restored.json()["trailingParameterMode"] == "automatic"
+    assert manual.json()["trailingParameterMode"] == "manual"
+    assert "trailingAutoEnabledAt" not in persisted_manual["EUR/USD"]
+
+
+def test_automatic_trailing_preview_requires_session_and_returns_pair_values(
+    tmp_path,
+    monkeypatch,
+):
+    class FakeClient:
+        def __init__(self, token, account_id, environment):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def get_instruments(self, instruments):
+            return [
+                OandaInstrument(
+                    name="EUR_USD",
+                    display_name="EUR/USD",
+                    pip_location=-4,
+                    display_precision=5,
+                    trade_units_precision=0,
+                    minimum_trade_size=Decimal(1),
+                    minimum_trailing_stop_distance=Decimal("0.0002"),
+                )
+            ]
+
+        async def get_candles(self, instrument, granularity, *, count):
+            range_size = {
+                "M5": Decimal("0.002"),
+                "H1": Decimal("0.010"),
+                "D": Decimal("0.050"),
+            }[granularity]
+            half_range = range_size / Decimal(2)
+            return [
+                SimpleNamespace(
+                    time=f"{index:02}",
+                    complete=True,
+                    high=Decimal(1) + half_range,
+                    low=Decimal(1) - half_range,
+                    close=Decimal(1),
+                )
+                for index in range(15)
+            ]
+
+    monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaSettings.from_environment",
+        lambda: SimpleNamespace(
+            token="token",
+            account_id="account",
+            environment="practice",
+        ),
+    )
+    with TestClient(create_app(tmp_path / "trailing-preview.sqlite")) as client:
+        unauthenticated = client.get(
+            "/api/v1/account/risk/trailing-preview?pair=EUR%2FUSD"
+        )
+        response = client.get(
+            "/api/v1/account/risk/trailing-preview?pair=EUR%2FUSD",
+            headers=_auth_headers(client),
+        )
+
+    assert unauthenticated.status_code == 401
+    assert response.status_code == 200, response.text
+    assert response.json()["activationOffsetPips"] == "100.0"
+    assert response.json()["initialGapPips"] == "40.0"
+    assert response.json()["cycleMinutes"] == 300
+    assert response.json()["completedM5Candles"] == 15
+
+
 def test_risk_default_side_allows_entries_and_preserves_operator_pause(tmp_path, monkeypatch):
     risk_path = tmp_path / "risk-config.json"
     risk_path.write_text(
@@ -3606,6 +3725,178 @@ def test_account_trailing_monitor_manages_manual_automatic_and_external_trades(
     assert "GBP_USD" in trailing_app.state.trailing_management_status[
         "missing-market-data"
     ]["error"]
+
+
+def test_automatic_trailing_snapshots_only_trades_opened_after_pair_activation(
+    monkeypatch,
+    tmp_path,
+):
+    now = datetime.now(UTC)
+    enabled_at = now - timedelta(minutes=20)
+    old_trade_open = now - timedelta(minutes=30)
+    new_trade_open = now - timedelta(minutes=10)
+    trades = [
+        {
+            "id": "already-open",
+            "instrument": "EUR_USD",
+            "currentUnits": "1000",
+            "price": "1.1000",
+            "unrealizedPL": "3",
+            "openTime": old_trade_open.isoformat(),
+        },
+        {
+            "id": "opened-after-activation",
+            "instrument": "EUR_USD",
+            "currentUnits": "1000",
+            "price": "1.1000",
+            "unrealizedPL": "3",
+            "openTime": new_trade_open.isoformat(),
+        },
+    ]
+    profile_candle_requests = []
+
+    class FakeClient:
+        def __init__(self, token, account_id, environment):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def get_open_trades(self):
+            return trades
+
+        async def get_prices(self, instruments):
+            return [
+                SimpleNamespace(
+                    instrument="EUR_USD",
+                    time=now.isoformat(),
+                    bid=Decimal("1.1003"),
+                    ask=Decimal("1.1005"),
+                    spread=Decimal("0.0002"),
+                    tradeable=True,
+                )
+            ]
+
+        async def get_instruments(self, instruments):
+            return [
+                OandaInstrument.from_payload(
+                    {
+                        "name": "EUR_USD",
+                        "pipLocation": -4,
+                        "displayPrecision": 5,
+                        "tradeUnitsPrecision": 0,
+                        "minimumTradeSize": "1",
+                        "minimumTrailingStopDistance": "0.0002",
+                    }
+                )
+            ]
+
+        async def get_candles(
+            self,
+            instrument,
+            granularity,
+            *,
+            count=None,
+            from_time=None,
+            to_time=None,
+            price="M",
+        ):
+            if count == 31:
+                profile_candle_requests.append(granularity)
+                range_size = {
+                    "M5": Decimal("0.0002"),
+                    "H1": Decimal("0.0010"),
+                    "D": Decimal("0.0050"),
+                }[granularity]
+                half_range = range_size / Decimal(2)
+                return [
+                    SimpleNamespace(
+                        time=f"{index:02}",
+                        complete=True,
+                        high=Decimal(1) + half_range,
+                        low=Decimal(1) - half_range,
+                        close=Decimal(1),
+                    )
+                    for index in range(15)
+                ]
+            return [
+                SimpleNamespace(
+                    time=now.isoformat(),
+                    complete=True,
+                    high=Decimal("1.1010"),
+                    low=Decimal("1.0999"),
+                    close=Decimal("1.1001"),
+                )
+            ]
+
+        async def modify_trade_orders(
+            self,
+            trade_id,
+            *,
+            stop_loss_price=None,
+            take_profit_price=None,
+            trailing_stop_loss_distance=None,
+            instrument=None,
+        ):
+            return {"lastTransactionID": f"trailing-{trade_id}"}
+
+    risk_path = tmp_path / "risk-config.json"
+    risk_path.write_text(
+        json.dumps(
+            {
+                "EUR/USD": {
+                    "pair": "EUR/USD",
+                    "trailingParameterMode": "automatic",
+                    "trailingAutoEnabledAt": enabled_at.isoformat(),
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    portfolio_path = tmp_path / "portfolio-trailing.json"
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(portfolio_path))
+    monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaSettings.from_environment",
+        lambda: SimpleNamespace(
+            token="token",
+            account_id="account",
+            environment=SimpleNamespace(value="practice"),
+        ),
+    )
+
+    trailing_app = create_app(tmp_path / "automatic-trailing-snapshot.sqlite")
+    with TestClient(trailing_app):
+        deadline = time.monotonic() + 3
+        while (
+            "opened-after-activation"
+            not in trailing_app.state.trailing_direction_state["trades"]
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.01)
+
+    stored_trades = trailing_app.state.trailing_direction_state["trades"]
+    assert "automaticTrailingParameters" not in stored_trades["already-open"]
+    snapshot = stored_trades["opened-after-activation"]["automaticTrailingParameters"]
+    assert snapshot["activationOffsetPips"] == "10.0"
+    assert snapshot["initialGapPips"] == "4.0"
+    assert snapshot["cycleMinutes"] == 300
+    assert profile_candle_requests == ["M5", "H1", "D"]
+    persisted_state = json.loads(
+        portfolio_path.with_name("trailing-direction-state.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert (
+        persisted_state["trades"]["opened-after-activation"][
+            "automaticTrailingParameters"
+        ]
+        == snapshot
+    )
 
 
 @pytest.mark.parametrize(

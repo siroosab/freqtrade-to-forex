@@ -6,6 +6,7 @@ import { chartCandleCount, chartTimeframeFromStrategy } from '../components/char
 import {
   applyBrokerRiskProtection,
   createAverageEntryOrder,
+  getAutomaticTrailingPreview,
   getBrokerPositions,
   getMarketQuote,
   getRiskStopPreview,
@@ -249,6 +250,14 @@ export function RiskPage() {
     refetchInterval: 60000,
     retry: false,
     enabled: Boolean(selectedPair),
+  })
+  const automaticTrailingPreviewQuery = useQuery({
+    queryKey: ['automatic-trailing-preview', selectedPair],
+    queryFn: () => getAutomaticTrailingPreview(selectedPair),
+    staleTime: 30000,
+    refetchInterval: 60000,
+    retry: false,
+    enabled: Boolean(selectedPair && form?.trailingParameterMode === 'automatic'),
   })
   const positionsQuery = useQuery({
     queryKey: ['broker-positions'],
@@ -1323,6 +1332,67 @@ export function RiskPage() {
                 {supertrendSettingsUnsaved && <small className="supertrend-unsaved" role="status">Supertrend timeframe is not saved yet. Save the Risk policy to apply it to automatic entries.</small>}
               </section>}
             </div>
+            <section className="risk-trailing-profile-panel" aria-label={`${selectedPair} trailing profile`}>
+              <div className="risk-trailing-profile-heading">
+                <div>
+                  <strong>Trailing distance time cycle · {selectedPair}</strong>
+                  <small>Select account-wide manual values or a per-pair automatic profile.</small>
+                </div>
+                <label className="risk-trailing-profile-mode">
+                  <span>Parameter mode</span>
+                  <select
+                    aria-label={`${selectedPair} trailing parameter mode`}
+                    value={form.trailingParameterMode}
+                    onChange={(event) => update(
+                      'trailingParameterMode',
+                      event.target.value as RiskConfig['trailingParameterMode'],
+                    )}
+                  >
+                    <option value="manual">Manual · account-wide values</option>
+                    <option value="automatic">Automatic · this pair</option>
+                  </select>
+                </label>
+              </div>
+              {form.trailingParameterMode === 'automatic' && <>
+                {automaticTrailingPreviewQuery.isLoading && <p className="risk-helper" role="status">Loading completed M5, H1 and D1 candles for this pair…</p>}
+                {automaticTrailingPreviewQuery.isError && <p className="risk-preview-warning" role="alert">
+                  {automaticTrailingPreviewQuery.error instanceof Error
+                    ? automaticTrailingPreviewQuery.error.message
+                    : 'Automatic trailing preview is unavailable.'}
+                  {' '}
+                  <button
+                    type="button"
+                    className="risk-action-button"
+                    onClick={() => void automaticTrailingPreviewQuery.refetch()}
+                    disabled={automaticTrailingPreviewQuery.isFetching}
+                  >
+                    {automaticTrailingPreviewQuery.isFetching ? 'Retrying…' : 'Retry preview'}
+                  </button>
+                </p>}
+                {automaticTrailingPreviewQuery.data && <dl className="risk-trailing-profile-values">
+                  <div><dt>Trailing activation offset</dt><dd>{Number(automaticTrailingPreviewQuery.data.activationOffsetPips).toFixed(1)} pips</dd></div>
+                  <div><dt>Initial trailing gap (base)</dt><dd>{Number(automaticTrailingPreviewQuery.data.initialGapPips).toFixed(1)} pips</dd></div>
+                  <div><dt>Trailing distance time cycle</dt><dd>{automaticTrailingPreviewQuery.data.cycleMinutes} min</dd></div>
+                </dl>}
+                {automaticTrailingPreviewQuery.data && <p className="risk-field-help">
+                  ATR(14) inputs in quote-price units: M5 {Number(automaticTrailingPreviewQuery.data.atrM5).toPrecision(5)},
+                  H1 {Number(automaticTrailingPreviewQuery.data.atrH1).toPrecision(5)},
+                  D1 {Number(automaticTrailingPreviewQuery.data.atrD1).toPrecision(5)} · pip size {automaticTrailingPreviewQuery.data.pipSize}.
+                </p>}
+                <p className="risk-field-help">
+                  Heuristic, not backtested or a profitability guarantee: activation = 1× H1 ATR(14);
+                  initial gap = 2× M5 ATR(14), bounded by OANDA’s reported minimum and maximum trailing distances;
+                  cycle = D1 ATR(14) ÷ H1 ATR(14) × 60, rounded to 15-minute steps and bounded to 15–4320 minutes.
+                  The gap is a base parameter; the existing adaptive ATR, profit-lock and broker-distance rules still determine the submitted stop distance.
+                  Values are captured once on the first successful monitor cycle after a new trade opens,
+                  when required completed candles are available, and persist across restarts.
+                  Trades already open when Automatic is enabled keep their existing settings. Save the risk policy to apply this mode.
+                </p>
+              </>}
+              {form.trailingParameterMode === 'manual' && <p className="risk-field-help">
+                Uses the account-wide manual activation offset, initial gap and time cycle configured in Portfolio risk.
+              </p>}
+            </section>
             <section
               className={`global-signal-panel${form.globalSignalEnabled ? ' is-enabled' : ''}`}
               aria-label="Global Signal settings"

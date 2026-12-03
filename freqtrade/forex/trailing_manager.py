@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, Decimal, InvalidOperation
-from typing import Any
+from decimal import (
+    ROUND_CEILING,
+    ROUND_DOWN,
+    ROUND_FLOOR,
+    ROUND_HALF_UP,
+    Decimal,
+    InvalidOperation,
+)
+from typing import Any, Sequence
 
 import pandas as pd
 
-from freqtrade.forex.models import OandaInstrument, OandaPrice
+from freqtrade.forex.models import OandaCandle, OandaInstrument, OandaPrice
 
 
 @dataclass(frozen=True)
@@ -17,6 +24,19 @@ class TrailingProfile:
     activation_offset_pips: Decimal
     gap_pips: Decimal
     time_multiplier: Decimal
+
+
+@dataclass(frozen=True)
+class AutomaticTrailingParameters:
+    activation_offset_pips: Decimal
+    initial_gap_pips: Decimal
+    cycle_minutes: int
+    atr_m5: Decimal
+    atr_h1: Decimal
+    atr_d1: Decimal
+    completed_m5_candles: int
+    completed_h1_candles: int
+    completed_d1_candles: int
 
 
 @dataclass(frozen=True)
@@ -181,6 +201,108 @@ def trailing_profile(
         activation_offset_pips=activation_offset_pips * multiplier,
         gap_pips=gap_pips * multiplier,
         time_multiplier=multiplier,
+    )
+
+
+def _completed_atr(
+    candles: Sequence[OandaCandle],
+    period: int = 14,
+) -> tuple[Decimal, int]:
+    completed = sorted(
+        (candle for candle in candles if bool(candle.complete)),
+        key=lambda candle: candle.time,
+    )
+    if len(completed) < period + 1:
+        raise ValueError(
+            f"Automatic trailing needs at least {period + 1} completed candles"
+        )
+
+    true_ranges: list[Decimal] = []
+    previous_close: Decimal | None = None
+    for candle in completed:
+        high = Decimal(str(candle.high))
+        low = Decimal(str(candle.low))
+        close = Decimal(str(candle.close))
+        if (
+            not high.is_finite()
+            or not low.is_finite()
+            or not close.is_finite()
+            or low <= 0
+            or high < low
+            or not low <= close <= high
+            or close <= 0
+        ):
+            raise ValueError("Automatic trailing received invalid candle prices")
+        if previous_close is not None:
+            true_ranges.append(
+                max(high - low, abs(high - previous_close), abs(low - previous_close))
+            )
+        previous_close = close
+
+    if len(true_ranges) < period:
+        raise ValueError("Automatic trailing has insufficient ATR history")
+    atr = sum(true_ranges[:period], Decimal(0)) / Decimal(period)
+    for true_range in true_ranges[period:]:
+        atr = (atr * Decimal(period - 1) + true_range) / Decimal(period)
+    if not atr.is_finite() or atr <= 0:
+        raise ValueError("Automatic trailing ATR must be finite and positive")
+    return atr, len(completed)
+
+
+def automatic_trailing_parameters(
+    m5_candles: Sequence[OandaCandle],
+    h1_candles: Sequence[OandaCandle],
+    d1_candles: Sequence[OandaCandle],
+    instrument: OandaInstrument,
+) -> AutomaticTrailingParameters:
+    if not instrument.pip_size.is_finite() or instrument.pip_size <= 0:
+        raise ValueError("Automatic trailing requires valid instrument pip metadata")
+
+    atr_m5, completed_m5 = _completed_atr(m5_candles)
+    atr_h1, completed_h1 = _completed_atr(h1_candles)
+    atr_d1, completed_d1 = _completed_atr(d1_candles)
+    pip_size = instrument.pip_size
+    one_tenth_pip = Decimal("0.1")
+    activation_offset = (atr_h1 / pip_size).quantize(
+        one_tenth_pip,
+        rounding=ROUND_CEILING,
+    )
+    minimum_gap = minimum_trailing_stop_distance(instrument)
+    maximum_pips = Decimal(10000)
+    minimum_gap_pips = minimum_gap / pip_size
+    if minimum_gap_pips > maximum_pips:
+        raise ValueError("OANDA minimum trailing distance exceeds the supported pip range")
+    initial_gap = max(atr_m5 * Decimal(2), minimum_gap) / pip_size
+    initial_gap = initial_gap.quantize(one_tenth_pip, rounding=ROUND_CEILING)
+    if instrument.maximum_trailing_stop_distance is not None:
+        precision_step = Decimal(1).scaleb(-instrument.display_precision)
+        maximum_distance = instrument.maximum_trailing_stop_distance.quantize(
+            precision_step,
+            rounding=ROUND_DOWN,
+        )
+        maximum_gap = maximum_distance / pip_size
+        if maximum_gap < minimum_gap_pips:
+            raise ValueError("OANDA trailing-distance limits are inconsistent")
+        initial_gap = min(initial_gap, maximum_gap)
+    activation_offset = min(activation_offset, maximum_pips)
+    initial_gap = min(initial_gap, maximum_pips)
+
+    raw_cycle = atr_d1 / atr_h1 * Decimal(60)
+    rounded_cycle = (
+        (raw_cycle / Decimal(15)).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+        * Decimal(15)
+    )
+    cycle_minutes = int(min(max(rounded_cycle, Decimal(15)), Decimal(4320)))
+    return AutomaticTrailingParameters(
+        activation_offset_pips=activation_offset,
+        initial_gap_pips=initial_gap,
+        cycle_minutes=cycle_minutes,
+        atr_m5=atr_m5,
+        atr_h1=atr_h1,
+        atr_d1=atr_d1,
+        completed_m5_candles=completed_m5,
+        completed_h1_candles=completed_h1,
+        completed_d1_candles=completed_d1,
     )
 
 

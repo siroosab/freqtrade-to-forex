@@ -19,6 +19,7 @@ export type RiskConfig = {
   maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'
   side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE' | 'AUTO'
   supertrendTimeframe: 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M'
+  trailingParameterMode: 'manual' | 'automatic'
   globalSignalEnabled: boolean
   globalSignalPrimaryTimeframe: RiskConfig['supertrendTimeframe']
   globalSignalAuxiliaryTimeframe: RiskConfig['supertrendTimeframe']
@@ -98,6 +99,19 @@ export type RiskStopPreview = {
   units: string
   sizingStatus: 'sized' | 'below_minimum_trade_size'
   completedDailyCandles: number
+}
+export type AutomaticTrailingPreview = {
+  pair: string
+  activationOffsetPips: string
+  initialGapPips: string
+  cycleMinutes: number
+  atrM5: string
+  atrH1: string
+  atrD1: string
+  pipSize: string
+  completedM5Candles: number
+  completedH1Candles: number
+  completedD1Candles: number
 }
 export type TrailingRecoveryStatus = {
   status: 'starting' | 'waiting_market' | 'waiting_pair' | 'monitoring' | 'extended' | 'completed' | 'closed' | 'failed' | 'interrupted'
@@ -1232,6 +1246,19 @@ export async function getRiskStopPreview(
     throw new Error(`Risk preview unavailable: ${detail}`)
   }
   return response.json() as Promise<RiskStopPreview>
+}
+
+export async function getAutomaticTrailingPreview(
+  pair: string,
+): Promise<AutomaticTrailingPreview> {
+  const query = new URLSearchParams({ pair })
+  const response = await fetch(buildApiUrl(`/api/v1/account/risk/trailing-preview?${query}`))
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`
+    try { detail = ((await response.json()) as { detail?: string }).detail ?? detail } catch { /* status is enough */ }
+    throw new Error(`Automatic trailing preview unavailable: ${detail}`)
+  }
+  return response.json() as Promise<AutomaticTrailingPreview>
 }
 
 export async function getBrokerPositions(): Promise<BrokerPositions> {

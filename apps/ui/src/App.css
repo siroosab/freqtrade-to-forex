@@ -905,6 +905,82 @@
   gap: 12px;
 }
 
+.risk-trailing-profile-panel {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.42);
+}
+
+.risk-trailing-profile-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.risk-trailing-profile-heading > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.risk-trailing-profile-heading strong {
+  color: #e2e8f0;
+  font-size: 0.86rem;
+}
+
+.risk-trailing-profile-heading small {
+  color: #a7b3c5;
+  font-size: 0.74rem;
+  line-height: 1.5;
+}
+
+.risk-trailing-profile-mode {
+  display: grid;
+  gap: 5px;
+  min-width: min(100%, 250px);
+  color: #cbd5e1;
+  font-size: 0.74rem;
+}
+
+.risk-trailing-profile-mode select {
+  min-height: 40px;
+}
+
+.risk-trailing-profile-values {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.risk-trailing-profile-values > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(56, 189, 248, 0.18);
+  border-radius: 10px;
+  background: rgba(8, 47, 73, 0.18);
+}
+
+.risk-trailing-profile-values dt {
+  color: #a7b3c5;
+  font-size: 0.7rem;
+}
+
+.risk-trailing-profile-values dd {
+  margin: 0;
+  color: #bae6fd;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
 .global-signal-panel {
   display: grid;
   grid-column: 1 / -1;
@@ -925,6 +1001,20 @@
   background:
     linear-gradient(105deg, rgba(6, 78, 59, 0.3), transparent 58%),
     rgba(2, 12, 12, 0.42);
+}
+
+@media (max-width: 560px) {
+  .risk-trailing-profile-heading {
+    flex-direction: column;
+  }
+
+  .risk-trailing-profile-mode {
+    width: 100%;
+  }
+
+  .risk-trailing-profile-values {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .global-signal-heading {

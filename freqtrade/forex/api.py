@@ -128,7 +128,9 @@ from freqtrade.forex.supertrend_filter import (
     validate_supertrend_timeframe,
 )
 from freqtrade.forex.trailing_manager import (
+    AutomaticTrailingParameters,
     PeakProtectionDecision,
+    automatic_trailing_parameters,
     best_favorable_price,
     favorable_profit_pips,
     global_stop_loss_extension_price,
@@ -1539,6 +1541,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxExposureMode": "margin_percent",
             "side": "BOTH",
             "supertrendTimeframe": DEFAULT_SUPERTREND_TIMEFRAME,
+            "trailingParameterMode": "manual",
             **GLOBAL_SIGNAL_DEFAULTS,
             "stopLoss": None,
             "stopLossMode": "price",
@@ -1553,6 +1556,24 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         if normalized not in RISK_CONFIG_BY_PAIR:
             RISK_CONFIG_BY_PAIR[normalized] = defaults
         config = {**defaults, **RISK_CONFIG_BY_PAIR[normalized]}
+        trailing_parameter_mode = config["trailingParameterMode"]
+        if not isinstance(trailing_parameter_mode, str) or trailing_parameter_mode not in {
+            "manual",
+            "automatic",
+        }:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Persisted trailing parameter mode is invalid for {normalized}",
+            )
+        if trailing_parameter_mode == "automatic":
+            enabled_at = config.get("trailingAutoEnabledAt")
+            try:
+                datetime.fromisoformat(str(enabled_at))
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Automatic trailing activation time is invalid for {normalized}",
+                ) from exc
         config.pop("units", None)
         config.pop("riskBudget", None)
         config.pop("riskBudgetMode", None)
@@ -1584,6 +1605,21 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             )
         RISK_CONFIG_BY_PAIR[normalized] = config
         return config
+
+    def apply_trailing_parameter_mode(
+        candidate: dict[str, object],
+        current: dict[str, object],
+    ) -> None:
+        mode = candidate.get("trailingParameterMode")
+        if not isinstance(mode, str) or mode not in {"manual", "automatic"}:
+            raise HTTPException(
+                status_code=400,
+                detail="trailingParameterMode must be manual or automatic",
+            )
+        if mode == "automatic" and current.get("trailingParameterMode") != "automatic":
+            candidate["trailingAutoEnabledAt"] = datetime.now(UTC).isoformat()
+        elif mode == "manual":
+            candidate.pop("trailingAutoEnabledAt", None)
 
     def effective_risk_config_for_pair(pair: str) -> dict[str, object]:
         risk = dict(risk_config_for_pair(pair))
@@ -4310,6 +4346,20 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "updatedAt": datetime.now(UTC).isoformat(),
         }
 
+    async def live_automatic_trailing_parameters(
+        client: OandaClient,
+        instrument: OandaInstrument,
+    ) -> AutomaticTrailingParameters:
+        m5_candles = await client.get_candles(instrument.name, "M5", count=31)
+        h1_candles = await client.get_candles(instrument.name, "H1", count=31)
+        d1_candles = await client.get_candles(instrument.name, "D", count=31)
+        return automatic_trailing_parameters(
+            m5_candles,
+            h1_candles,
+            d1_candles,
+            instrument,
+        )
+
     @app.get("/api/v1/account/risk")
     async def account_risk() -> dict:
         try:
@@ -4319,7 +4369,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
     @app.get("/api/v1/account/risk/config")
     async def risk_config(pair: str = "EUR/USD") -> dict:
-        return effective_risk_config_for_pair(pair)
+        config = effective_risk_config_for_pair(pair)
+        config.pop("trailingAutoEnabledAt", None)
+        return config
 
     @app.get("/api/v1/account/risk/stop-preview")
     async def risk_stop_preview(
@@ -4426,6 +4478,75 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "completedDailyCandles": preview.completed_daily_candles,
         }
 
+    @app.get("/api/v1/account/risk/trailing-preview")
+    async def risk_trailing_preview(
+        pair: str = "EUR/USD",
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict:
+        validate_read_access(user_role, session_token)
+        normalized_pair = normalize_pair(pair)
+        instrument_name = normalized_pair.replace("/", "_")
+        settings = OandaSettings.from_environment()
+        if not settings.token or not settings.account_id:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "Complete and confirm the OANDA account in Setup to preview "
+                    "trailing parameters."
+                ),
+            )
+        try:
+            async with OandaClient(
+                settings.token,
+                settings.account_id,
+                environment=settings.environment,
+            ) as client:
+                instruments = await client.get_instruments((instrument_name,))
+                if not instruments:
+                    raise HTTPException(
+                        status_code=503,
+                        detail=f"OANDA instrument metadata is unavailable for {normalized_pair}.",
+                    )
+                metadata = instruments[0]
+                parameters = await live_automatic_trailing_parameters(client, metadata)
+        except HTTPException:
+            raise
+        except (
+            AttributeError,
+            InvalidOperation,
+            OandaAPIError,
+            OSError,
+            TimeoutError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            logger.warning(
+                "Automatic trailing preview calculation failed for %s: %s",
+                normalized_pair,
+                exc,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "Automatic trailing preview is unavailable because completed "
+                    "candles or instrument metadata could not be validated."
+                ),
+            ) from exc
+        return {
+            "pair": normalized_pair,
+            "activationOffsetPips": format(parameters.activation_offset_pips, "f"),
+            "initialGapPips": format(parameters.initial_gap_pips, "f"),
+            "cycleMinutes": parameters.cycle_minutes,
+            "atrM5": format(parameters.atr_m5, "f"),
+            "atrH1": format(parameters.atr_h1, "f"),
+            "atrD1": format(parameters.atr_d1, "f"),
+            "pipSize": format(metadata.pip_size, "f"),
+            "completedM5Candles": parameters.completed_m5_candles,
+            "completedH1Candles": parameters.completed_h1_candles,
+            "completedD1Candles": parameters.completed_d1_candles,
+        }
+
     @app.get("/api/v1/account/risk/supertrend-filter")
     async def risk_supertrend_filter(
         pair: str = "EUR/USD",
@@ -4527,6 +4648,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxExposureMode",
             "side",
             "supertrendTimeframe",
+            "trailingParameterMode",
             "globalSignalEnabled",
             "globalSignalPrimaryTimeframe",
             "globalSignalAuxiliaryTimeframe",
@@ -4545,6 +4667,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         for key in configurable_fields:
             if key in payload:
                 candidate[key] = payload[key]
+        apply_trailing_parameter_mode(candidate, current)
         previous_stop_loss_override = current.get("stopLossOverride") is True
         stop_loss_changed = any(
             key in payload and payload[key] != current.get(key)
@@ -4643,7 +4766,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             role=user_role,
             allowed=True,
         )
-        return dict(candidate)
+        response = dict(candidate)
+        response.pop("trailingAutoEnabledAt", None)
+        return response
 
     @app.get("/api/v1/audit/logs")
     async def audit_logs() -> list[dict]:
@@ -11663,13 +11788,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             for instrument in await client.get_instruments(instrument_names)
                         }
                         config = load_portfolio_risk_state()
-                        cycle_minutes = int(config["trailingTimeCycleMinutes"])
                         candle_frames: dict[str, pd.DataFrame] = {}
                         peak_candle_cache: dict[
                             tuple[str, str], list[OandaCandle]
                         ] = {}
                         direction_frames: dict[
                             str, dict[str, object] | None
+                        ] = {}
+                        automatic_trailing_profile_cache: dict[
+                            str, AutomaticTrailingParameters | None
                         ] = {}
                         for trade in trades:
                             trade_id = str(trade.get("id", ""))
@@ -11706,6 +11833,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     }
                                     continue
                                 opened_at_value = trade.get("openTime")
+                                opened_at_known = bool(opened_at_value)
                                 try:
                                     opened_at = (
                                         datetime.fromisoformat(str(opened_at_value))
@@ -11714,16 +11842,194 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     )
                                 except ValueError:
                                     opened_at = now
+                                    opened_at_known = False
                                 if opened_at.tzinfo is None:
                                     opened_at = opened_at.replace(tzinfo=UTC)
                                 elapsed_seconds = max(
                                     0.0, (now - opened_at).total_seconds()
                                 )
+                                if not quote.tradeable:
+                                    app.state.trailing_management_status[trade_id] = {
+                                        "reasonCode": "market_unavailable",
+                                        "trailingActive": bool(trade.get("trailingStopLossOrder")),
+                                        "updatedAt": now.isoformat(),
+                                    }
+                                    continue
+
+                                trade_states = app.state.trailing_direction_state["trades"]
+                                if not isinstance(trade_states, dict):
+                                    raise RuntimeError("Trailing direction trade state is invalid")
+                                existing_trade_state = trade_states.get(trade_id)
+                                saved_parameters = (
+                                    existing_trade_state.get("automaticTrailingParameters")
+                                    if isinstance(existing_trade_state, dict)
+                                    else None
+                                )
+                                pair_config = risk_config_for_pair(
+                                    instrument_name.replace("_", "/")
+                                )
+                                automatic_snapshot: dict[str, object] | None = None
+                                if isinstance(saved_parameters, dict):
+                                    activation_offset_pips = Decimal(
+                                        str(saved_parameters["activationOffsetPips"])
+                                    )
+                                    initial_gap_pips = Decimal(
+                                        str(saved_parameters["initialGapPips"])
+                                    )
+                                    cycle_value = Decimal(
+                                        str(saved_parameters["cycleMinutes"])
+                                    )
+                                    if (
+                                        not activation_offset_pips.is_finite()
+                                        or not Decimal(0)
+                                        < activation_offset_pips
+                                        <= Decimal(10000)
+                                        or not initial_gap_pips.is_finite()
+                                        or not Decimal(0)
+                                        < initial_gap_pips
+                                        <= Decimal(10000)
+                                        or not cycle_value.is_finite()
+                                        or cycle_value
+                                        != cycle_value.to_integral_value()
+                                        or cycle_value < 15
+                                        or cycle_value > 4320
+                                        or cycle_value % 15 != 0
+                                    ):
+                                        raise ValueError(
+                                            "Persisted automatic trailing parameters are invalid"
+                                        )
+                                    cycle_minutes = int(cycle_value)
+                                else:
+                                    if (
+                                        pair_config["trailingParameterMode"]
+                                        == "automatic"
+                                        and not opened_at_known
+                                    ):
+                                        app.state.trailing_management_status[
+                                            trade_id
+                                        ] = {
+                                            "reasonCode": (
+                                                "automatic_trailing_profile_unavailable"
+                                            ),
+                                            "error": (
+                                                "The broker did not provide a valid open "
+                                                "time, so this trade cannot be safely "
+                                                "classified for automatic trailing."
+                                            ),
+                                            "trailingActive": bool(
+                                                trade.get("trailingStopLossOrder")
+                                            ),
+                                            "updatedAt": now.isoformat(),
+                                        }
+                                        continue
+                                    automatic_enabled_at_value = pair_config.get(
+                                        "trailingAutoEnabledAt"
+                                    )
+                                    automatic_enabled_at = (
+                                        datetime.fromisoformat(
+                                            str(automatic_enabled_at_value)
+                                        )
+                                        if automatic_enabled_at_value
+                                        else None
+                                    )
+                                    if (
+                                        automatic_enabled_at is not None
+                                        and automatic_enabled_at.tzinfo is None
+                                    ):
+                                        automatic_enabled_at = automatic_enabled_at.replace(
+                                            tzinfo=UTC
+                                        )
+                                    use_automatic_parameters = (
+                                        pair_config["trailingParameterMode"] == "automatic"
+                                        and opened_at_known
+                                        and automatic_enabled_at is not None
+                                        and opened_at >= automatic_enabled_at
+                                    )
+                                    if use_automatic_parameters:
+                                        if (
+                                            instrument_name
+                                            not in automatic_trailing_profile_cache
+                                        ):
+                                            try:
+                                                automatic_trailing_profile_cache[
+                                                    instrument_name
+                                                ] = await live_automatic_trailing_parameters(
+                                                    client,
+                                                    instrument,
+                                                )
+                                            except (
+                                                AttributeError,
+                                                HTTPException,
+                                                InvalidOperation,
+                                                OandaAPIError,
+                                                OSError,
+                                                TimeoutError,
+                                                TypeError,
+                                                ValueError,
+                                            ) as exc:
+                                                logger.warning(
+                                                    "Automatic trailing profile unavailable "
+                                                    "for %s: %s",
+                                                    instrument_name,
+                                                    exc,
+                                                )
+                                                automatic_trailing_profile_cache[
+                                                    instrument_name
+                                                ] = None
+                                        parameters = automatic_trailing_profile_cache[
+                                            instrument_name
+                                        ]
+                                        if parameters is None:
+                                            app.state.trailing_management_status[
+                                                trade_id
+                                            ] = {
+                                                "reasonCode": (
+                                                    "automatic_trailing_profile_unavailable"
+                                                ),
+                                                "error": (
+                                                    "Completed candles or instrument "
+                                                    "metadata could not be validated; "
+                                                    "existing protection was retained."
+                                                ),
+                                                "trailingActive": bool(
+                                                    trade.get("trailingStopLossOrder")
+                                                ),
+                                                "updatedAt": now.isoformat(),
+                                            }
+                                            continue
+                                        activation_offset_pips = (
+                                            parameters.activation_offset_pips
+                                        )
+                                        initial_gap_pips = parameters.initial_gap_pips
+                                        cycle_minutes = parameters.cycle_minutes
+                                        automatic_snapshot = {
+                                            "activationOffsetPips": format(
+                                                activation_offset_pips, "f"
+                                            ),
+                                            "initialGapPips": format(
+                                                initial_gap_pips, "f"
+                                            ),
+                                            "cycleMinutes": cycle_minutes,
+                                            "atrM5": format(parameters.atr_m5, "f"),
+                                            "atrH1": format(parameters.atr_h1, "f"),
+                                            "atrD1": format(parameters.atr_d1, "f"),
+                                            "capturedAt": now.isoformat(),
+                                        }
+                                    else:
+                                        activation_offset_pips = Decimal(
+                                            str(config["trailingActivationOffsetPips"])
+                                        )
+                                        initial_gap_pips = Decimal(
+                                            str(config["trailingGapPips"])
+                                        )
+                                        cycle_minutes = int(
+                                            config["trailingTimeCycleMinutes"]
+                                        )
                                 profile = trailing_profile(
                                     elapsed_seconds,
                                     cycle_minutes,
-                                    Decimal(str(config["trailingActivationOffsetPips"])),
-                                    Decimal(str(config["trailingGapPips"])),
+                                    activation_offset_pips,
+                                    initial_gap_pips,
                                 )
                                 profit_pips = favorable_profit_pips(
                                     trade, quote, instrument
@@ -11736,13 +12042,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         unrealized_pl = None
                                 except (InvalidOperation, TypeError, ValueError):
                                     unrealized_pl = None
-                                if not quote.tradeable:
-                                    app.state.trailing_management_status[trade_id] = {
-                                        "reasonCode": "market_unavailable",
-                                        "trailingActive": bool(trade.get("trailingStopLossOrder")),
-                                        "updatedAt": now.isoformat(),
-                                    }
-                                    continue
 
                                 if instrument_name not in direction_frames:
                                     try:
@@ -11788,9 +12087,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     else None
                                 )
                                 trade_side = "LONG" if units > 0 else "SHORT"
-                                trade_states = app.state.trailing_direction_state["trades"]
-                                if not isinstance(trade_states, dict):
-                                    raise RuntimeError("Trailing direction trade state is invalid")
                                 trade_state = trade_states.get(trade_id)
                                 trailing_order = trade.get("trailingStopLossOrder")
                                 if not isinstance(trade_state, dict):
@@ -11832,6 +12128,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             else None
                                         ),
                                     })
+                                    persist_trailing_direction_state()
+                                if automatic_snapshot is not None:
+                                    trade_state["automaticTrailingParameters"] = (
+                                        automatic_snapshot
+                                    )
                                     persist_trailing_direction_state()
 
                                 if config["globalStopLossMode"] == "fixed_pips":

@@ -209,12 +209,34 @@ the cycle is 15 to 4320 minutes in 15-minute increments. Defaults are 2 pips
 for offset and gap, and 1440 minutes (24 hours) for the cycle. A saved legacy
 `trailingTimeCycleHours` value is migrated to minutes.
 
-The cycle starts at the trade's broker open time. Its first third uses the
-configured offset and gap at 1x. During the middle third they increase
-linearly to 2x; during the final third they narrow linearly back to 1x. For
-example, a 45-minute cycle has 15-minute phases and configured 2-pip values
-move through 2, 4, then 2 pips. This cycle shapes the profile; it does not
-close a position just because a cycle ended.
+Each pair can use **Manual · account-wide values** or **Automatic · this pair**
+in its Risk policy. Manual remains the default and continues to use the three
+account-wide values above. Automatic calculates these values from completed
+OANDA candles and that instrument's pip size:
+
+- activation offset = 1 × H1 ATR(14);
+- base initial gap = 2 × M5 ATR(14), but never below OANDA's minimum trailing
+  distance or above its reported maximum. The active stop distance still passes
+  through the existing adaptive ATR, profit-lock, and broker-distance rules;
+- time cycle = D1 ATR(14) ÷ H1 ATR(14) × 60 minutes, rounded to the nearest
+  15-minute step and bounded to 15–4320 minutes.
+
+This is a volatility-based heuristic, not a validated trading edge or a
+profitability guarantee. The Risk page shows the current per-pair preview.
+Automatic mode must be saved with **Save risk policy**. The first successful
+monitor pass after a new trade is observed, once its required completed candles
+are available, snapshots the three values in persistent trade state. That
+snapshot is reused after restarts and does not change if the mode is later
+switched back to Manual. Trades already open when Automatic is enabled keep
+their current behavior. If completed candles or instrument data are
+unavailable, the manager reports the automatic-profile error and does not
+silently substitute the manual values.
+
+The cycle starts at the trade's broker open time. Its multiplier decreases
+linearly from 1 to 0 over the configured cycle, shrinking the activation offset
+and gap together. For example, halfway through a 45-minute cycle, configured
+2-pip values are 1 pip; at and after cycle end they are zero. This cycle shapes
+the profile; it does not close a position merely because the timer ended.
 
 Near-peak protection may tighten a stop when OANDA's minimum trailing distance
 can lock profit. If it cannot, the position remains open until the configured
