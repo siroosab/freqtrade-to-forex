@@ -19,7 +19,6 @@ export type RiskConfig = {
   maxExposureMode: 'margin_gbp' | 'margin_percent' | 'units' | 'percent' | 'absolute'
   side: 'LONG' | 'SHORT' | 'BOTH' | 'NONE' | 'AUTO'
   supertrendTimeframe: 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M'
-  trailingParameterMode: 'manual' | 'automatic'
   globalSignalEnabled: boolean
   globalSignalPrimaryTimeframe: RiskConfig['supertrendTimeframe']
   globalSignalAuxiliaryTimeframe: RiskConfig['supertrendTimeframe']
@@ -62,7 +61,7 @@ export type SupertrendAnalysis = {
     endTime: string
   }>
 }
-export type PortfolioRiskConfig = { maxOpenTrades: number; maxDrawdownPercent: number; dailyLossLimitPercent: number; maxMarginUsagePercent: number; maxAccountExposurePercent: number; entryPriceSource: 'market' | 'order_book' | 'order_book_level'; orderBookLevel: number; trailingActivationOffsetPips: string; trailingGapPips: string; trailingTimeCycleMinutes: number; trailingProfitBufferPips: string; trailingTimeCycleHours: number | string; globalStopLossEnabled: boolean; globalStopLossMode: 'off' | 'fixed_pips' | 'daily_volatility'; globalStopLossPips: string; highRiskFilterEnabled: boolean; maxAggregateStopRiskPercent: string; cancelCorrelatedOrdersOnFill: boolean; stopped: boolean; stopReason: string | null; emailSummaryEnabled: boolean }
+export type PortfolioRiskConfig = { maxOpenTrades: number; maxDrawdownPercent: number; dailyLossLimitPercent: number; maxMarginUsagePercent: number; maxAccountExposurePercent: number; entryPriceSource: 'market' | 'order_book' | 'order_book_level'; orderBookLevel: number; trailingActivationOffsetPips: string; trailingGapPips: string; trailingTimeCycleMinutes: number; trailingParameterMode: 'manual' | 'automatic'; trailingProfitBufferPips: string; trailingTimeCycleHours: number | string; globalStopLossEnabled: boolean; globalStopLossMode: 'off' | 'fixed_pips' | 'daily_volatility'; globalStopLossPips: string; highRiskFilterEnabled: boolean; maxAggregateStopRiskPercent: string; cancelCorrelatedOrdersOnFill: boolean; stopped: boolean; stopReason: string | null; emailSummaryEnabled: boolean }
 export type PortfolioRiskSummary = RiskSummary & { config: PortfolioRiskConfig }
 export type AggregateStopRiskSummary = {
   riskAmount: string | null

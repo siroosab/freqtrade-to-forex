@@ -821,6 +821,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 logger.error("Persisted email trade-close monitor state must be a JSON object")
     app.state.email_trade_close_monitor_state_path = email_trade_close_monitor_state_path
     risk_config_state_loaded = False
+    legacy_automatic_trailing_mode_found = False
+    portfolio_risk_state_migrated = False
     ui_index = Path(__file__).resolve().parents[2] / "apps" / "ui" / "dist" / "index.html"
     app.state.ui_assets_available = _ui_assets_available(ui_index)
     if ui_index.exists() and not app.state.ui_assets_available:
@@ -1469,7 +1471,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         return f"{normalize_pair(pair)}|{strategy_class}|{timeframe.upper()}"
 
     def risk_config_for_pair(pair: str) -> dict[str, object]:
-        nonlocal risk_config_state_loaded
+        nonlocal legacy_automatic_trailing_mode_found, risk_config_state_loaded
         if not risk_config_state_loaded:
             if risk_config_state_path.exists():
                 try:
@@ -1490,6 +1492,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 for saved_pair, config in saved_configs.items():
                     normalized_saved_pair = str(saved_pair).replace("_", "/").upper()
                     saved_config = dict(config)
+                    if saved_config.get("trailingParameterMode") == "automatic":
+                        legacy_automatic_trailing_mode_found = True
+                    saved_config.pop("trailingParameterMode", None)
+                    saved_config.pop("trailingAutoEnabledAt", None)
                     for key in tuple(saved_config):
                         if key.startswith("autoSide") or key in {
                             "smaFilterTimeframe",
@@ -1541,7 +1547,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxExposureMode": "margin_percent",
             "side": "BOTH",
             "supertrendTimeframe": DEFAULT_SUPERTREND_TIMEFRAME,
-            "trailingParameterMode": "manual",
             **GLOBAL_SIGNAL_DEFAULTS,
             "stopLoss": None,
             "stopLossMode": "price",
@@ -1556,24 +1561,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         if normalized not in RISK_CONFIG_BY_PAIR:
             RISK_CONFIG_BY_PAIR[normalized] = defaults
         config = {**defaults, **RISK_CONFIG_BY_PAIR[normalized]}
-        trailing_parameter_mode = config["trailingParameterMode"]
-        if not isinstance(trailing_parameter_mode, str) or trailing_parameter_mode not in {
-            "manual",
-            "automatic",
-        }:
-            raise HTTPException(
-                status_code=500,
-                detail=f"Persisted trailing parameter mode is invalid for {normalized}",
-            )
-        if trailing_parameter_mode == "automatic":
-            enabled_at = config.get("trailingAutoEnabledAt")
-            try:
-                datetime.fromisoformat(str(enabled_at))
-            except (TypeError, ValueError) as exc:
-                raise HTTPException(
-                    status_code=500,
-                    detail=f"Automatic trailing activation time is invalid for {normalized}",
-                ) from exc
         config.pop("units", None)
         config.pop("riskBudget", None)
         config.pop("riskBudgetMode", None)
@@ -1605,21 +1592,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             )
         RISK_CONFIG_BY_PAIR[normalized] = config
         return config
-
-    def apply_trailing_parameter_mode(
-        candidate: dict[str, object],
-        current: dict[str, object],
-    ) -> None:
-        mode = candidate.get("trailingParameterMode")
-        if not isinstance(mode, str) or mode not in {"manual", "automatic"}:
-            raise HTTPException(
-                status_code=400,
-                detail="trailingParameterMode must be manual or automatic",
-            )
-        if mode == "automatic" and current.get("trailingParameterMode") != "automatic":
-            candidate["trailingAutoEnabledAt"] = datetime.now(UTC).isoformat()
-        elif mode == "manual":
-            candidate.pop("trailingAutoEnabledAt", None)
 
     def effective_risk_config_for_pair(pair: str) -> dict[str, object]:
         risk = dict(risk_config_for_pair(pair))
@@ -3776,6 +3748,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "trailingActivationOffsetPips": "2",
             "trailingGapPips": "2",
             "trailingTimeCycleMinutes": 1440,
+            "trailingParameterMode": "manual",
             "trailingProfitBufferPips": "2",
             "trailingTimeCycleHours": 24,
             "globalStopLossEnabled": False,
@@ -3787,7 +3760,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         }
 
     def load_portfolio_risk_state() -> dict[str, object]:
-        nonlocal portfolio_risk_state_path, PORTFOLIO_RISK_STATE
+        nonlocal portfolio_risk_state_migrated, portfolio_risk_state_path, \
+            PORTFOLIO_RISK_STATE
         defaults = portfolio_risk_defaults()
         if not PORTFOLIO_RISK_STATE:
             loaded: dict[str, object] = {}
@@ -3799,6 +3773,25 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     raise HTTPException(status_code=500, detail="Portfolio risk configuration is unavailable") from exc
             if not isinstance(loaded, dict):
                 loaded = {}
+            if "trailingParameterMode" not in loaded:
+                if not risk_config_state_loaded:
+                    risk_config_for_pair("EUR/USD")
+                portfolio_risk_state_migrated = (
+                    portfolio_risk_state_path.exists()
+                    or legacy_automatic_trailing_mode_found
+                )
+                loaded["trailingParameterMode"] = (
+                    "automatic"
+                    if legacy_automatic_trailing_mode_found
+                    else "manual"
+                )
+                if legacy_automatic_trailing_mode_found:
+                    loaded["_trailingAutoPeriods"] = [{
+                        "startedAt": datetime.now(UTC).isoformat(),
+                        "endedAt": None,
+                    }]
+            if "_trailingAutoPeriods" not in loaded:
+                loaded["_trailingAutoPeriods"] = []
             if "globalStopLossMode" not in loaded:
                 loaded["globalStopLossMode"] = (
                     "fixed_pips"
@@ -3821,6 +3814,67 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     loaded["trailingTimeCycleMinutes"] = defaults["trailingTimeCycleMinutes"]
             PORTFOLIO_RISK_STATE = loaded
         merged = {**defaults, **PORTFOLIO_RISK_STATE}
+        if not isinstance(merged["trailingParameterMode"], str) or merged[
+            "trailingParameterMode"
+        ] not in {"manual", "automatic"}:
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide trailing parameter mode is invalid",
+            )
+        trailing_auto_periods = merged.get("_trailingAutoPeriods")
+        if not isinstance(trailing_auto_periods, list):
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide automatic trailing periods are invalid",
+            )
+        validated_periods: list[dict[str, str | None]] = []
+        for period in trailing_auto_periods:
+            if not isinstance(period, dict):
+                raise HTTPException(
+                    status_code=500,
+                    detail="Saved account-wide automatic trailing period is invalid",
+                )
+            try:
+                started_at = datetime.fromisoformat(str(period["startedAt"]))
+                ended_at_value = period.get("endedAt")
+                ended_at = (
+                    datetime.fromisoformat(str(ended_at_value))
+                    if ended_at_value is not None
+                    else None
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail="Saved account-wide automatic trailing period is invalid",
+                ) from exc
+            if started_at.tzinfo is None:
+                started_at = started_at.replace(tzinfo=UTC)
+            if ended_at is not None and ended_at.tzinfo is None:
+                ended_at = ended_at.replace(tzinfo=UTC)
+            if ended_at is not None and ended_at <= started_at:
+                raise HTTPException(
+                    status_code=500,
+                    detail="Saved account-wide automatic trailing period is invalid",
+                )
+            validated_periods.append({
+                "startedAt": started_at.isoformat(),
+                "endedAt": ended_at.isoformat() if ended_at else None,
+            })
+        if merged["trailingParameterMode"] == "automatic" and (
+            not validated_periods or validated_periods[-1]["endedAt"] is not None
+        ):
+            raise HTTPException(
+                status_code=500,
+                detail="Active automatic trailing mode has no active period",
+            )
+        if merged["trailingParameterMode"] == "manual" and (
+            validated_periods and validated_periods[-1]["endedAt"] is None
+        ):
+            raise HTTPException(
+                status_code=500,
+                detail="Manual trailing mode has an unclosed automatic period",
+            )
+        merged["_trailingAutoPeriods"] = validated_periods
         if not isinstance(merged["globalStopLossMode"], str) or merged[
             "globalStopLossMode"
         ] not in {"off", "fixed_pips", "daily_volatility"}:
@@ -3941,6 +3995,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         merged["trailingTimeCycleMinutes"] = int(trailing_time_cycle_minutes)
         merged["trailingProfitBufferPips"] = merged["trailingActivationOffsetPips"]
         merged["trailingTimeCycleHours"] = trailing_time_cycle_minutes / Decimal(60)
+        if portfolio_risk_state_migrated:
+            save_portfolio_risk_state(merged)
+            portfolio_risk_state_migrated = False
         return merged
 
     def save_portfolio_risk_state(state: dict[str, object]) -> None:
@@ -4062,6 +4119,30 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         validate_write_access(user_role, csrf_token, session_token)
         current = load_portfolio_risk_state()
         candidate = {**current}
+        if "trailingParameterMode" in payload:
+            mode = payload["trailingParameterMode"]
+            if not isinstance(mode, str) or mode not in {"manual", "automatic"}:
+                raise HTTPException(
+                    status_code=400,
+                    detail="trailingParameterMode must be manual or automatic",
+                )
+            previous_mode = current["trailingParameterMode"]
+            periods = list(current["_trailingAutoPeriods"])
+            changed_at = datetime.now(UTC).isoformat()
+            if mode != previous_mode and mode == "automatic":
+                periods.append({"startedAt": changed_at, "endedAt": None})
+            elif mode != previous_mode:
+                if not periods or periods[-1]["endedAt"] is not None:
+                    raise HTTPException(
+                        status_code=500,
+                        detail="Active automatic trailing period could not be closed",
+                    )
+                periods[-1] = {
+                    "startedAt": periods[-1]["startedAt"],
+                    "endedAt": changed_at,
+                }
+            candidate["trailingParameterMode"] = mode
+            candidate["_trailingAutoPeriods"] = periods
         numeric_fields = {
             "maxOpenTrades": (1, 1000, True),
             "maxDrawdownPercent": (0.1, 100, False),
@@ -4369,9 +4450,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
     @app.get("/api/v1/account/risk/config")
     async def risk_config(pair: str = "EUR/USD") -> dict:
-        config = effective_risk_config_for_pair(pair)
-        config.pop("trailingAutoEnabledAt", None)
-        return config
+        return effective_risk_config_for_pair(pair)
 
     @app.get("/api/v1/account/risk/stop-preview")
     async def risk_stop_preview(
@@ -4648,7 +4727,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxExposureMode",
             "side",
             "supertrendTimeframe",
-            "trailingParameterMode",
             "globalSignalEnabled",
             "globalSignalPrimaryTimeframe",
             "globalSignalAuxiliaryTimeframe",
@@ -4667,7 +4745,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         for key in configurable_fields:
             if key in payload:
                 candidate[key] = payload[key]
-        apply_trailing_parameter_mode(candidate, current)
         previous_stop_loss_override = current.get("stopLossOverride") is True
         stop_loss_changed = any(
             key in payload and payload[key] != current.get(key)
@@ -4766,9 +4843,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             role=user_role,
             allowed=True,
         )
-        response = dict(candidate)
-        response.pop("trailingAutoEnabledAt", None)
-        return response
+        return dict(candidate)
 
     @app.get("/api/v1/audit/logs")
     async def audit_logs() -> list[dict]:
@@ -11865,9 +11940,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     if isinstance(existing_trade_state, dict)
                                     else None
                                 )
-                                pair_config = risk_config_for_pair(
-                                    instrument_name.replace("_", "/")
-                                )
                                 automatic_snapshot: dict[str, object] | None = None
                                 if isinstance(saved_parameters, dict):
                                     activation_offset_pips = Decimal(
@@ -11901,8 +11973,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     cycle_minutes = int(cycle_value)
                                 else:
                                     if (
-                                        pair_config["trailingParameterMode"]
-                                        == "automatic"
+                                        config["trailingParameterMode"] == "automatic"
                                         and not opened_at_known
                                     ):
                                         app.state.trailing_management_status[
@@ -11922,28 +11993,24 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             "updatedAt": now.isoformat(),
                                         }
                                         continue
-                                    automatic_enabled_at_value = pair_config.get(
-                                        "trailingAutoEnabledAt"
-                                    )
-                                    automatic_enabled_at = (
-                                        datetime.fromisoformat(
-                                            str(automatic_enabled_at_value)
-                                        )
-                                        if automatic_enabled_at_value
-                                        else None
-                                    )
-                                    if (
-                                        automatic_enabled_at is not None
-                                        and automatic_enabled_at.tzinfo is None
-                                    ):
-                                        automatic_enabled_at = automatic_enabled_at.replace(
-                                            tzinfo=UTC
-                                        )
                                     use_automatic_parameters = (
-                                        pair_config["trailingParameterMode"] == "automatic"
-                                        and opened_at_known
-                                        and automatic_enabled_at is not None
-                                        and opened_at >= automatic_enabled_at
+                                        opened_at_known
+                                        and any(
+                                            opened_at
+                                            >= datetime.fromisoformat(
+                                                period["startedAt"]
+                                            )
+                                            and (
+                                                period["endedAt"] is None
+                                                or opened_at
+                                                < datetime.fromisoformat(
+                                                    period["endedAt"]
+                                                )
+                                            )
+                                            for period in config[
+                                                "_trailingAutoPeriods"
+                                            ]
+                                        )
                                     )
                                     if use_automatic_parameters:
                                         if (

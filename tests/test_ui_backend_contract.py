@@ -1560,52 +1560,93 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
     assert restored_eur.json()["supertrendTimeframe"] == "H4"
 
 
-def test_pair_trailing_mode_persists_activation_time_without_exposing_it(
+def test_account_trailing_mode_persists_global_automatic_periods(
     tmp_path,
     monkeypatch,
 ):
     risk_path = tmp_path / "risk-config.json"
+    portfolio_path = tmp_path / "portfolio-risk.json"
     monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(portfolio_path))
 
     with TestClient(create_app(tmp_path / "trailing-mode.sqlite")) as client:
-        default = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+        default = client.get("/api/v1/account/risk/portfolio/config")
+        default_created_config = portfolio_path.exists()
         automatic = client.post(
-            "/api/v1/account/risk/config",
+            "/api/v1/account/risk/portfolio/config",
             headers=_auth_headers(client),
-            json={"pair": "EUR/USD", "trailingParameterMode": "automatic"},
+            json={"trailingParameterMode": "automatic"},
         )
-        persisted = json.loads(risk_path.read_text(encoding="utf-8"))
+        persisted = json.loads(portfolio_path.read_text(encoding="utf-8"))
         invalid = client.post(
-            "/api/v1/account/risk/config",
+            "/api/v1/account/risk/portfolio/config",
             headers=_auth_headers(client),
-            json={"pair": "EUR/USD", "trailingParameterMode": "adaptive"},
+            json={"trailingParameterMode": "adaptive"},
         )
         malformed = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            headers=_auth_headers(client),
+            json={"trailingParameterMode": []},
+        )
+        pair_config = client.post(
             "/api/v1/account/risk/config",
             headers=_auth_headers(client),
-            json={"pair": "EUR/USD", "trailingParameterMode": []},
+            json={"pair": "EUR/USD", "trailingParameterMode": "manual"},
         )
 
     with TestClient(create_app(tmp_path / "trailing-mode-restarted.sqlite")) as restarted:
-        restored = restarted.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+        restored = restarted.get("/api/v1/account/risk/portfolio/config")
         manual = restarted.post(
-            "/api/v1/account/risk/config",
+            "/api/v1/account/risk/portfolio/config",
             headers=_auth_headers(restarted),
-            json={"pair": "EUR/USD", "trailingParameterMode": "manual"},
+            json={"trailingParameterMode": "manual"},
         )
-        persisted_manual = json.loads(risk_path.read_text(encoding="utf-8"))
+        persisted_manual = json.loads(portfolio_path.read_text(encoding="utf-8"))
 
     assert default.json()["trailingParameterMode"] == "manual"
+    assert not default_created_config
     assert automatic.status_code == 200
     assert automatic.json()["trailingParameterMode"] == "automatic"
-    assert "trailingAutoEnabledAt" not in automatic.json()
-    assert persisted["EUR/USD"]["trailingParameterMode"] == "automatic"
-    assert persisted["EUR/USD"]["trailingAutoEnabledAt"]
+    assert len(persisted["_trailingAutoPeriods"]) == 1
+    assert persisted["_trailingAutoPeriods"][0]["startedAt"]
+    assert persisted["_trailingAutoPeriods"][0]["endedAt"] is None
     assert invalid.status_code == 400
     assert malformed.status_code == 400
     assert restored.json()["trailingParameterMode"] == "automatic"
     assert manual.json()["trailingParameterMode"] == "manual"
-    assert "trailingAutoEnabledAt" not in persisted_manual["EUR/USD"]
+    assert persisted_manual["_trailingAutoPeriods"][0]["endedAt"]
+    assert "trailingParameterMode" not in pair_config.json()
+
+
+def test_legacy_pair_automatic_mode_migrates_to_account_wide_setting(
+    tmp_path,
+    monkeypatch,
+):
+    risk_path = tmp_path / "legacy-risk-config.json"
+    risk_path.write_text(
+        json.dumps({
+            "EUR/USD": {
+                "pair": "EUR/USD",
+                "trailingParameterMode": "automatic",
+                "trailingAutoEnabledAt": "2026-12-01T10:00:00+00:00",
+            }
+        }),
+        encoding="utf-8",
+    )
+    portfolio_path = tmp_path / "migrated-portfolio-risk.json"
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(portfolio_path))
+
+    with TestClient(create_app(tmp_path / "legacy-trailing-mode.sqlite")) as client:
+        migrated = client.get("/api/v1/account/risk/portfolio/config")
+        pair_config = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+        persisted = json.loads(portfolio_path.read_text(encoding="utf-8"))
+
+    assert migrated.status_code == 200
+    assert migrated.json()["trailingParameterMode"] == "automatic"
+    assert persisted["_trailingAutoPeriods"][0]["startedAt"]
+    assert persisted["_trailingAutoPeriods"][0]["endedAt"] is None
+    assert "trailingParameterMode" not in pair_config.json()
 
 
 def test_automatic_trailing_preview_requires_session_and_returns_pair_values(
@@ -3849,14 +3890,23 @@ def test_automatic_trailing_snapshots_only_trades_opened_after_pair_activation(
             {
                 "EUR/USD": {
                     "pair": "EUR/USD",
-                    "trailingParameterMode": "automatic",
-                    "trailingAutoEnabledAt": enabled_at.isoformat(),
+                    "trailingParameterMode": "manual",
                 }
             }
         ),
         encoding="utf-8",
     )
     portfolio_path = tmp_path / "portfolio-trailing.json"
+    portfolio_path.write_text(
+        json.dumps({
+            "trailingParameterMode": "automatic",
+            "_trailingAutoPeriods": [{
+                "startedAt": enabled_at.isoformat(),
+                "endedAt": None,
+            }],
+        }),
+        encoding="utf-8",
+    )
     monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
     monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(portfolio_path))
     monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)

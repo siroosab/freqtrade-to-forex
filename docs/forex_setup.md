@@ -209,10 +209,11 @@ the cycle is 15 to 4320 minutes in 15-minute increments. Defaults are 2 pips
 for offset and gap, and 1440 minutes (24 hours) for the cycle. A saved legacy
 `trailingTimeCycleHours` value is migrated to minutes.
 
-Each pair can use **Manual · account-wide values** or **Automatic · this pair**
-in its Risk policy. Manual remains the default and continues to use the three
-account-wide values above. Automatic calculates these values from completed
-OANDA candles and that instrument's pip size:
+Choose **Manual** or **Automatic volatility profile · all pairs** in the
+account-wide Portfolio risk controls. Manual remains the default and continues
+to use the three account-wide values above. Automatic applies to every pair,
+calculating its values from completed OANDA candles and that instrument's pip
+size:
 
 - activation offset = 1 × H1 ATR(14);
 - base initial gap = 2 × M5 ATR(14), but never below OANDA's minimum trailing
@@ -222,8 +223,10 @@ OANDA candles and that instrument's pip size:
   15-minute step and bounded to 15–4320 minutes.
 
 This is a volatility-based heuristic, not a validated trading edge or a
-profitability guarantee. The Risk page shows the current per-pair preview.
-Automatic mode must be saved with **Save risk policy**. The first successful
+profitability guarantee. The Risk page shows a preview for the currently
+selected pair; changing the selected pair changes only the preview, not the
+account-wide mode. Automatic mode must be saved with **Save portfolio
+settings**. The first successful
 monitor pass after a new trade is observed, once its required completed candles
 are available, snapshots the three values in persistent trade state. That
 snapshot is reused after restarts and does not change if the mode is later

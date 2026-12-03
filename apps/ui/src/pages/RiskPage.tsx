@@ -257,7 +257,7 @@ export function RiskPage() {
     staleTime: 30000,
     refetchInterval: 60000,
     retry: false,
-    enabled: Boolean(selectedPair && form?.trailingParameterMode === 'automatic'),
+    enabled: Boolean(selectedPair && portfolioConfig?.trailingParameterMode === 'automatic'),
   })
   const positionsQuery = useQuery({
     queryKey: ['broker-positions'],
@@ -739,9 +739,9 @@ export function RiskPage() {
                   ? `Book row · ${portfolioConfig.orderBookLevel}`
                   : ENTRY_PRICE_SOURCES.find((source) => source.value === portfolioConfig.entryPriceSource)?.label ?? 'Not set'}</strong>
               </div>
-              <div><span>Trailing cycle</span><strong>{portfolioConfig.trailingTimeCycleMinutes} min</strong></div>
-              <div><span>Activation offset</span><strong>{portfolioConfig.trailingActivationOffsetPips} pips</strong></div>
-              <div><span>Initial gap</span><strong>{portfolioConfig.trailingGapPips} pips</strong></div>
+              <div><span>Trailing policy · all pairs</span><strong>{portfolioConfig.trailingParameterMode === 'automatic'
+                ? 'Automatic volatility profile'
+                : `Manual · ${portfolioConfig.trailingTimeCycleMinutes} min / ${portfolioConfig.trailingActivationOffsetPips} / ${portfolioConfig.trailingGapPips} pips`}</strong></div>
             </div>
             <button
               id="portfolio-risk-controls-toggle"
@@ -1047,70 +1047,134 @@ export function RiskPage() {
                 Applies to all pairs' entry-risk and size estimates. Row mode starts with a limit at the chosen row, moves toward row 1 every 10 minutes, then sends a market order. Missing rows block entry; failed depth reads use a one-pip-better limit. Weighted depth is unchanged.
               </small>
             </div>
-            <div className="portfolio-risk-control portfolio-risk-cycle-control">
-              <label htmlFor="account-trailing-time-cycle">
-                <span>Trailing distance time cycle</span>
-                <strong>{portfolioConfig.trailingTimeCycleMinutes} minutes</strong>
-              </label>
-              <input
-                id="account-trailing-time-cycle"
-                type="number"
-                min="15"
-                max="4320"
-                step="15"
-                value={portfolioConfig.trailingTimeCycleMinutes}
-                onChange={(event) => setPortfolioDraft({
-                  ...portfolioConfig,
-                  trailingTimeCycleMinutes: Number(event.target.value),
-                })}
-                aria-describedby="account-trailing-time-cycle-help"
-              />
-              <small id="account-trailing-time-cycle-help">
-                Starts at trade open. The activation offset and initial gap decrease continuously from their configured values to breakeven over this cycle. At cycle end, profitable positions near their best price may close if OANDA's minimum trailing distance cannot lock profit. Losing positions stay protected and may close after two cycles only when price is within 2 pips of entry. Use 15-minute steps (15–4320 minutes).
+            <section className="portfolio-risk-trailing-control" aria-labelledby="account-trailing-profile-heading">
+              <div className="portfolio-risk-trailing-heading">
+                <div>
+                  <h4 id="account-trailing-profile-heading">Trailing profile · all pairs</h4>
+                  <p>Choose one account-wide mode for the cycle, activation offset and initial gap.</p>
+                </div>
+                <label htmlFor="account-trailing-parameter-mode">
+                  <span>Trailing parameter mode</span>
+                  <select
+                    id="account-trailing-parameter-mode"
+                    value={portfolioConfig.trailingParameterMode}
+                    onChange={(event) => setPortfolioDraft({
+                      ...portfolioConfig,
+                      trailingParameterMode: event.target.value as PortfolioRiskConfig['trailingParameterMode'],
+                    })}
+                    aria-describedby="account-trailing-parameter-mode-help"
+                  >
+                    <option value="manual">Manual · account-wide values</option>
+                    <option value="automatic">Automatic volatility profile · all pairs</option>
+                  </select>
+                </label>
+              </div>
+              <small id="account-trailing-parameter-mode-help">
+                Changes take effect for the whole account after saving Portfolio settings. Trades already open when Automatic is enabled keep their current behavior.
               </small>
-            </div>
-            <div className="portfolio-risk-control portfolio-risk-buffer-control">
-              <label htmlFor="account-trailing-activation-offset">
-                <span>Trailing activation offset (open-trade profit buffer)</span>
-                <strong>{portfolioConfig.trailingActivationOffsetPips} pips</strong>
-              </label>
-              <input
-                id="account-trailing-activation-offset"
-                aria-label="Account-wide trailing activation offset in pips"
-                type="number"
-                min="0.1"
-                max="10000"
-                step="0.1"
-                value={portfolioConfig.trailingActivationOffsetPips}
-                onChange={(event) => setPortfolioDraft({
-                  ...portfolioConfig,
-                  trailingActivationOffsetPips: event.target.value,
-                })}
-              />
-              <small id="account-trailing-activation-offset-help">
-                Initial favorable move required before profit trailing activates. It decreases smoothly to 0 pips by the end of the configured time cycle.
-              </small>
-              <label htmlFor="account-trailing-gap">
-                <span>Initial trailing gap</span>
-                <strong>{portfolioConfig.trailingGapPips} pips</strong>
-              </label>
-              <input
-                id="account-trailing-gap"
-                aria-label="Account-wide initial trailing gap in pips"
-                type="number"
-                min="0.1"
-                max="10000"
-                step="0.1"
-                value={portfolioConfig.trailingGapPips}
-                onChange={(event) => setPortfolioDraft({
-                  ...portfolioConfig,
-                  trailingGapPips: event.target.value,
-                })}
-              />
-              <small id="account-trailing-gap-help">
-                Starts at this gap and decreases smoothly to 0 pips over the time cycle. The live broker gap also responds to profit and 5-minute ATR, and never goes below OANDA's minimum distance.
-              </small>
-            </div>
+              {portfolioConfig.trailingParameterMode === 'manual' ? <>
+                <div className="portfolio-risk-trailing-manual-fields">
+                  <div className="portfolio-risk-control portfolio-risk-cycle-control">
+                    <label htmlFor="account-trailing-time-cycle">
+                      <span>Trailing distance time cycle</span>
+                      <strong>{portfolioConfig.trailingTimeCycleMinutes} minutes</strong>
+                    </label>
+                    <input
+                      id="account-trailing-time-cycle"
+                      type="number"
+                      min="15"
+                      max="4320"
+                      step="15"
+                      value={portfolioConfig.trailingTimeCycleMinutes}
+                      onChange={(event) => setPortfolioDraft({
+                        ...portfolioConfig,
+                        trailingTimeCycleMinutes: Number(event.target.value),
+                      })}
+                      aria-describedby="account-trailing-time-cycle-help"
+                    />
+                    <small id="account-trailing-time-cycle-help">
+                      The activation offset and initial gap decrease continuously toward zero over this cycle. Use 15-minute steps (15–4320 minutes).
+                    </small>
+                  </div>
+                  <div className="portfolio-risk-control portfolio-risk-buffer-control">
+                    <label htmlFor="account-trailing-activation-offset">
+                      <span>Trailing activation offset (open-trade profit buffer)</span>
+                      <strong>{portfolioConfig.trailingActivationOffsetPips} pips</strong>
+                    </label>
+                    <input
+                      id="account-trailing-activation-offset"
+                      aria-label="Account-wide trailing activation offset in pips"
+                      type="number"
+                      min="0.1"
+                      max="10000"
+                      step="0.1"
+                      value={portfolioConfig.trailingActivationOffsetPips}
+                      onChange={(event) => setPortfolioDraft({
+                        ...portfolioConfig,
+                        trailingActivationOffsetPips: event.target.value,
+                      })}
+                    />
+                    <small id="account-trailing-activation-offset-help">
+                      Initial favorable move required before profit trailing activates.
+                    </small>
+                    <label htmlFor="account-trailing-gap">
+                      <span>Initial trailing gap</span>
+                      <strong>{portfolioConfig.trailingGapPips} pips</strong>
+                    </label>
+                    <input
+                      id="account-trailing-gap"
+                      aria-label="Account-wide initial trailing gap in pips"
+                      type="number"
+                      min="0.1"
+                      max="10000"
+                      step="0.1"
+                      value={portfolioConfig.trailingGapPips}
+                      onChange={(event) => setPortfolioDraft({
+                        ...portfolioConfig,
+                        trailingGapPips: event.target.value,
+                      })}
+                    />
+                    <small id="account-trailing-gap-help">
+                      The active broker gap also responds to profit and M5 ATR and respects OANDA's minimum distance.
+                    </small>
+                  </div>
+                </div>
+              </> : <>
+                <strong className="portfolio-risk-trailing-scope">Automatic profile is shared by every configured pair. Preview reference: {selectedPair}.</strong>
+                {automaticTrailingPreviewQuery.isLoading && <p className="risk-helper" role="status">Loading completed M5, H1 and D1 candles for {selectedPair}…</p>}
+                {automaticTrailingPreviewQuery.isError && <p className="risk-preview-warning" role="alert">
+                  {automaticTrailingPreviewQuery.error instanceof Error
+                    ? automaticTrailingPreviewQuery.error.message
+                    : 'Automatic trailing preview is unavailable.'}
+                  {' '}
+                  <button
+                    type="button"
+                    className="risk-action-button"
+                    onClick={() => void automaticTrailingPreviewQuery.refetch()}
+                    disabled={automaticTrailingPreviewQuery.isFetching}
+                  >
+                    {automaticTrailingPreviewQuery.isFetching ? 'Retrying…' : 'Retry preview'}
+                  </button>
+                </p>}
+                {automaticTrailingPreviewQuery.data && <dl className="risk-trailing-profile-values">
+                  <div><dt>Trailing activation offset</dt><dd>{Number(automaticTrailingPreviewQuery.data.activationOffsetPips).toFixed(1)} pips</dd></div>
+                  <div><dt>Initial trailing gap (base)</dt><dd>{Number(automaticTrailingPreviewQuery.data.initialGapPips).toFixed(1)} pips</dd></div>
+                  <div><dt>Trailing distance time cycle</dt><dd>{automaticTrailingPreviewQuery.data.cycleMinutes} min</dd></div>
+                </dl>}
+                {automaticTrailingPreviewQuery.data && <p className="risk-field-help">
+                  ATR(14) quote-price inputs: M5 {Number(automaticTrailingPreviewQuery.data.atrM5).toPrecision(5)},
+                  H1 {Number(automaticTrailingPreviewQuery.data.atrH1).toPrecision(5)},
+                  D1 {Number(automaticTrailingPreviewQuery.data.atrD1).toPrecision(5)} · pip size {automaticTrailingPreviewQuery.data.pipSize}.
+                </p>}
+                <p className="risk-field-help">
+                  Heuristic, not backtested or a profitability guarantee: activation = 1× H1 ATR(14);
+                  base gap = 2× M5 ATR(14), bounded by OANDA's minimum and maximum trailing distances;
+                  cycle = D1 ATR(14) ÷ H1 ATR(14) × 60, rounded to 15-minute steps and bounded to 15–4320 minutes.
+                  Existing adaptive ATR and profit-lock rules still determine the submitted stop distance.
+                  New trades opened during Automatic mode snapshot their profile once, when completed candles are available; existing trades are unchanged.
+                </p>
+              </>}
+            </section>
             <div className="portfolio-risk-actions">
               <button className="secondary-action" type="button" disabled={portfolioMutation.isPending || correlatedProtectionMutation.isPending || !portfolioSettingsValid} onClick={() => portfolioMutation.mutate(portfolioConfig)}>{portfolioMutation.isPending ? 'Saving…' : '💾 Save portfolio settings'}</button>
               <button className={portfolioConfig.stopped ? 'primary-action' : 'risk-emergency-button'} type="button" disabled={portfolioMutation.isPending || correlatedProtectionMutation.isPending || !portfolioSettingsValid} onClick={() => portfolioMutation.mutate({ ...portfolioConfig, stopped: !portfolioConfig.stopped, stopReason: !portfolioConfig.stopped ? 'Manually stopped from the portfolio risk panel' : null })}>{portfolioConfig.stopped ? '▶ Resume trading' : '⛔ Stop new trades'}</button>
@@ -1332,67 +1396,6 @@ export function RiskPage() {
                 {supertrendSettingsUnsaved && <small className="supertrend-unsaved" role="status">Supertrend timeframe is not saved yet. Save the Risk policy to apply it to automatic entries.</small>}
               </section>}
             </div>
-            <section className="risk-trailing-profile-panel" aria-label={`${selectedPair} trailing profile`}>
-              <div className="risk-trailing-profile-heading">
-                <div>
-                  <strong>Trailing distance time cycle · {selectedPair}</strong>
-                  <small>Select account-wide manual values or a per-pair automatic profile.</small>
-                </div>
-                <label className="risk-trailing-profile-mode">
-                  <span>Parameter mode</span>
-                  <select
-                    aria-label={`${selectedPair} trailing parameter mode`}
-                    value={form.trailingParameterMode}
-                    onChange={(event) => update(
-                      'trailingParameterMode',
-                      event.target.value as RiskConfig['trailingParameterMode'],
-                    )}
-                  >
-                    <option value="manual">Manual · account-wide values</option>
-                    <option value="automatic">Automatic · this pair</option>
-                  </select>
-                </label>
-              </div>
-              {form.trailingParameterMode === 'automatic' && <>
-                {automaticTrailingPreviewQuery.isLoading && <p className="risk-helper" role="status">Loading completed M5, H1 and D1 candles for this pair…</p>}
-                {automaticTrailingPreviewQuery.isError && <p className="risk-preview-warning" role="alert">
-                  {automaticTrailingPreviewQuery.error instanceof Error
-                    ? automaticTrailingPreviewQuery.error.message
-                    : 'Automatic trailing preview is unavailable.'}
-                  {' '}
-                  <button
-                    type="button"
-                    className="risk-action-button"
-                    onClick={() => void automaticTrailingPreviewQuery.refetch()}
-                    disabled={automaticTrailingPreviewQuery.isFetching}
-                  >
-                    {automaticTrailingPreviewQuery.isFetching ? 'Retrying…' : 'Retry preview'}
-                  </button>
-                </p>}
-                {automaticTrailingPreviewQuery.data && <dl className="risk-trailing-profile-values">
-                  <div><dt>Trailing activation offset</dt><dd>{Number(automaticTrailingPreviewQuery.data.activationOffsetPips).toFixed(1)} pips</dd></div>
-                  <div><dt>Initial trailing gap (base)</dt><dd>{Number(automaticTrailingPreviewQuery.data.initialGapPips).toFixed(1)} pips</dd></div>
-                  <div><dt>Trailing distance time cycle</dt><dd>{automaticTrailingPreviewQuery.data.cycleMinutes} min</dd></div>
-                </dl>}
-                {automaticTrailingPreviewQuery.data && <p className="risk-field-help">
-                  ATR(14) inputs in quote-price units: M5 {Number(automaticTrailingPreviewQuery.data.atrM5).toPrecision(5)},
-                  H1 {Number(automaticTrailingPreviewQuery.data.atrH1).toPrecision(5)},
-                  D1 {Number(automaticTrailingPreviewQuery.data.atrD1).toPrecision(5)} · pip size {automaticTrailingPreviewQuery.data.pipSize}.
-                </p>}
-                <p className="risk-field-help">
-                  Heuristic, not backtested or a profitability guarantee: activation = 1× H1 ATR(14);
-                  initial gap = 2× M5 ATR(14), bounded by OANDA’s reported minimum and maximum trailing distances;
-                  cycle = D1 ATR(14) ÷ H1 ATR(14) × 60, rounded to 15-minute steps and bounded to 15–4320 minutes.
-                  The gap is a base parameter; the existing adaptive ATR, profit-lock and broker-distance rules still determine the submitted stop distance.
-                  Values are captured once on the first successful monitor cycle after a new trade opens,
-                  when required completed candles are available, and persist across restarts.
-                  Trades already open when Automatic is enabled keep their existing settings. Save the risk policy to apply this mode.
-                </p>
-              </>}
-              {form.trailingParameterMode === 'manual' && <p className="risk-field-help">
-                Uses the account-wide manual activation offset, initial gap and time cycle configured in Portfolio risk.
-              </p>}
-            </section>
             <section
               className={`global-signal-panel${form.globalSignalEnabled ? ' is-enabled' : ''}`}
               aria-label="Global Signal settings"
