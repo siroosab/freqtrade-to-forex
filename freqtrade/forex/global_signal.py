@@ -31,6 +31,7 @@ class GlobalSignalSettings(TypedDict):
     enabled: bool
     primary_timeframe: str
     auxiliary_timeframe: str
+    regime_timeframe: str
     exit_mode: str
     min_zone_candles: int
     entry_mode: str
@@ -48,6 +49,14 @@ def _timeframe_seconds(timeframe: str) -> int:
         return int(timeframe_to_seconds(freqtrade_timeframe(timeframe)))
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"Unsupported Global Signal timeframe: {timeframe}") from exc
+
+
+def _default_regime_timeframe(auxiliary_timeframe: str) -> str:
+    auxiliary_seconds = _timeframe_seconds(auxiliary_timeframe)
+    for timeframe in ("H4", "H12", "D", "W", "M"):
+        if _timeframe_seconds(timeframe) > auxiliary_seconds:
+            return timeframe
+    return "OFF"
 
 
 def validate_global_signal_settings(
@@ -77,6 +86,21 @@ def validate_global_signal_settings(
             "Global Signal auxiliary timeframe must be equal to or higher than "
             "the primary timeframe"
         )
+
+    raw_regime_timeframe = config.get("globalSignalRegimeTimeframe")
+    if raw_regime_timeframe is None:
+        regime_timeframe = _default_regime_timeframe(auxiliary_timeframe)
+    elif raw_regime_timeframe == "OFF":
+        regime_timeframe = "OFF"
+    else:
+        try:
+            regime_timeframe = validate_supertrend_timeframe(raw_regime_timeframe)
+        except ValueError as exc:
+            raise ValueError(f"Global Signal regime {exc}") from exc
+        if _timeframe_seconds(regime_timeframe) <= _timeframe_seconds(auxiliary_timeframe):
+            raise ValueError(
+                "Global Signal regime timeframe must be higher than the auxiliary timeframe"
+            )
 
     exit_mode = config.get(
         "globalSignalExitMode", GLOBAL_SIGNAL_DEFAULTS["globalSignalExitMode"]
@@ -123,11 +147,39 @@ def validate_global_signal_settings(
         "enabled": enabled,
         "primary_timeframe": primary_timeframe,
         "auxiliary_timeframe": auxiliary_timeframe,
+        "regime_timeframe": regime_timeframe,
         "exit_mode": exit_mode,
         "min_zone_candles": min_zone_candles,
         "entry_mode": entry_mode,
         "entry_tracking_seconds": entry_tracking_seconds,
     }
+
+
+def global_signal_regime_allows_side(
+    regime_points: Sequence[Mapping[str, object]] | None,
+    side: str,
+    index: int = -1,
+) -> bool:
+    if regime_points is None:
+        return True
+    if not regime_points:
+        return False
+    try:
+        regime_side = regime_points[index].get("side")
+    except IndexError:
+        return False
+    return regime_side == side
+
+
+def global_signal_transition_allowed_by_regime(
+    transition: GlobalSignalTransition,
+    regime_points: Sequence[Mapping[str, object]] | None,
+) -> bool:
+    return global_signal_regime_allows_side(
+        regime_points,
+        transition["side"],
+        transition["index"],
+    )
 
 
 def _validate_global_signal_tracking_context(
@@ -748,6 +800,7 @@ def global_signal_history(
     points: Sequence[Mapping[str, object]],
     close_prices: Sequence[float],
     min_zone_candles: int,
+    regime_points: Sequence[Mapping[str, object]] | None = None,
 ) -> list[dict[str, object]]:
     """Simulate signal exits and calculate chart returns by matching trades backward."""
     transitions = global_signal_transitions(points, min_zone_candles)
@@ -758,6 +811,7 @@ def global_signal_history(
     pending_side: str | None = None
     pending_index: int | None = None
     active_transition_side: str | None = None
+    active_transition_allowed_by_regime = False
 
     def add_marker(index: int, side: str, signal_type: str, price: float, **extra: object) -> None:
         point = points[index]
@@ -787,6 +841,12 @@ def global_signal_history(
             open_side,
             transition,
         )
+        if pending_entry is not None and not global_signal_regime_allows_side(
+            regime_points,
+            pending_entry,
+            index,
+        ):
+            pending_entry = None
         opened_this_candle = pending_entry is not None
         if pending_entry is not None:
             add_marker(index, pending_entry, f"entry_{pending_entry.lower()}", price)
@@ -798,10 +858,29 @@ def global_signal_history(
             transition,
             active_transition_side,
         )
+        if transition is not None:
+            active_transition_allowed_by_regime = global_signal_transition_allowed_by_regime(
+                transition,
+                regime_points,
+            )
+        elif active_transition_side is None:
+            active_transition_allowed_by_regime = False
 
         if transition is not None and open_side is None:
             if pending_side is not None:
-                pending_side = transition["side"]
+                if global_signal_transition_allowed_by_regime(
+                    transition,
+                    regime_points,
+                ):
+                    pending_side = transition["side"]
+                else:
+                    pending_side = None
+                    pending_index = None
+                continue
+            if not global_signal_transition_allowed_by_regime(
+                transition,
+                regime_points,
+            ):
                 continue
             pending_side = transition["side"]
             pending_index = index + 1
@@ -825,9 +904,19 @@ def global_signal_history(
             )
             open_side = None
             entry_price = None
-            pending_side = active_transition_side
-            pending_index = index + 1
+            can_reenter = (
+                active_transition_allowed_by_regime
+                and active_transition_side is not None
+                and global_signal_regime_allows_side(
+                    regime_points,
+                    active_transition_side,
+                    index,
+                )
+            )
+            pending_side = active_transition_side if can_reenter else None
+            pending_index = index + 1 if can_reenter else None
             active_transition_side = None
+            active_transition_allowed_by_regime = False
             continue
         if transition is not None and not opened_this_candle:
             add_marker(

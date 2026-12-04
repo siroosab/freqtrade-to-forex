@@ -22,6 +22,7 @@ export type RiskConfig = {
   globalSignalEnabled: boolean
   globalSignalPrimaryTimeframe: RiskConfig['supertrendTimeframe']
   globalSignalAuxiliaryTimeframe: RiskConfig['supertrendTimeframe']
+  globalSignalRegimeTimeframe: 'OFF' | RiskConfig['supertrendTimeframe']
   globalSignalExitMode: 'normal' | 'signal'
   globalSignalMinZoneCandles: number
   globalSignalEntryMode: 'immediate' | 'trailing'

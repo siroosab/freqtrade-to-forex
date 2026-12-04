@@ -7,6 +7,8 @@ from freqtrade.forex.global_signal import (
     advance_global_signal_entry_tracking,
     global_signal_active_transition,
     global_signal_history,
+    global_signal_regime_allows_side,
+    global_signal_transition_allowed_by_regime,
     global_signal_transitions,
     validate_global_signal_settings,
 )
@@ -103,6 +105,51 @@ def test_signal_history_matches_each_exit_to_its_entry_from_the_chart_end() -> N
     assert markers[3]["profitPercent"] == pytest.approx(100 / 12)
 
 
+def test_regime_gate_rejects_countertrend_entries_but_keeps_signal_exits() -> None:
+    points = _points("SHORT", "SHORT", "LONG", "LONG", "SHORT", "SHORT")
+    regime_points = _points("SHORT", "SHORT", "SHORT", "SHORT", "SHORT", "SHORT")
+    transitions = global_signal_transitions(points, min_zone_candles=2)
+
+    assert not global_signal_transition_allowed_by_regime(
+        transitions[0],
+        regime_points,
+    )
+    assert global_signal_transition_allowed_by_regime(
+        transitions[1],
+        regime_points,
+    )
+    assert global_signal_regime_allows_side(regime_points, "SHORT")
+    assert not global_signal_regime_allows_side(regime_points, "LONG")
+    assert not global_signal_regime_allows_side([], "SHORT")
+
+    markers = global_signal_history(
+        points,
+        [1.0] * len(points),
+        2,
+        regime_points,
+    )
+    assert [marker["signalType"] for marker in markers] == ["entry_short"]
+    assert markers[0]["index"] == 5
+
+
+def test_counter_regime_signal_exit_does_not_queue_a_new_entry() -> None:
+    points = _points("SHORT", "SHORT", "LONG", "LONG", "SHORT", "SHORT")
+    regime_points = _points("LONG", "LONG", "LONG", "LONG", "LONG", "LONG")
+
+    markers = global_signal_history(
+        points,
+        [1.0, 1.0, 1.0, 1.1, 1.2, 1.3],
+        2,
+        regime_points,
+    )
+
+    assert [marker["signalType"] for marker in markers] == [
+        "entry_long",
+        "exit_long",
+    ]
+    assert markers[1]["index"] == 4
+
+
 @pytest.mark.parametrize(
     ("override", "message"),
     [
@@ -120,6 +167,13 @@ def test_signal_history_matches_each_exit_to_its_entry_from_the_chart_end() -> N
         ({"globalSignalMinZoneCandles": True}, "integer between 1 and 1000"),
         ({"globalSignalMinZoneCandles": 1001}, "integer between 1 and 1000"),
         ({"globalSignalEntryMode": "unknown"}, "must be immediate or trailing"),
+        (
+            {
+                "globalSignalAuxiliaryTimeframe": "H1",
+                "globalSignalRegimeTimeframe": "H1",
+            },
+            "must be higher than the auxiliary timeframe",
+        ),
         ({"globalSignalEntryTrackingSeconds": 14}, "integer between 15 and 3600"),
         ({"globalSignalEntryTrackingSeconds": True}, "integer between 15 and 3600"),
     ],
@@ -134,6 +188,7 @@ def test_global_signal_settings_have_safe_defaults() -> None:
         "enabled": False,
         "primary_timeframe": "M15",
         "auxiliary_timeframe": "H1",
+        "regime_timeframe": "H4",
         "exit_mode": "normal",
         "min_zone_candles": 15,
         "entry_mode": "trailing",
@@ -149,12 +204,42 @@ def test_global_signal_supports_five_minute_primary_timeframe(
     primary: str,
     auxiliary: str,
 ) -> None:
-    settings = validate_global_signal_settings({
-        "globalSignalPrimaryTimeframe": primary,
-        "globalSignalAuxiliaryTimeframe": auxiliary,
-    })
+    settings = validate_global_signal_settings(
+        {
+            "globalSignalPrimaryTimeframe": primary,
+            "globalSignalAuxiliaryTimeframe": auxiliary,
+        }
+    )
 
     assert settings["primary_timeframe"] == "M5"
+
+
+def test_global_signal_selects_a_slower_default_regime_or_off() -> None:
+    assert (
+        validate_global_signal_settings(
+            {
+                "globalSignalAuxiliaryTimeframe": "H4",
+            }
+        )["regime_timeframe"]
+        == "H12"
+    )
+    assert (
+        validate_global_signal_settings(
+            {
+                "globalSignalAuxiliaryTimeframe": "M",
+            }
+        )["regime_timeframe"]
+        == "OFF"
+    )
+    assert (
+        validate_global_signal_settings(
+            {
+                "globalSignalAuxiliaryTimeframe": "H1",
+                "globalSignalRegimeTimeframe": "OFF",
+            }
+        )["regime_timeframe"]
+        == "OFF"
+    )
 
 
 def _minute_history(start: str = "2026-10-13T11:40:00Z") -> list[dict[str, str]]:

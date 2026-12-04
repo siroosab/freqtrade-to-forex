@@ -24,8 +24,10 @@ beyond the underlying price trend.
 
 Inverse trailing's M1 close confirmation may avoid some shallow pullbacks but
 can also enter late or miss a fast reversal. A close beyond the prior candle
-extreme does not establish that a larger trend has changed, and a single chart
-example is not evidence of improved expectancy.
+extreme does not establish that a larger trend has changed. The independent
+higher-timeframe regime gate adds directional permission; it can still lag and
+miss genuine reversals. Neither confirmation is evidence of improved
+expectancy without out-of-sample testing.
 
 ## Rules
 
@@ -38,6 +40,14 @@ example is not evidence of improved expectancy.
   Supertrend direction is aligned to each completed primary candle. Missing or
   neutral direction produces no entry. No incomplete candle is used to
   anticipate a zone change.
+- **Regime confirmation:** The separate regime timeframe must be slower than
+  the auxiliary timeframe. Its completed Supertrend direction must agree with
+  the Global Signal transition to permit a new entry. The default chooses the
+  first supported timeframe slower than the auxiliary timeframe (H4 for the
+  default H1 auxiliary); `Off` preserves the previous behavior. Conflicting
+  signals are discarded, not queued, and a pending inverse-trailing setup is
+  cancelled if the regime turns against it. The gate does not suppress
+  Global Signal profit exits or broker risk protection.
 - **Entry:** A LONG entry is eligible when the aligned direction changes from
   SHORT to LONG; a SHORT entry is eligible on the opposite change. The previous
   non-neutral zone must have lasted for at least the configured minimum number
@@ -46,9 +56,9 @@ example is not evidence of improved expectancy.
   new direction can either enter using the existing immediate mode or start
   inverse trailing entry. No initial entry is inferred merely because the
   available history starts inside a LONG or SHORT zone.
-- **Inverse trailing entry (optional):** After a qualified signal, the executor
-  samples executable OANDA quotes and requests one-minute candles until the
-  configured timeout (default 10 minutes). Up to 20 completed one-minute
+- **Inverse trailing entry (optional):** After a regime-approved signal, the
+  executor samples executable OANDA quotes and requests one-minute candles
+  until the configured timeout (default 15 minutes). Up to 20 completed one-minute
   candles provide a median high-low range, bounded below by the current spread
   and one pip, for the adaptive rebound distance. LONG tracks the lowest ask and
   completed one-minute low; SHORT tracks the highest bid and completed
@@ -61,7 +71,7 @@ example is not evidence of improved expectancy.
   not used for an expired trailing signal. A missing pending order can trigger
   one replacement attempt through the configured entry pricing policy, but
   only for a confirmed trailing entry whose cancellation is verified. A changed
-  qualified direction or settings cancels the setup. Disabling Global Signal
+  qualified direction, regime approval, or settings cancels the setup. Disabling Global Signal
   or stopping automation ends active tracking but keeps its chart record. A
   signal-mode profitable close starts tracking from the first quote after
   close; unlike immediate mode, it does not wait a full primary candle.
@@ -76,8 +86,9 @@ example is not evidence of improved expectancy.
   exit condition remains active while that qualified opposite zone continues.
 - **Re-entry:** In immediate mode, after a close that is followed by an
   opposite Global Signal direction, entry is deferred until the following
-  completed primary candle. In inverse trailing mode, a qualified direction
-  starts quote tracking instead. When triggered, the entry still passes through
+  completed primary candle, if the regime still agrees. In inverse trailing
+  mode, a regime-approved direction starts quote tracking instead. When
+  triggered, the entry still passes through
   the existing side, position, sizing, order-pricing, and risk gates.
 - **Chart history:** The dashboard retains up to 50 completed inverse-trailing
   attempts per account, including timed-out, cancelled, triggered, and replaced
@@ -112,10 +123,11 @@ execution of the rules as evidence of a durable edge.
 
 ## Assumptions
 
-1. The default is disabled, with M15 primary, H1 auxiliary, a 10-candle
-   minimum prior zone, normal strategy/ROI exits, and immediate entry mode.
-   When inverse trailing is selected, its default tracking duration is 10
-   minutes. The API continues to store that duration in seconds.
+1. Global Signal is disabled by default, with M15 primary, H1 auxiliary, a
+   15-candle minimum prior zone, normal strategy/ROI exits, inverse trailing
+   entry timing, and a 15-minute tracking duration. When enabled, the regime
+   gate defaults to H4 for the default H1 auxiliary timeframe. The API stores
+   the tracking duration in seconds.
 2. The minimum-zone rule applies to Global Signal entries and signal exits.
    Existing loss-side trailing reacts to the selected Global auxiliary
    Supertrend direction using its established risk policy.
@@ -128,6 +140,8 @@ execution of the rules as evidence of a durable edge.
    one-minute ranges is a chosen confirmation threshold, not a statistically
    optimized parameter. The M1 structure-break confirmation can delay or miss
    a valid reversal, and it cannot guarantee a profitable entry.
+5. Inverse trailing remains a local entry-timing confirmation; it does not
+   replace the completed higher-timeframe regime check.
 
 ## Verdict
 

@@ -2267,8 +2267,9 @@ def test_global_signal_mode_replaces_chart_strategy_markers(tmp_path, monkeypatc
     assert chart["signals"][3]["blockedReason"] == "open_position"
     assert candle_requests[0][1:] == ("M15", 30)
     assert candle_requests[1][1:] == ("M15", 30)
-    assert candle_requests[-2][1:] == ("M5", 102)
-    assert candle_requests[-1][1] == "H1"
+    assert candle_requests[-3][1:] == ("M5", 102)
+    assert candle_requests[-2][1] == "H1"
+    assert candle_requests[-1][1] == "H4"
 
 
 @pytest.mark.parametrize(

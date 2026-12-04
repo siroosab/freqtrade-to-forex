@@ -65,6 +65,7 @@ from freqtrade.forex.email_notifications import (
 from freqtrade.forex.global_signal import (
     GLOBAL_SIGNAL_DEFAULTS,
     global_signal_history,
+    global_signal_transition_allowed_by_regime,
     global_signal_transitions,
     validate_global_signal_settings,
 )
@@ -1524,6 +1525,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "globalSignalEnabled": saved_global_signal["enabled"],
                         "globalSignalPrimaryTimeframe": saved_global_signal["primary_timeframe"],
                         "globalSignalAuxiliaryTimeframe": saved_global_signal["auxiliary_timeframe"],
+                        "globalSignalRegimeTimeframe": saved_global_signal["regime_timeframe"],
                         "globalSignalExitMode": saved_global_signal["exit_mode"],
                         "globalSignalMinZoneCandles": saved_global_signal["min_zone_candles"],
                         "globalSignalEntryMode": saved_global_signal["entry_mode"],
@@ -1578,6 +1580,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "globalSignalEnabled": global_signal["enabled"],
             "globalSignalPrimaryTimeframe": global_signal["primary_timeframe"],
             "globalSignalAuxiliaryTimeframe": global_signal["auxiliary_timeframe"],
+            "globalSignalRegimeTimeframe": global_signal["regime_timeframe"],
             "globalSignalExitMode": global_signal["exit_mode"],
             "globalSignalMinZoneCandles": global_signal["min_zone_candles"],
             "globalSignalEntryMode": global_signal["entry_mode"],
@@ -4858,6 +4861,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "globalSignalEnabled",
             "globalSignalPrimaryTimeframe",
             "globalSignalAuxiliaryTimeframe",
+            "globalSignalRegimeTimeframe",
             "globalSignalExitMode",
             "globalSignalMinZoneCandles",
             "globalSignalEntryMode",
@@ -4903,6 +4907,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "globalSignalEnabled": global_signal["enabled"],
             "globalSignalPrimaryTimeframe": global_signal["primary_timeframe"],
             "globalSignalAuxiliaryTimeframe": global_signal["auxiliary_timeframe"],
+            "globalSignalRegimeTimeframe": global_signal["regime_timeframe"],
             "globalSignalExitMode": global_signal["exit_mode"],
             "globalSignalMinZoneCandles": global_signal["min_zone_candles"],
             "globalSignalEntryMode": global_signal["entry_mode"],
@@ -5751,6 +5756,43 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         primary_timeframe,
                         auxiliary_timeframe,
                     )
+                    global_regime_points = None
+                    regime_timeframe = global_signal_settings["regime_timeframe"]
+                    if regime_timeframe != "OFF":
+                        global_regime_count = min(
+                            required_supertrend_candle_count(
+                                primary_timeframe,
+                                regime_timeframe,
+                                len(global_primary),
+                            ),
+                            5000,
+                        )
+                        global_regime_raw = await client.get_candles(
+                            instrument_name,
+                            supertrend_granularity(regime_timeframe),
+                            count=global_regime_count,
+                        )
+                        global_regime = df_from_raw_candles(
+                            [
+                                candle
+                                for candle in global_regime_raw
+                                if candle.complete
+                            ]
+                        )
+                        if global_regime.empty:
+                            raise HTTPException(
+                                status_code=503,
+                                detail=(
+                                    "No completed Global Signal regime candles "
+                                    f"returned for {normalized_pair}"
+                                ),
+                            )
+                        global_regime_points = analyze_supertrend_filter(
+                            global_primary,
+                            global_regime,
+                            primary_timeframe,
+                            regime_timeframe,
+                        )["points"]
                     if global_signal_settings["exit_mode"] == "signal":
                         global_markers = global_signal_history(
                             global_analysis["points"],
@@ -5758,6 +5800,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 global_primary["close"], errors="coerce"
                             ).to_numpy(dtype=float).tolist(),
                             global_signal_settings["min_zone_candles"],
+                            global_regime_points,
                         )
                         signals = []
                     else:
@@ -5786,6 +5829,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 ]["endTime"],
                             }
                             for transition in transitions
+                            if global_signal_transition_allowed_by_regime(
+                                transition,
+                                global_regime_points,
+                            )
                         ]
                         signals = [
                             item

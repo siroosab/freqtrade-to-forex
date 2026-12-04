@@ -865,6 +865,7 @@ def test_global_signal_gap_entry_is_eligible_on_following_primary_candle() -> No
         "2026-10-03T17:00:00+00:00",
         "M15",
         "H1",
+        "OFF",
         10,
     )
 
@@ -874,7 +875,17 @@ def test_global_signal_gap_entry_is_eligible_on_following_primary_candle() -> No
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["shallow_pullback", "timeout", "replacement"])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "shallow_pullback",
+        "timeout",
+        "replacement",
+        "regime_conflict",
+        "regime_change",
+        "regime_change_retry",
+    ],
+)
 async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
     monkeypatch,
     scenario,
@@ -890,6 +901,12 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
         "globalSignalAuxiliaryTimeframe": "M30",
+        "globalSignalRegimeTimeframe": (
+            "H4"
+            if scenario
+            in {"regime_conflict", "regime_change", "regime_change_retry"}
+            else "OFF"
+        ),
         "globalSignalExitMode": "normal",
         "globalSignalMinZoneCandles": 1,
         "globalSignalEntryMode": "trailing",
@@ -905,9 +922,28 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         del instrument, pair, timeframe, revision, candles
         return StrategyAdapter()
 
-    def analyze_global_filter(primary, auxiliary, primary_timeframe, auxiliary_timeframe):
-        del auxiliary, primary_timeframe, auxiliary_timeframe
-        sides = ["SHORT", "SHORT", "LONG"][-len(primary):]
+    regime_analysis_calls = 0
+
+    def analyze_global_filter(
+        primary,
+        auxiliary,
+        primary_timeframe,
+        auxiliary_timeframe,
+    ):
+        nonlocal regime_analysis_calls
+        del auxiliary, primary_timeframe
+        if scenario == "regime_conflict" and auxiliary_timeframe == "H4":
+            sides = ["SHORT"] * len(primary)
+        elif (
+            scenario in {"regime_change", "regime_change_retry"}
+            and auxiliary_timeframe == "H4"
+        ):
+            regime_analysis_calls += 1
+            sides = [
+                "LONG" if regime_analysis_calls == 1 else "SHORT"
+            ] * len(primary)
+        else:
+            sides = ["SHORT", "SHORT", "LONG"][-len(primary):]
         return {
             "currentSide": sides[-1],
             "points": [
@@ -978,10 +1014,17 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         [],
     )
 
-    assert first["status"] == "entry_tracking"
-    assert first["entryTracking"]["status"] == "tracking"
-    assert ("EUR_USD", "M1", 20) in client.candle_requests
-    assert checkpointed_tracking["EUR_USD"]["status"] == "tracking"
+    if scenario == "regime_conflict":
+        assert first["status"] == "no_entry", first
+        assert "does not agree" in str(first["reason"])
+        assert "H4" in [request[1] for request in client.candle_requests]
+        assert ("EUR_USD", "M1", 20) not in client.candle_requests
+        assert not executor.global_signal_entry_tracking
+    else:
+        assert first["status"] == "entry_tracking"
+        assert first["entryTracking"]["status"] == "tracking"
+        assert ("EUR_USD", "M1", 20) in client.candle_requests
+        assert checkpointed_tracking["EUR_USD"]["status"] == "tracking"
     assert not executed
 
     if scenario == "timeout":
@@ -1002,6 +1045,22 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
             "candleTime": "2026-10-13T12:00:00Z",
             "row": 1,
         }
+    elif scenario == "regime_change_retry":
+        tracking = executor.global_signal_entry_tracking["EUR_USD"]
+        tracking.update({
+            "status": "triggered",
+            "replacementRequested": True,
+        })
+        executor.entry_retries["EUR_USD"] = {
+            "orderId": "regime-pending-order",
+            "clientOrderId": "auto-eur-usd",
+            "side": "long",
+            "signal": "long",
+            "signalSource": "global",
+            "candleTime": "2026-10-13T12:00:00Z",
+            "row": 1,
+        }
+        client.pending_orders = [{"id": "regime-pending-order"}]
     elif scenario == "shallow_pullback":
         quotes[0] = replace(
             quotes[0],
@@ -1009,6 +1068,11 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
             bid=Decimal("1.1003"),
             ask=Decimal("1.1005"),
         )
+    pending_orders = (
+        [{"id": "regime-pending-order"}]
+        if scenario == "regime_change_retry"
+        else []
+    )
     second = await executor._run_pair(
         "EUR_USD",
         "EUR/USD",
@@ -1016,7 +1080,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         {"hyperopt": {}},
         SimpleNamespace(),
         [],
-        [],
+        pending_orders,
     )
     if scenario == "replacement":
         assert second["status"] == "filled", second
@@ -1027,16 +1091,39 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         assert second["status"] == "entry_tracking_expired", second
         assert not executed
         assert "entry was skipped" in str(second["reason"])
+    elif scenario == "regime_conflict":
+        assert second["status"] in {"no_entry", "already_processed"}, second
+        assert "H4" in [request[1] for request in client.candle_requests]
+        assert ("EUR_USD", "M1", 20) not in client.candle_requests
+        assert not executor.global_signal_entry_tracking
+        assert not executed
+    elif scenario == "regime_change":
+        assert second["status"] == "entry_tracking_cancelled", second
+        assert second["entryTracking"]["cancelReason"] == "regime_changed"
+        assert not executed
+    elif scenario == "regime_change_retry":
+        assert second["status"] == "entry_cancelled", second
+        assert second["orderId"] == "regime-pending-order"
+        assert client.cancelled_order_ids == ["regime-pending-order"]
+        assert not executor.entry_retries
+        assert (
+            executor.global_signal_entry_tracking["EUR_USD"]["cancelReason"]
+            == "regime_changed"
+        )
+        assert not executed
     else:
         assert second["status"] == "entry_tracking", second
         assert not executed
-    assert executor.global_signal_entry_tracking["EUR_USD"]["status"] == (
-        "expired"
-        if scenario == "timeout"
-        else "triggered"
-        if scenario == "replacement"
-        else "tracking"
-    )
+    if scenario != "regime_conflict":
+        assert executor.global_signal_entry_tracking["EUR_USD"]["status"] == (
+            "expired"
+            if scenario == "timeout"
+            else "triggered"
+            if scenario == "replacement"
+            else "cancelled"
+            if scenario in {"regime_change", "regime_change_retry"}
+            else "tracking"
+        )
     if scenario == "timeout":
         assert "fallbackEntryAttempted" not in (
             executor.global_signal_entry_tracking["EUR_USD"]
@@ -1058,6 +1145,7 @@ async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
         "globalSignalAuxiliaryTimeframe": "M30",
+        "globalSignalRegimeTimeframe": "OFF",
         "globalSignalExitMode": "normal",
         "globalSignalMinZoneCandles": 1,
         "globalSignalEntryMode": "immediate",
@@ -1153,6 +1241,7 @@ async def test_global_signal_exit_closes_only_finite_profitable_positions(
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
         "globalSignalAuxiliaryTimeframe": "M30",
+        "globalSignalRegimeTimeframe": "OFF",
         "globalSignalExitMode": "signal",
         "globalSignalMinZoneCandles": 10,
     })
@@ -3342,6 +3431,7 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "globalSignalEnabled": True,
                 "globalSignalPrimaryTimeframe": "M5",
                 "globalSignalAuxiliaryTimeframe": "H4",
+                "globalSignalRegimeTimeframe": "H12",
                 "globalSignalExitMode": "signal",
                 "globalSignalMinZoneCandles": 10,
                 "globalSignalEntryMode": "trailing",
@@ -3362,6 +3452,15 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "globalSignalAuxiliaryTimeframe": "H1",
             },
         )
+        invalid_regime_timeframe = client.post(
+            "/api/v1/account/risk/config",
+            headers=headers,
+            json={
+                "pair": "EUR/USD",
+                "globalSignalAuxiliaryTimeframe": "H1",
+                "globalSignalRegimeTimeframe": "H1",
+            },
+        )
         invalid_tracking_duration = client.post(
             "/api/v1/account/risk/config",
             headers=headers,
@@ -3377,21 +3476,25 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
     assert default.json()["globalSignalMinZoneCandles"] == 15
     assert default.json()["globalSignalEntryMode"] == "trailing"
     assert default.json()["globalSignalEntryTrackingSeconds"] == 900
+    assert default.json()["globalSignalRegimeTimeframe"] == "H4"
     assert "globalSignalEntryRetracementPips" not in default.json()
     assert saved.status_code == 200, saved.text
     assert saved.json()["supertrendTimeframe"] == "H12"
     assert saved.json()["globalSignalEnabled"] is True
     assert saved.json()["globalSignalPrimaryTimeframe"] == "M5"
     assert saved.json()["globalSignalAuxiliaryTimeframe"] == "H4"
+    assert saved.json()["globalSignalRegimeTimeframe"] == "H12"
     assert saved.json()["globalSignalExitMode"] == "signal"
     assert saved.json()["globalSignalEntryMode"] == "trailing"
     assert saved.json()["globalSignalEntryTrackingSeconds"] == 240
     assert "globalSignalEntryRetracementPips" not in saved.json()
     assert invalid_timeframe.status_code == 400
     assert invalid_global_timeframe.status_code == 400
+    assert invalid_regime_timeframe.status_code == 400
     assert invalid_tracking_duration.status_code == 400
     assert reloaded.json()["supertrendTimeframe"] == "H12"
     assert reloaded.json()["globalSignalEnabled"] is True
+    assert reloaded.json()["globalSignalRegimeTimeframe"] == "H12"
     assert reloaded.json()["globalSignalPrimaryTimeframe"] == "M5"
     assert reloaded.json()["globalSignalEntryMode"] == "trailing"
     assert reloaded.json()["globalSignalEntryTrackingSeconds"] == 240
