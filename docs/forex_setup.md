@@ -235,6 +235,11 @@ their current behavior. If completed candles or instrument data are
 unavailable, the manager reports the automatic-profile error and does not
 silently substitute the manual values.
 
+The Dashboard's trade monitor and **Trailing distance cycle** details use each
+trade's saved profile, rather than the account's manual values. Until a new
+Automatic profile is captured, the Dashboard reports that it is pending or
+unavailable instead of drawing a manual cycle for that trade.
+
 The cycle starts at the trade's broker open time. Its multiplier decreases
 linearly from 1 to 0 over the configured cycle, shrinking the activation offset
 and gap together. For example, halfway through a 45-minute cycle, configured

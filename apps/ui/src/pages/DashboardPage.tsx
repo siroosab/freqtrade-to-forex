@@ -220,6 +220,16 @@ function trailingTimeMultiplier(elapsedMinutes: number, cycleMinutes: number): n
   return Math.max(0, 1 - elapsedMinutes / cycleMinutes)
 }
 
+function trailingCycleForPosition(position: BrokerTrade, fallback: number): number | null {
+  const profile = position.trailingProfile
+  if (!profile) return fallback
+  if (
+    profile.status !== 'ready'
+    || (profile.mode === 'automatic' && profile.cycleMinutes === null)
+  ) return null
+  return profile.cycleMinutes ?? fallback
+}
+
 function TradeCycleChart({
   ageHours,
   closed,
@@ -438,6 +448,24 @@ function TradeDetailsPanel({
     trade.openedAt,
     trade.status === 'closed' && trade.closedAt ? Date.parse(trade.closedAt) : now,
   )
+  const profile = trade.trailingProfile
+  const automaticProfilePending = profile?.mode === 'automatic'
+    && (profile.status !== 'ready'
+      || profile.cycleMinutes === null
+      || profile.activationOffsetPips === null
+      || profile.initialGapPips === null)
+  const effectiveCycleMinutes = profile?.status === 'ready'
+    && profile.cycleMinutes !== null
+    ? profile.cycleMinutes
+    : cycleMinutes
+  const effectiveActivationOffsetPips = profile?.status === 'ready'
+    && profile.activationOffsetPips !== null
+    ? profile.activationOffsetPips
+    : profile?.mode === 'automatic' ? null : initialActivationOffsetPips
+  const effectiveInitialGapPips = profile?.status === 'ready'
+    && profile.initialGapPips !== null
+    ? profile.initialGapPips
+    : null
   const pnl = Number(trade.pnl)
   const stopDistance = trade.currentPrice && trade.stopLoss
     ? Math.abs(Number(trade.currentPrice) - Number(trade.stopLoss))
@@ -458,20 +486,33 @@ function TradeDetailsPanel({
       <div className="trade-details-grid">
         <section className="trade-detail-chart-block">
           <div className="trade-detail-chart-heading">
-            <div><h5>Trailing distance cycle</h5><p>Required favorable profit decreases smoothly to breakeven over the configured cycle.</p></div>
-            <strong>{ageHours === null || initialActivationOffsetPips === null
+            <div>
+              <h5>Trailing distance cycle</h5>
+              <p>{automaticProfilePending
+                ? `Automatic profile ${profile?.status === 'pending' ? 'is being calculated' : 'is unavailable'}.`
+                : `${profile?.mode === 'automatic' ? 'Automatic trade snapshot' : 'Manual account profile'} · ${formatCycleDuration(effectiveCycleMinutes)} cycle.`}</p>
+            </div>
+            <strong>{automaticProfilePending || ageHours === null || effectiveActivationOffsetPips === null
               ? '—'
-              : `${(Number(initialActivationOffsetPips) * trailingTimeMultiplier(ageHours * 60, cycleMinutes)).toFixed(2)} pips`}</strong>
+              : `${(Number(effectiveActivationOffsetPips) * trailingTimeMultiplier(ageHours * 60, effectiveCycleMinutes)).toFixed(2)} pips`}</strong>
           </div>
-          <TradeCycleChart
-            ageHours={ageHours}
-            closed={trade.status === 'closed'}
-            cycleMinutes={cycleMinutes}
-            initialActivationOffsetPips={initialActivationOffsetPips}
-          />
-          <p className="trade-chart-caption">
-            Activation buffer: {initialActivationOffsetPips ?? '—'} pips at open → 0 pips at {formatCycleDuration(cycleMinutes)}. Initial trailing gap is omitted; the broker stop distance and its minimum can change the actual close level.
-          </p>
+          {automaticProfilePending
+            ? <p className="trade-chart-empty" role="status">
+                The automatic cycle and pip values are shown after the trade profile snapshot is available; manual settings are not substituted.
+              </p>
+            : <>
+                <TradeCycleChart
+                  ageHours={ageHours}
+                  closed={trade.status === 'closed'}
+                  cycleMinutes={effectiveCycleMinutes}
+                  initialActivationOffsetPips={effectiveActivationOffsetPips}
+                />
+                <p className="trade-chart-caption">
+                  Activation buffer: {effectiveActivationOffsetPips ?? '—'} pips at open → 0 pips at {formatCycleDuration(effectiveCycleMinutes)}.
+                  {effectiveInitialGapPips !== null && ` Initial gap: ${effectiveInitialGapPips} pips.`}
+                  {' '}The broker stop distance and its minimum can change the actual close level.
+                </p>
+              </>}
         </section>
         <section className="trade-detail-chart-block">
           <div className="trade-detail-chart-heading">
@@ -759,11 +800,14 @@ function formatExecutionResultStatus(status: string): { label: string; icon: str
 
 function formatTrailingRecoveryStatus(
   position: BrokerTrade,
-  cycleMinutes: number,
+  cycleMinutes: number | null,
 ): string | null {
   const recovery = position.trailingRecovery
   if (!recovery) return null
   if (recovery.status === 'monitoring') {
+    if (cycleMinutes === null) {
+      return 'Automatic trailing profile is unavailable; cycle timing cannot be shown.'
+    }
     const remainingSeconds = Math.max(0, cycleMinutes * 60 - recovery.elapsedSeconds)
     const minutes = Math.floor(remainingSeconds / 60)
     const seconds = remainingSeconds % 60
@@ -1946,6 +1990,18 @@ export function DashboardPage() {
                           {position.stopLossType === 'trailing' && position.trailingStopDistance && (
                             <small>Gap {position.trailingStopDistance}</small>
                           )}
+                          {position.trailingProfile?.mode === 'automatic' && (
+                            <small className="trailing-management-note">
+                              {position.trailingProfile.status === 'ready'
+                                && position.trailingProfile.cycleMinutes !== null
+                                && position.trailingProfile.activationOffsetPips !== null
+                                && position.trailingProfile.initialGapPips !== null
+                                ? `Automatic · ${formatCycleDuration(position.trailingProfile.cycleMinutes ?? 0)} cycle · ${position.trailingProfile.activationOffsetPips} pip offset · ${position.trailingProfile.initialGapPips} pip initial gap`
+                                : position.trailingProfile.status === 'pending'
+                                  ? 'Automatic profile is being calculated'
+                                  : 'Automatic profile unavailable'}
+                            </small>
+                          )}
                           {positionView === 'open' && (
                             <small className="trailing-management-note">
                               {formatTrailingManagementReason(position)}
@@ -1955,7 +2011,10 @@ export function DashboardPage() {
                             <small className={position.trailingRecovery.status === 'failed' || position.trailingRecovery.status === 'interrupted' ? 'negative' : 'trailing-recovery-status'}>
                               {formatTrailingRecoveryStatus(
                                 position,
-                                portfolioRiskQuery.data?.config.trailingTimeCycleMinutes ?? 1440,
+                                trailingCycleForPosition(
+                                  position,
+                                  portfolioRiskQuery.data?.config.trailingTimeCycleMinutes ?? 1440,
+                                ),
                               )}
                             </small>
                           )}
@@ -1996,7 +2055,10 @@ export function DashboardPage() {
                             <small className={position.trailingRecovery.status === 'failed' || position.trailingRecovery.status === 'interrupted' ? 'negative' : 'trailing-recovery-status'}>
                               {formatTrailingRecoveryStatus(
                                 position,
-                                portfolioRiskQuery.data?.config.trailingTimeCycleMinutes ?? 1440,
+                                trailingCycleForPosition(
+                                  position,
+                                  portfolioRiskQuery.data?.config.trailingTimeCycleMinutes ?? 1440,
+                                ),
                               )}
                             </small>
                             <small className={position.trailingRecovery.priceImproved === false ? 'negative' : position.trailingRecovery.priceImproved === true ? 'positive' : 'trailing-recovery-status'}>

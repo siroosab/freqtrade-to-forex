@@ -1121,6 +1121,131 @@ def test_broker_positions_returns_open_and_closed_trade_details(monkeypatch):
     assert response.json()["open"][0]["trailingManagement"]["error"] == "OANDA token is required"
 
 
+def test_broker_positions_exposes_each_trade_trailing_profile(
+    tmp_path,
+    monkeypatch,
+):
+    class FakePrice:
+        instrument = "EUR_USD"
+        bid = Decimal("1.1000")
+        ask = Decimal("1.1002")
+
+    class FakeClient:
+        def __init__(self, token, account_id, environment):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def get_account_summary(self):
+            return SimpleNamespace(currency="GBP")
+
+        async def get_open_trades(self):
+            return [
+                {
+                    "id": "automatic-ready",
+                    "instrument": "EUR_USD",
+                    "currentUnits": "1000",
+                    "price": "1.1000",
+                    "openTime": "2026-12-02T10:00:00Z",
+                },
+                {
+                    "id": "automatic-pending",
+                    "instrument": "EUR_USD",
+                    "currentUnits": "1000",
+                    "price": "1.1000",
+                    "openTime": "2026-12-03T10:00:00Z",
+                },
+                {
+                    "id": "manual-existing",
+                    "instrument": "EUR_USD",
+                    "currentUnits": "1000",
+                    "price": "1.1000",
+                    "openTime": "2026-11-30T10:00:00Z",
+                },
+            ]
+
+        async def get_closed_trades(self, *, count=100):
+            return []
+
+        async def get_prices(self, instruments):
+            return [FakePrice()]
+
+    portfolio_path = tmp_path / "portfolio-risk.json"
+    portfolio_path.write_text(
+        json.dumps({
+            "trailingParameterMode": "automatic",
+            "trailingActivationOffsetPips": "2",
+            "trailingGapPips": "2",
+            "trailingTimeCycleMinutes": 1440,
+            "_trailingAutoPeriods": [{
+                "startedAt": "2026-12-01T00:00:00+00:00",
+                "endedAt": None,
+            }],
+        }),
+        encoding="utf-8",
+    )
+    portfolio_path.with_name("trailing-direction-state.json").write_text(
+        json.dumps({
+            "calculations": {},
+            "trades": {
+                "automatic-ready": {
+                    "automaticTrailingParameters": {
+                        "activationOffsetPips": "6.5",
+                        "initialGapPips": "4",
+                        "cycleMinutes": 300,
+                        "capturedAt": "2026-12-02T10:01:00+00:00",
+                    },
+                },
+            },
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(portfolio_path))
+    monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaSettings.from_environment",
+        lambda: SimpleNamespace(
+            token="token",
+            account_id="account",
+            environment="practice",
+        ),
+    )
+
+    with TestClient(create_app(tmp_path / "trailing-profile.sqlite")) as scoped_client:
+        response = scoped_client.get("/api/v1/positions")
+
+    assert response.status_code == 200, response.text
+    profiles = {
+        trade["id"]: trade["trailingProfile"]
+        for trade in response.json()["open"]
+    }
+    assert profiles["automatic-ready"] == {
+        "mode": "automatic",
+        "status": "ready",
+        "cycleMinutes": 300,
+        "activationOffsetPips": "6.5",
+        "initialGapPips": "4",
+    }
+    assert profiles["automatic-pending"] == {
+        "mode": "automatic",
+        "status": "pending",
+        "cycleMinutes": None,
+        "activationOffsetPips": None,
+        "initialGapPips": None,
+    }
+    assert profiles["manual-existing"] == {
+        "mode": "manual",
+        "status": "ready",
+        "cycleMinutes": 1440,
+        "activationOffsetPips": "2",
+        "initialGapPips": "2",
+    }
+
+
 def test_risk_protection_is_applied_to_the_open_oanda_trade(monkeypatch):
     modifications = []
 

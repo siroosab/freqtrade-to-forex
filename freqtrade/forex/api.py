@@ -2932,6 +2932,106 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     def normalize_pair(pair: str) -> str:
         return pair.replace("_", "/").upper()
 
+    def trailing_profile_for_trade(
+        trade: dict,
+        trade_state: dict[str, object] | None,
+        *,
+        closed: bool,
+    ) -> dict[str, object]:
+        portfolio_risk = load_portfolio_risk_state()
+        saved_parameters = (
+            trade_state.get("automaticTrailingParameters")
+            if isinstance(trade_state, dict)
+            else None
+        )
+        if isinstance(saved_parameters, dict):
+            try:
+                activation_offset = Decimal(
+                    str(saved_parameters["activationOffsetPips"])
+                )
+                initial_gap = Decimal(str(saved_parameters["initialGapPips"]))
+                cycle_minutes = Decimal(str(saved_parameters["cycleMinutes"]))
+                if (
+                    not activation_offset.is_finite()
+                    or not Decimal(0) < activation_offset <= Decimal(10000)
+                    or not initial_gap.is_finite()
+                    or not Decimal(0) < initial_gap <= Decimal(10000)
+                    or not cycle_minutes.is_finite()
+                    or cycle_minutes != cycle_minutes.to_integral_value()
+                    or cycle_minutes < 15
+                    or cycle_minutes > 4320
+                    or cycle_minutes % 15 != 0
+                ):
+                    raise ValueError("Persisted automatic trailing profile is invalid")
+            except (KeyError, InvalidOperation, TypeError, ValueError):
+                return {
+                    "mode": "automatic",
+                    "status": "unavailable",
+                    "cycleMinutes": None,
+                    "activationOffsetPips": None,
+                    "initialGapPips": None,
+                }
+            return {
+                "mode": "automatic",
+                "status": "ready",
+                "cycleMinutes": int(cycle_minutes),
+                "activationOffsetPips": format(activation_offset, "f"),
+                "initialGapPips": format(initial_gap, "f"),
+            }
+
+        opened_at: datetime | None = None
+        opened_at_value = trade.get("openTime")
+        if opened_at_value:
+            try:
+                opened_at = datetime.fromisoformat(str(opened_at_value))
+            except ValueError:
+                opened_at = None
+            if opened_at is not None and opened_at.tzinfo is None:
+                opened_at = opened_at.replace(tzinfo=UTC)
+
+        automatic_periods = portfolio_risk["_trailingAutoPeriods"]
+        automatic_for_trade = opened_at is not None and any(
+            opened_at >= datetime.fromisoformat(str(period["startedAt"]))
+            and (
+                period["endedAt"] is None
+                or opened_at < datetime.fromisoformat(str(period["endedAt"]))
+            )
+            for period in automatic_periods
+        )
+        if automatic_for_trade or (
+            opened_at is None
+            and portfolio_risk["trailingParameterMode"] == "automatic"
+        ):
+            management = app.state.trailing_management_status.get(
+                str(trade.get("id", ""))
+            )
+            profile_unavailable = (
+                isinstance(management, dict)
+                and management.get("reasonCode")
+                == "automatic_trailing_profile_unavailable"
+            )
+            return {
+                "mode": "automatic",
+                "status": (
+                    "unavailable"
+                    if profile_unavailable or closed
+                    else "pending"
+                ),
+                "cycleMinutes": None,
+                "activationOffsetPips": None,
+                "initialGapPips": None,
+            }
+
+        return {
+            "mode": "manual",
+            "status": "ready",
+            "cycleMinutes": portfolio_risk["trailingTimeCycleMinutes"],
+            "activationOffsetPips": portfolio_risk[
+                "trailingActivationOffsetPips"
+            ],
+            "initialGapPips": portfolio_risk["trailingGapPips"],
+        }
+
     def serialize_broker_trade(trade: dict, quotes: dict[str, object], *, closed: bool) -> dict:
         instrument = str(trade.get("instrument", ""))
         unit_value = trade.get("initialUnits") if closed else trade.get("currentUnits")
@@ -2993,6 +3093,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             trade_states.get(str(trade.get("id", "")))
             if isinstance(trade_states, dict)
             else None
+        )
+        row["trailingProfile"] = trailing_profile_for_trade(
+            trade,
+            trade_state if isinstance(trade_state, dict) else None,
+            closed=closed,
         )
         if not closed and isinstance(trade_state, dict):
             row["stopLossExtended"] = (
