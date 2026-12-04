@@ -2411,6 +2411,11 @@ export function DashboardPage() {
                   const status = formatExecutionResultStatus(result.status)
                   const resultKey = `${result.pair}-${result.candleTime}-${result.status}-${result.signal ?? ''}`
                   const resultTime = result.generatedAt ?? result.candleTime
+                  const signalSourceLabel = result.signalSource === 'global'
+                    ? 'Global Signal'
+                    : result.signalSource === 'strategy'
+                      ? 'Approved strategy'
+                      : null
                   const priceCheck = signalQuoteChecks[resultKey]
                   const displayedSignal = getSignalPresentation(priceCheck?.signal ?? result.signal)
                   const resultSignal = result.signal?.toLowerCase()
@@ -2432,7 +2437,7 @@ export function DashboardPage() {
                       <div className="strategy-result-heading">
                         <div>
                           <strong>{result.pair}</strong>
-                          <small>{result.timeframe}{resultTime ? ` · ${new Date(resultTime).toLocaleString()}` : ''}</small>
+                          <small>{signalSourceLabel ? `${signalSourceLabel} · ` : ''}{result.signalTimeframe ?? result.timeframe}{resultTime ? ` · ${new Date(resultTime).toLocaleString()}` : ''}</small>
                         </div>
                         <span className={`strategy-result-status ${status.tone}`}>{status.icon} {status.label}</span>
                       </div>

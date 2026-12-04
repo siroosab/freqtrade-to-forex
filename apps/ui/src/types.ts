@@ -72,6 +72,8 @@ export type Order = {
   source: 'trade' | 'order' | 'transaction'
   transactionId?: string
   reason?: string | null
+  entrySignalSource?: string | null
+  entrySignalTimeframe?: string | null
 }
 
 export type RiskSummary = {

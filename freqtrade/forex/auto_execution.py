@@ -741,6 +741,7 @@ class OandaAutoStrategyExecutor:
         strategy_trades = [trade for trade in open_trades if trade.get("instrument") == instrument]
         automated_trades = [trade for trade in strategy_trades if _is_automated_trade(trade)]
         take_profit_configured = bool(str(risk.get("takeProfit") or "").strip())
+        existing_retry = self.entry_retries.get(instrument)
         retry_result = await self._process_existing_order_book_entry(
             instrument,
             pair,
@@ -752,6 +753,13 @@ class OandaAutoStrategyExecutor:
             pending_orders,
         )
         if retry_result is not None:
+            if existing_retry is not None:
+                retry_result["signalSource"] = existing_retry.get(
+                    "signalSource", "strategy"
+                )
+                retry_result["signalTimeframe"] = existing_retry.get(
+                    "signalTimeframe", timeframe
+                )
             return retry_result
 
         close_result = None
@@ -1250,6 +1258,13 @@ class OandaAutoStrategyExecutor:
             account,
             price,
             signal_price=entry_signal_price,
+            signal_source="global" if global_settings["enabled"] else "strategy",
+        )
+        result["signalSource"] = (
+            "global" if global_settings["enabled"] else "strategy"
+        )
+        result["signalTimeframe"] = oanda_granularity(
+            freqtrade_timeframe(entry_timeframe)
         )
         if global_settings["enabled"]:
             self._mark_processed(instrument, strategy_candle_time)
@@ -1450,7 +1465,10 @@ class OandaAutoStrategyExecutor:
         price: OandaPrice,
         *,
         signal_price: str,
+        signal_source: str = "strategy",
     ) -> dict[str, object]:
+        entry_signal_timeframe = oanda_granularity(freqtrade_timeframe(timeframe))
+        entry_signal_comment = f"entry-signal:{signal_source}:{entry_signal_timeframe}"
         if self.entry_price_source == "order_book_level":
             return await self._start_order_book_entry(
                 pair,
@@ -1463,6 +1481,9 @@ class OandaAutoStrategyExecutor:
                 account,
                 price,
                 signal_price=signal_price,
+                signal_source=signal_source,
+                entry_signal_timeframe=entry_signal_timeframe,
+                entry_signal_comment=entry_signal_comment,
             )
         try:
             stop_price, take_profit, units = await self._protected_order_size(
@@ -1510,7 +1531,7 @@ class OandaAutoStrategyExecutor:
                 trade_client_extensions={
                     "id": client_order_id,
                     "tag": _AUTO_TRADE_TAG,
-                    "comment": "approved-strategy",
+                    "comment": entry_signal_comment,
                 },
             )
         except OandaMarketNotTradeableError as exc:
@@ -1573,7 +1594,16 @@ class OandaAutoStrategyExecutor:
         price: OandaPrice,
         *,
         signal_price: str,
+        signal_source: str = "strategy",
+        entry_signal_timeframe: str | None = None,
+        entry_signal_comment: str | None = None,
     ) -> dict[str, object]:
+        entry_signal_timeframe = entry_signal_timeframe or oanda_granularity(
+            freqtrade_timeframe(timeframe)
+        )
+        entry_signal_comment = entry_signal_comment or (
+            f"entry-signal:{signal_source}:{entry_signal_timeframe}"
+        )
         try:
             metadata_values = await self.client.get_instruments((instrument,))
             if not metadata_values:
@@ -1623,7 +1653,7 @@ class OandaAutoStrategyExecutor:
                 trade_client_extensions={
                     "id": client_order_id,
                     "tag": _AUTO_TRADE_TAG,
-                    "comment": "approved-strategy",
+                    "comment": entry_signal_comment,
                 },
             )
         except OandaMarketNotTradeableError as exc:
@@ -1686,6 +1716,9 @@ class OandaAutoStrategyExecutor:
             "candleTime": candle_time,
             "signalPrice": signal_price,
             "timeframe": timeframe,
+            "signalSource": signal_source,
+            "signalTimeframe": entry_signal_timeframe,
+            "entrySignalComment": entry_signal_comment,
             "row": self.order_book_level,
             "nextAttemptAt": (datetime.now(UTC) + ORDER_BOOK_RETRY_INTERVAL).isoformat(),
         }
@@ -1984,7 +2017,9 @@ class OandaAutoStrategyExecutor:
                 trade_client_extensions={
                     "id": market_order_id,
                     "tag": _AUTO_TRADE_TAG,
-                    "comment": "approved-strategy",
+                    "comment": str(
+                        retry.get("entrySignalComment", "entry-signal:unknown:unknown")
+                    ),
                 },
             )
         except (AutoExecutionError, OandaAPIError, OSError, InvalidOperation, ValueError) as exc:

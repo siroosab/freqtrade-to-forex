@@ -181,7 +181,7 @@ export type TrailingManagementStatus = {
   updatedAt?: string
   error?: string
 }
-export type BrokerTrade = { id: string; symbol: string; side: 'BUY' | 'SELL'; units: string; entryPrice: string; currentPrice: string | null; exitPrice: string | null; stopLoss: string | null; stopLossType?: 'fixed' | 'trailing' | 'none'; stopLossExtended?: boolean; trailingStopDistance?: string | null; trailingManagement?: TrailingManagementStatus; trailingProfile?: { mode: 'automatic' | 'manual'; status: 'ready' | 'pending' | 'unavailable'; cycleMinutes: number | null; activationOffsetPips: string | null; initialGapPips: string | null }; takeProfit: string | null; pnl: string; financing?: string | null; trailingRecovery?: TrailingRecoveryStatus; openedAt: string | null; closedAt: string | null; status: 'open' | 'closed'; manual: boolean; source: string; clientOrderId: string | null; fastTradeActive?: boolean; fastTradeDueAt?: string | null }
+export type BrokerTrade = { id: string; symbol: string; side: 'BUY' | 'SELL'; units: string; entryPrice: string; currentPrice: string | null; exitPrice: string | null; stopLoss: string | null; stopLossType?: 'fixed' | 'trailing' | 'none'; stopLossExtended?: boolean; trailingStopDistance?: string | null; trailingManagement?: TrailingManagementStatus; trailingProfile?: { mode: 'automatic' | 'manual'; status: 'ready' | 'pending' | 'unavailable'; cycleMinutes: number | null; activationOffsetPips: string | null; initialGapPips: string | null }; takeProfit: string | null; pnl: string; financing?: string | null; trailingRecovery?: TrailingRecoveryStatus; openedAt: string | null; closedAt: string | null; status: 'open' | 'closed'; manual: boolean; source: string; clientOrderId: string | null; entrySignalSource?: string | null; entrySignalTimeframe?: string | null; fastTradeActive?: boolean; fastTradeDueAt?: string | null }
 export type TradePriceHistory = {
   pair: string
   granularity: string
@@ -702,6 +702,8 @@ export type AutoExecutionResult = {
   fallbackPrice?: boolean
   nextAttemptAt?: string
   finalMarketOrder?: boolean
+  signalSource?: 'global' | 'strategy' | string
+  signalTimeframe?: string
   entryTracking?: GlobalSignalEntryTracking
 }
 

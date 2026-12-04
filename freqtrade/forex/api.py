@@ -3032,6 +3032,28 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "initialGapPips": portfolio_risk["trailingGapPips"],
         }
 
+    def entry_signal_metadata(record: dict) -> dict[str, str | None]:
+        extension = (
+            record.get("tradeClientExtensions")
+            or record.get("clientExtensions")
+            or {}
+        )
+        comment = str(extension.get("comment", "")) if isinstance(extension, dict) else ""
+        parts = comment.split(":", 2)
+        if (
+            len(parts) == 3
+            and parts[0] == "entry-signal"
+            and parts[1] in {"global", "strategy"}
+            and parts[2]
+        ):
+            return {
+                "entrySignalSource": (
+                    "Global Signal" if parts[1] == "global" else "Approved strategy"
+                ),
+                "entrySignalTimeframe": parts[2],
+            }
+        return {"entrySignalSource": None, "entrySignalTimeframe": None}
+
     def serialize_broker_trade(trade: dict, quotes: dict[str, object], *, closed: bool) -> dict:
         instrument = str(trade.get("instrument", ""))
         unit_value = trade.get("initialUnits") if closed else trade.get("currentUnits")
@@ -3087,6 +3109,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "manual": source == "manual",
             "source": source,
             "clientOrderId": client_order_id or None,
+            **entry_signal_metadata(trade),
         }
         trade_states = app.state.trailing_direction_state.get("trades", {})
         trade_state = (
@@ -4997,9 +5020,21 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 history_limit = 500 if pnl_status else limit
                 if normalized_status in {"all", "pending"}:
                     tasks.append(("pending", client.get_pending_orders()))
-                if normalized_status in {"all", "open", "profitable", "losing"}:
+                if normalized_status in {
+                    "all",
+                    "open",
+                    "profitable",
+                    "losing",
+                    "filled",
+                }:
                     tasks.append(("open", client.get_open_trades()))
-                if normalized_status in {"all", "closed", "profitable", "losing"}:
+                if normalized_status in {
+                    "all",
+                    "closed",
+                    "profitable",
+                    "losing",
+                    "filled",
+                }:
                     tasks.append(("closed", client.get_closed_trades(count=history_limit)))
                 if normalized_status in {
                     "all",
@@ -5031,10 +5066,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
             rows: list[dict] = []
             open_trade_pnl: dict[str, str] = {}
+            entry_signal_by_trade_id: dict[str, dict[str, str | None]] = {}
             open_trades = fetched.get("open", [])
             closed_trades = fetched.get("closed", [])
             for trade in open_trades:
                 trade_id = str(trade.get("id", ""))
+                signal_metadata = entry_signal_metadata(trade)
+                if trade_id:
+                    entry_signal_by_trade_id[trade_id] = signal_metadata
                 if trade_id:
                     open_trade_pnl[trade_id] = str(trade.get("unrealizedPL", "0"))
                 units = Decimal(str(trade.get("currentUnits", "0")))
@@ -5051,10 +5090,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "pnlCurrency": account_currency,
                         "source": "trade",
                         "reason": None,
+                        **signal_metadata,
                     }
                 )
             for trade in closed_trades:
                 trade_id = str(trade.get("id", ""))
+                signal_metadata = entry_signal_metadata(trade)
+                if trade_id:
+                    entry_signal_by_trade_id[trade_id] = signal_metadata
                 units = Decimal(str(trade.get("initialUnits", "0")))
                 rows.append(
                     {
@@ -5070,6 +5113,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "source": "trade",
                         "reason": trade.get("closeReason")
                         or trade.get("closeTransactionReason"),
+                        **signal_metadata,
                     }
                 )
             for order in fetched.get("pending", []):
@@ -5087,6 +5131,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "pnlCurrency": account_currency,
                         "source": "order",
                         "reason": None,
+                        **entry_signal_metadata(order),
                     }
                 )
             for transaction in fetched.get("transactions", []):
@@ -5122,6 +5167,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     if trade_id in open_trade_pnl:
                         transaction_pnl = open_trade_pnl[trade_id]
                         break
+                signal_metadata = entry_signal_metadata(transaction)
+                for trade_id in related_trade_ids:
+                    trade_metadata = entry_signal_by_trade_id.get(trade_id)
+                    if trade_metadata and trade_metadata["entrySignalSource"]:
+                        signal_metadata = trade_metadata
+                        break
                 rows.append(
                     {
                         "id": str(transaction.get("orderID") or transaction.get("id", "")),
@@ -5136,6 +5187,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "source": "transaction",
                         "transactionId": str(transaction.get("id", "")),
                         "reason": transaction.get("reason"),
+                        **signal_metadata,
                     }
                 )
 
@@ -5813,6 +5865,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 "side": row["side"],
                                 "price": float(row["entryPrice"]),
                                 "source": row["source"],
+                                "entrySignalSource": row["entrySignalSource"],
+                                "entrySignalTimeframe": row["entrySignalTimeframe"],
                                 "markerType": "entry",
                                 "pnl": row["pnl"],
                             }
@@ -5825,6 +5879,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 "side": row["side"],
                                 "price": float(row["exitPrice"]),
                                 "source": row["source"],
+                                "entrySignalSource": row["entrySignalSource"],
+                                "entrySignalTimeframe": row["entrySignalTimeframe"],
                                 "markerType": "exit",
                                 "pnl": row["pnl"],
                             }
@@ -5832,6 +5888,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 chart_data = {
                     "pair": normalized_pair,
                     "timeframe": view_timeframe,
+                    "strategyClass": approved_strategy,
+                    "strategyTimeframe": approved_timeframe,
                     "approvedTimeframe": (
                         global_signal_settings["primary_timeframe"]
                         if global_signal_settings["enabled"]

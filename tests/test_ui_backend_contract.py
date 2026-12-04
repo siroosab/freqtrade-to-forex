@@ -1011,6 +1011,10 @@ def test_broker_positions_returns_open_and_closed_trade_details(monkeypatch):
                     "closeTime": "2026-09-27T11:00:00Z",
                     "realizedPL": "-1.50",
                     "financing": "-0.10",
+                    "tradeClientExtensions": {
+                        "id": "auto-closed-1",
+                        "comment": "entry-signal:global:M5",
+                    },
                 }
             ]
 
@@ -1100,12 +1104,16 @@ def test_broker_positions_returns_open_and_closed_trade_details(monkeypatch):
     assert payload["open"][0]["trailingManagement"]["brokerGapPips"] == "3.5"
     assert payload["open"][0]["stopLossExtended"] is True
     assert payload["open"][0]["manual"] is True
+    assert payload["open"][0]["entrySignalSource"] is None
+    assert payload["open"][0]["entrySignalTimeframe"] is None
     assert payload["open"][0]["stopLoss"] == "1.0895"
     assert payload["closed"][0]["side"] == "SELL"
     assert payload["closed"][0]["exitPrice"] == "1.0970"
     assert "trailingManagement" not in payload["closed"][0]
     assert payload["closed"][0]["pnl"] == "-1.50"
     assert payload["closed"][0]["financing"] == "-0.10"
+    assert payload["closed"][0]["entrySignalSource"] == "Global Signal"
+    assert payload["closed"][0]["entrySignalTimeframe"] == "M5"
     assert payload["closed"][0]["trailingRecovery"]["currentPrice"] == "1.0970"
     assert payload["closed"][0]["trailingRecovery"]["priceChange"] == "-0.0030"
     assert payload["closed"][0]["trailingRecovery"]["priceImproved"] is True
@@ -1119,6 +1127,92 @@ def test_broker_positions_returns_open_and_closed_trade_details(monkeypatch):
     assert response.status_code == 200, response.text
     assert response.json()["open"][0]["trailingManagement"]["reasonCode"] == "monitor_paused"
     assert response.json()["open"][0]["trailingManagement"]["error"] == "OANDA token is required"
+
+
+def test_order_history_exposes_entry_signal_provenance(monkeypatch):
+    class FakeClient:
+        def __init__(self, token, account_id, environment):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def get_account_summary(self):
+            return SimpleNamespace(currency="USD")
+
+        async def get_open_trades(self):
+            return [
+                {
+                    "id": "global-trade",
+                    "instrument": "EUR_USD",
+                    "currentUnits": "1000",
+                    "openTime": "2026-12-03T10:00:00Z",
+                    "tradeClientExtensions": {
+                        "comment": "entry-signal:global:M5",
+                    },
+                },
+                {
+                    "id": "legacy-trade",
+                    "instrument": "EUR_USD",
+                    "currentUnits": "1000",
+                    "openTime": "2026-12-02T10:00:00Z",
+                    "tradeClientExtensions": {
+                        "comment": "approved-strategy",
+                    },
+                },
+            ]
+
+        async def get_closed_trades(self, *, count):
+            del count
+            return []
+
+        async def get_order_transactions(self, *, count, transaction_types):
+            del count
+            assert transaction_types == ("ORDER_FILL",)
+            return [
+                {
+                    "type": "ORDER_FILL",
+                    "id": "fill-transaction",
+                    "orderID": "global-order",
+                    "instrument": "EUR_USD",
+                    "units": "1000",
+                    "time": "2026-12-03T10:00:00Z",
+                    "tradeOpened": {"tradeID": "global-trade"},
+                }
+            ]
+
+        async def get_prices(self, instruments):
+            del instruments
+            return []
+
+    settings = SimpleNamespace(
+        token="test-token",
+        account_id="test-account",
+        environment="practice",
+    )
+    monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaSettings.from_environment",
+        lambda: settings,
+    )
+
+    response = client.get("/api/v1/orders?status=open")
+    filled_response = client.get("/api/v1/orders?status=filled")
+
+    assert response.status_code == 200, response.text
+    by_id = {order["id"]: order for order in response.json()["orders"]}
+    assert by_id["global-trade"]["entrySignalSource"] == "Global Signal"
+    assert by_id["global-trade"]["entrySignalTimeframe"] == "M5"
+    assert by_id["legacy-trade"]["entrySignalSource"] is None
+    assert by_id["legacy-trade"]["entrySignalTimeframe"] is None
+    assert filled_response.status_code == 200, filled_response.text
+    filled = filled_response.json()["orders"][0]
+    assert filled["transactionId"] == "fill-transaction"
+    assert filled["entrySignalSource"] == "Global Signal"
+    assert filled["entrySignalTimeframe"] == "M5"
 
 
 def test_broker_positions_exposes_each_trade_trailing_profile(
@@ -2027,7 +2121,7 @@ def test_global_signal_mode_replaces_chart_strategy_markers(tmp_path, monkeypatc
         json.dumps({
             "EUR/USD": {
                 "globalSignalEnabled": True,
-                "globalSignalPrimaryTimeframe": "M15",
+                "globalSignalPrimaryTimeframe": "M5",
                 "globalSignalAuxiliaryTimeframe": "H1",
                 "globalSignalExitMode": "signal",
                 "globalSignalMinZoneCandles": 10,
@@ -2158,6 +2252,9 @@ def test_global_signal_mode_replaces_chart_strategy_markers(tmp_path, monkeypatc
     chart = response.json()
     assert chart["signalMode"] == "global"
     assert chart["approvedStrategy"] == "Global Signal"
+    assert chart["approvedTimeframe"] == "M5"
+    assert chart["strategyClass"] == "TestStrategy"
+    assert chart["strategyTimeframe"] == "M15"
     assert [signal["signalType"] for signal in chart["signals"]] == [
         "entry_long",
         "exit_long",
@@ -2165,9 +2262,12 @@ def test_global_signal_mode_replaces_chart_strategy_markers(tmp_path, monkeypatc
         "entry_long",
     ]
     assert all(signal["signalSource"] == "global" for signal in chart["signals"])
+    assert all(signal["sourceTimeframe"] == "M5" for signal in chart["signals"])
     assert chart["signals"][1]["profitPercent"] > 0
     assert chart["signals"][3]["blockedReason"] == "open_position"
-    assert candle_requests[-2][1:] == ("M15", 42)
+    assert candle_requests[0][1:] == ("M15", 30)
+    assert candle_requests[1][1:] == ("M15", 30)
+    assert candle_requests[-2][1:] == ("M5", 102)
     assert candle_requests[-1][1] == "H1"
 
 

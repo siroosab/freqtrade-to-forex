@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { getOrdersChart, getSetupStatus } from '../api/mockApi'
+import { getOrdersChart, getRiskConfig, getSetupStatus } from '../api/mockApi'
 import { ChartDataControls } from '../components/ChartDataControls'
 import { chartCandleCount, chartTimeframeFromStrategy } from '../components/chartOptions'
 import { ForexChart } from '../components/ForexChart'
@@ -30,16 +30,27 @@ export function IndicatorsPage() {
     ? availablePairs[0]
     : selectedPair
   const setupQuery = useQuery({ queryKey: ['setup-status'], queryFn: getSetupStatus })
+  const riskConfigQuery = useQuery({
+    queryKey: ['indicator-chart-risk-config', pair],
+    queryFn: () => getRiskConfig(pair),
+    enabled: Boolean(pair),
+    retry: false,
+  })
   const [timeframeOverride, setTimeframeOverride] = useState<string | null>(null)
   const pairKey = pair.replace(/\//g, '_').toUpperCase()
   const timeframe = timeframeOverride
-    ?? chartTimeframeFromStrategy(setupQuery.data?.pairTimeframes[pairKey], 'M15')
+    ?? (riskConfigQuery.data?.globalSignalEnabled
+      ? riskConfigQuery.data.globalSignalPrimaryTimeframe
+      : chartTimeframeFromStrategy(setupQuery.data?.pairTimeframes[pairKey], 'M15'))
   const [countMultiplier, setCountMultiplier] = useState(1)
   const chartQuery = useQuery({
     queryKey: ['indicator-chart', pair, timeframe, countMultiplier],
     queryFn: () => getOrdersChart(pair, timeframe, chartCandleCount(countMultiplier)),
     refetchInterval: 30_000,
-    enabled: !setupQuery.isLoading && Boolean(pair),
+    enabled: !setupQuery.isLoading
+      && !riskConfigQuery.isLoading
+      && !riskConfigQuery.isError
+      && Boolean(pair),
     retry: false,
   })
   const [selectedIndicators, setSelectedIndicators] = useState<string[]>([])
@@ -48,7 +59,7 @@ export function IndicatorsPage() {
 
   useEffect(() => {
     if (!chartQuery.data) return
-    const scope = `${chartQuery.data.pair}:${chartQuery.data.approvedStrategy}:${chartQuery.data.approvedTimeframe}`
+    const scope = `${chartQuery.data.pair}:${chartQuery.data.strategyClass ?? chartQuery.data.approvedStrategy}:${chartQuery.data.strategyTimeframe ?? chartQuery.data.approvedTimeframe}`
     if (initializedScope.current === scope) return
     initializedScope.current = scope
     setSelectedIndicators(defaultIndicators(chartQuery.data.indicators.strategy ?? {}))
@@ -68,7 +79,7 @@ export function IndicatorsPage() {
         <div>
           <p className="eyebrow">Technical analysis</p>
           <h2>Indicators</h2>
-          <p className="orders-source-note">Indicators are calculated directly from the approved strategy for each pair.</p>
+          <p className="orders-source-note">Strategy indicators use the approved strategy timeframe; Global Signal entries use their separately configured timeframe.</p>
         </div>
       </header>
 
@@ -79,12 +90,17 @@ export function IndicatorsPage() {
             <h3>Price chart and indicators</h3>
             {chartQuery.data && (
               <p className="indicator-strategy-context">
-                {chartQuery.data.pair} · {chartQuery.data.approvedStrategy} · Strategy timeframe {chartQuery.data.approvedTimeframe}
+                {chartQuery.data.signalMode === 'global'
+                  ? `${chartQuery.data.pair} · Global Signal · ${chartQuery.data.approvedTimeframe} · Indicators ${chartQuery.data.strategyClass ?? 'Approved strategy'} · ${chartQuery.data.strategyTimeframe ?? 'unknown timeframe'}`
+                  : `${chartQuery.data.pair} · ${chartQuery.data.approvedStrategy} · Strategy timeframe ${chartQuery.data.approvedTimeframe}`}
               </p>
             )}
           </div>
           <div className="chart-controls">
-            <select aria-label="Chart pair" value={pair} onChange={(event) => setSelectedPair(event.target.value)}>
+            <select aria-label="Chart pair" value={pair} onChange={(event) => {
+              setSelectedPair(event.target.value)
+              setTimeframeOverride(null)
+            }}>
               {availablePairs.length
                 ? availablePairs.map((item) => <option key={item} value={item}>{item}</option>)
                 : <option value="" disabled>No configured pairs</option>}
@@ -100,7 +116,8 @@ export function IndicatorsPage() {
         </div>
 
         {!availablePairs.length && <p className="indicator-empty-note">No trading pairs are configured. Add at least one pair in Setup to view indicators.</p>}
-        {chartQuery.isLoading && <p>Loading candles and calculating strategy indicators…</p>}
+        {riskConfigQuery.isError && <p role="alert">Global Signal settings are unavailable, so the chart timeframe cannot be selected reliably.</p>}
+        {chartQuery.isLoading && !riskConfigQuery.isError && <p>Loading candles and calculating strategy indicators…</p>}
         {chartQuery.isError && (
           <p role="alert">{chartQuery.error instanceof Error ? chartQuery.error.message : 'Chart and indicator data is unavailable.'}</p>
         )}

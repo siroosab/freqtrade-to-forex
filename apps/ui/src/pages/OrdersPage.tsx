@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { getBrokerPositions, getOrders, getOrdersChart, getSetupStatus, type OrderHistoryStatus } from '../api/mockApi'
+import { getBrokerPositions, getOrders, getOrdersChart, getRiskConfig, getSetupStatus, type OrderHistoryStatus } from '../api/mockApi'
 import { ForexChart } from '../components/ForexChart'
 import { ChartDataControls } from '../components/ChartDataControls'
 import { chartCandleCount, chartTimeframeFromStrategy } from '../components/chartOptions'
@@ -35,10 +35,6 @@ function orderStatusDescription(order: Order) {
 
 function pairConfigKey(symbol: string) {
   return symbol.trim().toUpperCase().replace(/\//g, '_')
-}
-
-function displayPairTimeframe(timeframe: string | undefined) {
-  return timeframe ? chartTimeframeFromStrategy(timeframe, timeframe) : 'Not configured'
 }
 
 function formatCurrency(value: number, currency: string) {
@@ -94,6 +90,12 @@ export function OrdersPage() {
   const [selectedPair, setSelectedPair] = useState(availablePairs[0] ?? '')
   const pair = selectedPair || availablePairs[0] || ''
   const setupQuery = useQuery({ queryKey: ['setup-status'], queryFn: getSetupStatus })
+  const riskConfigQuery = useQuery({
+    queryKey: ['orders-chart-risk-config', pair],
+    queryFn: () => getRiskConfig(pair),
+    enabled: Boolean(pair),
+    retry: false,
+  })
   const [timeframeOverride, setTimeframeOverride] = useState<string | null>(null)
   const pairKey = pairConfigKey(pair)
   const pairStrategies = setupQuery.data?.pairStrategies ?? {}
@@ -108,13 +110,19 @@ export function OrdersPage() {
     .filter((value): value is string => Boolean(value))
     .map((value) => chartTimeframeFromStrategy(value, value)))]
   const timeframe = timeframeOverride
-    ?? chartTimeframeFromStrategy(setupQuery.data?.pairTimeframes[pairKey], 'M15')
+    ?? (riskConfigQuery.data?.globalSignalEnabled
+      ? riskConfigQuery.data.globalSignalPrimaryTimeframe
+      : chartTimeframeFromStrategy(setupQuery.data?.pairTimeframes[pairKey], 'M15'))
   const [countMultiplier, setCountMultiplier] = useState(1)
   const chartQuery = useQuery({
     queryKey: ['orders-chart', pair, timeframe, countMultiplier],
     queryFn: () => getOrdersChart(pair, timeframe, chartCandleCount(countMultiplier)),
     refetchInterval: 30000,
-    enabled: chartOpen && !setupQuery.isLoading && Boolean(pair),
+    enabled: chartOpen
+      && !setupQuery.isLoading
+      && !riskConfigQuery.isLoading
+      && !riskConfigQuery.isError
+      && Boolean(pair),
   })
   const orders = ordersQuery.data?.orders ?? []
   const closedTrades = positionsQuery.data?.closed ?? []
@@ -196,6 +204,7 @@ export function OrdersPage() {
     const normalizedPair = symbol.trim().toUpperCase().replace(/_/g, '/')
     if (!normalizedPair) return
     setSelectedPair(normalizedPair)
+    setTimeframeOverride(null)
     if (chartDetailsRef.current) chartDetailsRef.current.open = true
     chartSectionRef.current?.scrollIntoView({
       behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
@@ -383,7 +392,10 @@ export function OrdersPage() {
           </summary>
           <div className="market-context-content">
             <div className="chart-controls">
-              <select aria-label="Chart pair" value={pair} onChange={(event) => setSelectedPair(event.target.value)}>
+              <select aria-label="Chart pair" value={pair} onChange={(event) => {
+                setSelectedPair(event.target.value)
+                setTimeframeOverride(null)
+              }}>
                 {pair && !availablePairs.includes(pair) && <option value={pair}>{pair}</option>}
                 {availablePairs.length
                   ? availablePairs.map((item) => <option key={item} value={item}>{item}</option>)
@@ -392,7 +404,8 @@ export function OrdersPage() {
               <ChartDataControls timeframe={timeframe} countMultiplier={countMultiplier} onTimeframeChange={setTimeframeOverride} onCountMultiplierChange={setCountMultiplier} />
             </div>
             {!pair && <p className="orders-source-note">No trading pairs are configured. Add at least one pair in Setup to view market data.</p>}
-            {chartQuery.isLoading && <p>Loading broker candles and approved strategy signals…</p>}
+            {riskConfigQuery.isError && <p role="alert">Global Signal settings are unavailable, so the chart timeframe cannot be selected reliably.</p>}
+            {chartQuery.isLoading && !riskConfigQuery.isError && <p>Loading broker candles and signal markers…</p>}
             {chartQuery.isError && <p role="alert">{chartQuery.error instanceof Error ? chartQuery.error.message : 'Chart data unavailable from the broker API.'}</p>}
             {chartQuery.data && <ForexChart data={chartQuery.data} />}
           </div>
@@ -424,7 +437,7 @@ export function OrdersPage() {
                       <span><strong>Configured pairs</strong> {configuredPairKeys.length}</span>
                       <span><strong>Strategies</strong> {configuredStrategyNames.join(', ') || 'None configured'}</span>
                       <span><strong>Timeframes</strong> {configuredTimeframes.join(', ') || 'None configured'}</span>
-                      <span className="orders-strategy-note">Values show the current setup, not a trade-time snapshot.</span>
+                      <span className="orders-strategy-note">The setup summary is current; each order’s entry signal and timeframe below are recorded at trade time when available.</span>
                     </>
                   )}
                 </div>
@@ -474,8 +487,8 @@ export function OrdersPage() {
                       <tr>
                         <th>ID</th>
                         <th>Symbol</th>
-                        <th>Strategy</th>
-                        <th>Timeframe</th>
+                        <th>Entry signal</th>
+                        <th>Signal timeframe</th>
                         <th>Side</th>
                         <th>Volume</th>
                         <th>Status</th>
@@ -494,19 +507,11 @@ export function OrdersPage() {
                               ? <button className="orders-symbol-link" type="button" onClick={() => selectOrderSymbol(order.symbol)} aria-label={`Show ${order.symbol} on chart`}>{order.symbol}</button>
                               : '—'}
                           </td>
-                          <td className="orders-strategy-cell">
-                            {setupQuery.isLoading
-                              ? 'Loading…'
-                              : setupQuery.isError
-                                ? 'Unavailable'
-                                : pairStrategies[pairConfigKey(order.symbol)] || 'Not configured'}
-                          </td>
+                          <td className="orders-strategy-cell">{order.entrySignalSource ?? 'Not recorded'}</td>
                           <td className="orders-timeframe-cell">
-                            {setupQuery.isLoading
-                              ? 'Loading…'
-                              : setupQuery.isError
-                                ? 'Unavailable'
-                                : displayPairTimeframe(pairTimeframes[pairConfigKey(order.symbol)])}
+                            {order.entrySignalTimeframe
+                              ? chartTimeframeFromStrategy(order.entrySignalTimeframe, order.entrySignalTimeframe)
+                              : 'Not recorded'}
                           </td>
                           <td className={order.side === 'BUY' ? 'order-side-buy' : 'order-side-sell'}>{order.side}</td>
                           <td>{Number(order.volume).toLocaleString()}</td>

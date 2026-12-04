@@ -31,7 +31,7 @@ function matchesSupertrendDirection(
     : direction === 'SHORT'
 }
 
-type ChartTrade = { time?: string; createdAt?: string; side: 'BUY' | 'SELL'; price?: number; pnl?: string; source?: string; markerType: 'entry' | 'exit' }
+type ChartTrade = { time?: string; createdAt?: string; side: 'BUY' | 'SELL'; price?: number; pnl?: string; source?: string; entrySignalSource?: string | null; entrySignalTimeframe?: string | null; markerType: 'entry' | 'exit' }
 type ChartSupertrendZone = {
   side: 'LONG' | 'SHORT' | 'NEUTRAL'
   startTime: string
@@ -50,6 +50,8 @@ export type ForexChartData = {
   timeframe: string
   approvedTimeframe: string
   approvedStrategy: string
+  strategyClass?: string
+  strategyTimeframe?: string
   signalMode?: 'strategy' | 'global'
   candles: ChartCandle[]
   signals: ChartSignal[]
@@ -397,6 +399,14 @@ export function ForexChart({
         >
           {data.signalMode === 'global' ? 'Global Signal' : data.approvedStrategy} · {data.approvedTimeframe}
         </span>
+        {data.signalMode === 'global' && data.strategyTimeframe && (
+          <span
+            className="chart-approved-scope"
+            title="Strategy indicators are calculated on the approved strategy timeframe"
+          >
+            Indicators: {data.strategyClass ?? 'Approved strategy'} · {data.strategyTimeframe}
+          </span>
+        )}
         <span>{data.candles.length} candles</span>
         <div className="chart-zoom-controls" aria-label="Chart zoom controls">
           <button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => zoom(-1)} disabled={zoomLevel === 0}>-</button>
@@ -538,7 +548,10 @@ export function ForexChart({
             const shape = trade.markerType === 'exit'
               ? `${trade.x - 6},${trade.y - 6} ${trade.x + 6},${trade.y - 6} ${trade.x + 6},${trade.y + 6} ${trade.x - 6},${trade.y + 6}`
               : `${trade.x},${trade.y - 7} ${trade.x + 6},${trade.y} ${trade.x},${trade.y + 7} ${trade.x - 6},${trade.y}`
-            return <g key={`${trade.time ?? trade.createdAt}-${trade.side}-${trade.markerType}-${index}`} className={`chart-trade-marker is-${trade.markerType}`}><polygon points={shape} fill={manual ? '#0f172a' : color} stroke={color} strokeWidth={manual ? '2' : '1'} strokeDasharray={manual ? '2 1' : undefined} /><text x={trade.x + 9} y={trade.y + 14} fill={color} fontSize="11">{label}{trade.markerType === 'exit' && trade.pnl ? ` ${trade.pnl}` : ''}</text><title>Filled broker trade · {label}</title></g>
+            const entrySignal = trade.entrySignalSource
+              ? `Entry signal · ${trade.entrySignalSource}${trade.entrySignalTimeframe ? ` · ${trade.entrySignalTimeframe}` : ''}`
+              : 'Entry signal · Not recorded'
+            return <g key={`${trade.time ?? trade.createdAt}-${trade.side}-${trade.markerType}-${index}`} className={`chart-trade-marker is-${trade.markerType}`}><polygon points={shape} fill={manual ? '#0f172a' : color} stroke={color} strokeWidth={manual ? '2' : '1'} strokeDasharray={manual ? '2 1' : undefined} /><text x={trade.x + 9} y={trade.y + 14} fill={color} fontSize="11">{label}{trade.markerType === 'exit' && trade.pnl ? ` ${trade.pnl}` : ''}</text><title>Filled broker trade · {label} · {entrySignal}</title></g>
           })}
           {priceGuides.filter((guide) => guide.id === activePriceGuide).map((guide) => {
             const y = chart.scaleY(guide.value)

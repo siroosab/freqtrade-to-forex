@@ -945,6 +945,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         price,
         *,
         signal_price,
+        signal_source,
     ):
         del risk, account, price
         executed.update({
@@ -955,6 +956,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
             "signal": signal,
             "side": side,
             "signal_price": signal_price,
+            "signal_source": signal_source,
         })
         return {"status": "filled"}
 
@@ -1058,6 +1060,7 @@ async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None
         "globalSignalAuxiliaryTimeframe": "M30",
         "globalSignalExitMode": "normal",
         "globalSignalMinZoneCandles": 1,
+        "globalSignalEntryMode": "immediate",
     })
 
     class StrategyAdapter:
@@ -1094,6 +1097,7 @@ async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None
         price,
         *,
         signal_price,
+        signal_source,
     ):
         del risk, account, price
         executed.update({
@@ -1104,6 +1108,7 @@ async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None
             "signal": signal,
             "side": side,
             "signal_price": signal_price,
+            "signal_source": signal_source,
         })
         return {"status": "filled"}
 
@@ -1128,6 +1133,7 @@ async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None
     assert executed["timeframe"] == "M15"
     assert executed["signal"] is Signal.LONG
     assert executed["side"] == "long"
+    assert executed["signal_source"] == "global"
 
 
 @pytest.mark.parametrize(
@@ -1555,6 +1561,9 @@ async def test_approved_long_and_short_signals_submit_signed_protected_oanda_ord
         "1.1022" if direction == "long" else "1.0980"
     )
     assert client.orders[0][1]["trade_client_extensions"]["tag"] == "auto"
+    assert client.orders[0][1]["trade_client_extensions"]["comment"] == "entry-signal:strategy:M5"
+    assert results[0]["signalSource"] == "strategy"
+    assert results[0]["signalTimeframe"] == "M5"
 
 
 @pytest.mark.asyncio
@@ -1680,6 +1689,8 @@ async def test_order_book_entry_reprices_every_ten_minutes_then_uses_market(
     assert initial[0]["status"] == "entry_pending"
     assert initial[0]["row"] == 3
     assert client.orders[0][1]["price"] == "1.09960"
+    assert client.orders[0][1]["trade_client_extensions"]["comment"] == "entry-signal:strategy:M5"
+    assert retries["EUR_USD"]["entrySignalComment"] == "entry-signal:strategy:M5"
 
     current_time += timedelta(minutes=10)
     second_row = await executor.run_cycle()
@@ -1702,6 +1713,7 @@ async def test_order_book_entry_reprices_every_ten_minutes_then_uses_market(
     final = await executor.run_cycle()
     assert final[0]["status"] == "filled"
     assert final[0]["finalMarketOrder"] is True
+    assert client.orders[-1][1]["trade_client_extensions"]["comment"] == "entry-signal:strategy:M5"
     assert client.cancelled_order_ids == ["row-order-replacement-1-replacement-2"]
     assert len(client.orders) == 2
     assert retries == {}
