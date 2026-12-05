@@ -5,9 +5,10 @@ import pytest
 
 from freqtrade.forex.global_signal import (
     advance_global_signal_entry_tracking,
-    global_signal_ema_band_positions,
-    global_signal_ema_gate_points,
     global_signal_active_transition,
+    global_signal_ema_band_positions,
+    global_signal_ema_band_values,
+    global_signal_ema_gate_points,
     global_signal_history,
     global_signal_regime_allows_side,
     global_signal_transition_allowed_by_regime,
@@ -246,6 +247,25 @@ def test_global_signal_ema_band_position_uses_completed_daily_ema_and_clamps() -
         point["side"]
         for point in global_signal_ema_gate_points(positions, 55, 45)
     ] == ["NEUTRAL", "NEUTRAL", "NEUTRAL", "LONG", "SHORT"]
+
+
+def test_global_signal_ema_band_values_return_latest_completed_daily_ema() -> None:
+    daily = [
+        {
+            "date": (datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
+            "high": 110,
+            "low": 90,
+        }
+        for index in range(7)
+    ]
+    daily.append({
+        "date": "2026-01-08T00:00:00+00:00",
+        "high": 1000,
+        "low": 1,
+        "complete": False,
+    })
+
+    assert global_signal_ema_band_values(daily) == (Decimal(110), Decimal(90))
 
 
 def test_global_signal_ema_band_requires_seven_completed_daily_candles() -> None:

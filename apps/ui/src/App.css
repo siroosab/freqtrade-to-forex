@@ -1081,10 +1081,64 @@
   margin: 0;
 }
 
+.global-signal-panel--chart {
+  margin-top: 16px;
+}
+
+.global-signal-panel--chart .global-signal-fields {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: start;
+}
+
+.global-signal-threshold-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.global-signal-threshold-control input[type="range"] {
+  width: 100%;
+  min-width: 0;
+  accent-color: #22d3ee;
+}
+
+.global-signal-threshold-control output {
+  min-width: 4ch;
+  color: #e2e8f0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  text-align: right;
+}
+
+.global-signal-save-note,
+.global-signal-band-status {
+  color: #cbd5e1;
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.global-signal-save-note {
+  padding-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.13);
+}
+
 .global-signal-rule {
   margin: 0;
   padding-top: 10px;
   border-top: 1px solid rgba(148, 163, 184, 0.13);
+}
+
+@media (max-width: 900px) {
+  .global-signal-panel--chart .global-signal-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .global-signal-panel--chart .global-signal-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .supertrend-chart-controls {

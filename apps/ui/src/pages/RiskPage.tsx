@@ -6,6 +6,7 @@ import { chartCandleCount, chartTimeframeFromStrategy } from '../components/char
 import {
   applyBrokerRiskProtection,
   createAverageEntryOrder,
+  getGlobalSignalEmaBand,
   getAutomaticTrailingPreview,
   getBrokerPositions,
   getMarketQuote,
@@ -249,6 +250,14 @@ export function RiskPage() {
     staleTime: 30000,
     refetchInterval: 60000,
     retry: false,
+  })
+  const globalSignalEmaBandQuery = useQuery({
+    queryKey: ['global-signal-ema-band', selectedPair],
+    queryFn: () => getGlobalSignalEmaBand(selectedPair),
+    staleTime: 30000,
+    refetchInterval: 60000,
+    retry: false,
+    enabled: Boolean(selectedPair),
   })
   const automaticTrailingPreviewQuery = useQuery({
     queryKey: ['automatic-trailing-preview', selectedPair],
@@ -580,6 +589,27 @@ export function RiskPage() {
     { id: 'takeProfit', label: '🎯 TARGET', value: takeProfitPrice ? Number(takeProfitPrice) : entryReference > 0 ? entryReference * 1.01 : latestPrice, color: '#34d399' },
     { id: 'averageEntry', label: '⚖️ AVERAGE', value: averagePrice ? Number(averagePrice) : latestPrice, color: '#60a5fa' },
   ].filter((guide) => Number.isFinite(guide.value) && guide.value > 0) : []
+  const emaBandHigh = Number(globalSignalEmaBandQuery.data?.emaHigh)
+  const emaBandLow = Number(globalSignalEmaBandQuery.data?.emaLow)
+  const globalSignalReferenceLines = form?.globalSignalEnabled
+    && Number.isFinite(emaBandHigh)
+    && Number.isFinite(emaBandLow)
+    && emaBandHigh > emaBandLow
+    ? [
+      {
+        id: 'global-signal-long-threshold',
+        label: `LONG > ${Number(form.globalSignalLongThresholdPercent).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`,
+        value: emaBandLow + (emaBandHigh - emaBandLow) * Number(form.globalSignalLongThresholdPercent) / 100,
+        color: '#34d399',
+      },
+      {
+        id: 'global-signal-short-threshold',
+        label: `SHORT < ${Number(form.globalSignalShortThresholdPercent).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`,
+        value: emaBandLow + (emaBandHigh - emaBandLow) * Number(form.globalSignalShortThresholdPercent) / 100,
+        color: '#fb7185',
+      },
+    ].filter((guide) => Number.isFinite(guide.value) && guide.value > 0)
+    : []
 
   const modeOptions = (value: ProtectionMode, onChange: (mode: ProtectionMode) => void) => (
     <select value={value} onChange={(event) => onChange(event.target.value as ProtectionMode)}>
@@ -1228,6 +1258,7 @@ export function RiskPage() {
           data={chartQuery.data}
           activePriceGuide={selection ?? undefined}
           priceGuides={priceGuides}
+          referenceLines={globalSignalReferenceLines}
           supertrend={form
             ? {
               timeframe: analysisSupertrendTimeframe,
@@ -1249,6 +1280,191 @@ export function RiskPage() {
         />}
         {supertrendSettingsUnsaved && <small className="supertrend-unsaved" role="status">Supertrend timeframe is not saved yet. Save the Risk policy to persist it; it gates automatic entries when Allowed side is Supertrend-filtered.</small>}
         </>}
+        {form && <section
+          className={`global-signal-panel global-signal-panel--chart${form.globalSignalEnabled ? ' is-enabled' : ''}`}
+          aria-label="Global Signal settings"
+        >
+          <div className="global-signal-heading">
+            <div>
+              <strong>Global Signal</strong>
+              <small>Use completed Supertrend zone changes with a daily EMA(7) price-position filter.</small>
+            </div>
+            <label className={`global-signal-toggle${form.globalSignalEnabled ? ' is-enabled' : ''}`}>
+              <input
+                type="checkbox"
+                checked={form.globalSignalEnabled}
+                onChange={(event) => {
+                  setTimeframeOverride(null)
+                  update('globalSignalEnabled', event.target.checked)
+                }}
+              />
+              <span>{form.globalSignalEnabled ? 'Enabled' : 'Off'}</span>
+            </label>
+          </div>
+          {form.globalSignalEnabled && <>
+            <div className="global-signal-fields">
+              <label className="field-block">
+                <span>Primary timeframe</span>
+                <select
+                  value={form.globalSignalPrimaryTimeframe}
+                  onChange={(event) => {
+                    const nextTimeframe = event.target.value as RiskConfig['supertrendTimeframe']
+                    const nextAuxiliaryTimeframe =
+                      GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalAuxiliaryTimeframe]
+                        < GLOBAL_SIGNAL_TIMEFRAME_RANK[nextTimeframe]
+                        ? nextTimeframe
+                        : form.globalSignalAuxiliaryTimeframe
+                    setTimeframeOverride(null)
+                    update('globalSignalPrimaryTimeframe', nextTimeframe)
+                    if (nextAuxiliaryTimeframe !== form.globalSignalAuxiliaryTimeframe) {
+                      update('globalSignalAuxiliaryTimeframe', nextAuxiliaryTimeframe)
+                    }
+                  }}
+                >
+                  {GLOBAL_SIGNAL_TIMEFRAMES.map((option) => (
+                    <option key={option} value={option}>
+                      {GLOBAL_SIGNAL_TIMEFRAME_LABELS[option]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field-block">
+                <span>Auxiliary Supertrend timeframe</span>
+                <select
+                  value={form.globalSignalAuxiliaryTimeframe}
+                  onChange={(event) => update(
+                    'globalSignalAuxiliaryTimeframe',
+                    event.target.value as RiskConfig['supertrendTimeframe'],
+                  )}
+                >
+                  {globalAuxiliaryOptions.map((option) => (
+                    <option key={option} value={option}>
+                      {GLOBAL_SIGNAL_TIMEFRAME_LABELS[option]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field-block">
+                <span>Long entry: close above (%)</span>
+                <div className="global-signal-threshold-control">
+                  <input
+                    id="global-signal-long-threshold"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={0.1}
+                    value={form.globalSignalLongThresholdPercent}
+                    aria-valuetext={`${form.globalSignalLongThresholdPercent}%`}
+                    onChange={(event) => update(
+                      'globalSignalLongThresholdPercent',
+                      Number(event.target.value),
+                    )}
+                  />
+                  <output htmlFor="global-signal-long-threshold">
+                    {Number(form.globalSignalLongThresholdPercent).toLocaleString(undefined, { maximumFractionDigits: 1 })}%
+                  </output>
+                </div>
+              </label>
+              <label className="field-block">
+                <span>Short entry: close below (%)</span>
+                <div className="global-signal-threshold-control">
+                  <input
+                    id="global-signal-short-threshold"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={0.1}
+                    value={form.globalSignalShortThresholdPercent}
+                    aria-valuetext={`${form.globalSignalShortThresholdPercent}%`}
+                    onChange={(event) => update(
+                      'globalSignalShortThresholdPercent',
+                      Number(event.target.value),
+                    )}
+                  />
+                  <output htmlFor="global-signal-short-threshold">
+                    {Number(form.globalSignalShortThresholdPercent).toLocaleString(undefined, { maximumFractionDigits: 1 })}%
+                  </output>
+                </div>
+              </label>
+              <label className="field-block">
+                <span>Exit method</span>
+                <select
+                  value={form.globalSignalExitMode}
+                  onChange={(event) => update(
+                    'globalSignalExitMode',
+                    event.target.value as RiskConfig['globalSignalExitMode'],
+                  )}
+                >
+                  <option value="normal">Normal strategy / ROI exit</option>
+                  <option value="signal">Global reversal signal (profit only)</option>
+                </select>
+              </label>
+              <label className="field-block">
+                <span>Minimum prior-zone candles</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={1000}
+                  step={1}
+                  value={form.globalSignalMinZoneCandles}
+                  onChange={(event) => update(
+                    'globalSignalMinZoneCandles',
+                    Number(event.target.value),
+                  )}
+                />
+              </label>
+              <label className="field-block">
+                <span>Entry timing</span>
+                <select
+                  value={form.globalSignalEntryMode}
+                  onChange={(event) => update(
+                    'globalSignalEntryMode',
+                    event.target.value as RiskConfig['globalSignalEntryMode'],
+                  )}
+                >
+                  <option value="immediate">Signal entry (existing)</option>
+                  <option value="trailing">Inverse trailing entry</option>
+                </select>
+              </label>
+            </div>
+            <p className="global-signal-rule">
+              A reversal is eligible only after the previous zone lasts for the minimum candle count.
+              No entry is inferred just because the available history starts inside a zone.
+              {' '}Completed D1 candles define EMA(7) for highs and lows. The primary close position is (close − EMA low) ÷ (EMA high − EMA low) × 100, clamped to 0–100%. Long entries require a value above {form.globalSignalLongThresholdPercent}%; short entries require a value below {form.globalSignalShortThresholdPercent}%. Values between the thresholds are filtered out.
+              {form.globalSignalExitMode === 'signal'
+                ? ' Signal exits close only profitable positions; losing positions stay under current broker risk controls. '
+                : ' Normal strategy and ROI exits remain in control. '}
+              {form.globalSignalEntryMode === 'trailing'
+                ? ' Inverse trailing requires the daily EMA-band position to keep qualifying the signal. It tracks the lowest price for a long or highest price for a short and waits without a fixed timeout while the trend remains qualified. A normal entry needs a rebound of at least the median one-minute range and a completed one-minute close beyond the prior candle structure. A sharp aligned move triggers immediately at the live quote when three completed one-minute candles move at least 1.5 times the median range of the preceding 20 candles.'
+                : ' A full primary candle is left between exit and re-entry.'}
+            </p>
+          </>}
+          {!globalSignalSettingsValid && (
+            <small className="risk-trade-status--error" role="alert">
+              Check the zone length (1–1000 candles), keep both thresholds between 0 and 100, set the long threshold above the short threshold, and ensure the auxiliary timeframe is not lower than the primary timeframe.
+            </small>
+          )}
+          {globalSignalEmaBandQuery.isLoading && (
+            <small className="global-signal-band-status" role="status">
+              Loading completed daily EMA(7) values for chart guides…
+            </small>
+          )}
+          {globalSignalEmaBandQuery.isError && (
+            <small className="risk-trade-status--error" role="alert">
+              {globalSignalEmaBandQuery.error instanceof Error
+                ? globalSignalEmaBandQuery.error.message
+                : 'Daily EMA(7) values are unavailable; threshold lines cannot be shown.'}
+            </small>
+          )}
+          <small className="global-signal-save-note">
+            Slider changes update the chart immediately. Use 💾 Save risk policy to apply them to automatic entries.
+          </small>
+          {globalSignalSettingsUnsaved && (
+            <small className="supertrend-unsaved" role="status">
+              Global Signal changes are not active yet. Save the Risk policy to apply them.
+            </small>
+          )}
+        </section>}
       </section>
 
       <section className="content-grid risk-parent-grid">
@@ -1400,163 +1616,6 @@ export function RiskPage() {
                 {supertrendSettingsUnsaved && <small className="supertrend-unsaved" role="status">Supertrend timeframe is not saved yet. Save the Risk policy to apply it to automatic entries.</small>}
               </section>}
             </div>
-            <section
-              className={`global-signal-panel${form.globalSignalEnabled ? ' is-enabled' : ''}`}
-              aria-label="Global Signal settings"
-            >
-              <div className="global-signal-heading">
-                <div>
-                  <strong>Global Signal</strong>
-                  <small>Use completed Supertrend zone changes with a daily EMA(7) price-position filter.</small>
-                </div>
-                <label className={`global-signal-toggle${form.globalSignalEnabled ? ' is-enabled' : ''}`}>
-                  <input
-                    type="checkbox"
-                    checked={form.globalSignalEnabled}
-                    onChange={(event) => {
-                      setTimeframeOverride(null)
-                      update('globalSignalEnabled', event.target.checked)
-                    }}
-                  />
-                  <span>{form.globalSignalEnabled ? 'Enabled' : 'Off'}</span>
-                </label>
-              </div>
-              {form.globalSignalEnabled && <>
-                <div className="global-signal-fields">
-                  <label className="field-block">
-                    <span>Primary timeframe</span>
-                    <select
-                      value={form.globalSignalPrimaryTimeframe}
-                      onChange={(event) => {
-                        const nextTimeframe = event.target.value as RiskConfig['supertrendTimeframe']
-                        const nextAuxiliaryTimeframe =
-                          GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalAuxiliaryTimeframe]
-                            < GLOBAL_SIGNAL_TIMEFRAME_RANK[nextTimeframe]
-                            ? nextTimeframe
-                            : form.globalSignalAuxiliaryTimeframe
-                        setTimeframeOverride(null)
-                        update('globalSignalPrimaryTimeframe', nextTimeframe)
-                        if (nextAuxiliaryTimeframe !== form.globalSignalAuxiliaryTimeframe) {
-                          update('globalSignalAuxiliaryTimeframe', nextAuxiliaryTimeframe)
-                        }
-                      }}
-                    >
-                      {GLOBAL_SIGNAL_TIMEFRAMES.map((option) => (
-                        <option key={option} value={option}>
-                          {GLOBAL_SIGNAL_TIMEFRAME_LABELS[option]}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="field-block">
-                    <span>Auxiliary Supertrend timeframe</span>
-                    <select
-                      value={form.globalSignalAuxiliaryTimeframe}
-                      onChange={(event) => {
-                        const nextTimeframe =
-                          event.target.value as RiskConfig['supertrendTimeframe']
-                        update('globalSignalAuxiliaryTimeframe', nextTimeframe)
-                      }}
-                    >
-                      {globalAuxiliaryOptions.map((option) => (
-                        <option key={option} value={option}>
-                          {GLOBAL_SIGNAL_TIMEFRAME_LABELS[option]}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="field-block">
-                    <span>Long entry: close above (%)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.1}
-                      value={form.globalSignalLongThresholdPercent}
-                      onChange={(event) => update(
-                        'globalSignalLongThresholdPercent',
-                        Number(event.target.value),
-                      )}
-                    />
-                  </label>
-                  <label className="field-block">
-                    <span>Short entry: close below (%)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.1}
-                      value={form.globalSignalShortThresholdPercent}
-                      onChange={(event) => update(
-                        'globalSignalShortThresholdPercent',
-                        Number(event.target.value),
-                      )}
-                    />
-                  </label>
-                  <label className="field-block">
-                    <span>Exit method</span>
-                    <select
-                      value={form.globalSignalExitMode}
-                      onChange={(event) => update(
-                        'globalSignalExitMode',
-                        event.target.value as RiskConfig['globalSignalExitMode'],
-                      )}
-                    >
-                      <option value="normal">Normal strategy / ROI exit</option>
-                      <option value="signal">Global reversal signal (profit only)</option>
-                    </select>
-                  </label>
-                  <label className="field-block">
-                    <span>Minimum prior-zone candles</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={1000}
-                      step={1}
-                      value={form.globalSignalMinZoneCandles}
-                      onChange={(event) => update(
-                        'globalSignalMinZoneCandles',
-                        Number(event.target.value),
-                      )}
-                    />
-                  </label>
-                  <label className="field-block">
-                    <span>Entry timing</span>
-                    <select
-                      value={form.globalSignalEntryMode}
-                      onChange={(event) => update(
-                        'globalSignalEntryMode',
-                        event.target.value as RiskConfig['globalSignalEntryMode'],
-                      )}
-                    >
-                      <option value="immediate">Signal entry (existing)</option>
-                      <option value="trailing">Inverse trailing entry</option>
-                    </select>
-                  </label>
-                </div>
-                <p className="global-signal-rule">
-                  A reversal is eligible only after the previous zone lasts for the minimum candle count.
-                  No entry is inferred just because the available history starts inside a zone.
-                  {' '}Completed D1 candles define EMA(7) for highs and lows. The primary close position is (close − EMA low) ÷ (EMA high − EMA low) × 100, clamped to 0–100%. Long entries require a value above {form.globalSignalLongThresholdPercent}%; short entries require a value below {form.globalSignalShortThresholdPercent}%. Values between the thresholds are filtered out.
-                  {form.globalSignalExitMode === 'signal'
-                    ? ' Signal exits close only profitable positions; losing positions stay under current broker risk controls. '
-                    : ' Normal strategy and ROI exits remain in control. '}
-                  {form.globalSignalEntryMode === 'trailing'
-                    ? ' Inverse trailing requires the daily EMA-band position to keep qualifying the signal. It tracks the lowest price for a long or highest price for a short and waits without a fixed timeout while the trend remains qualified. A normal entry needs a rebound of at least the median one-minute range and a completed one-minute close beyond the prior candle structure. A sharp aligned move triggers immediately at the live quote when three completed one-minute candles move at least 1.5 times the median range of the preceding 20 candles.'
-                    : ' A full primary candle is left between exit and re-entry.'}
-                </p>
-              </>}
-              {!globalSignalSettingsValid && (
-                <small className="risk-trade-status--error" role="alert">
-                  Check the zone length (1–1000 candles), keep both thresholds between 0 and 100, set the long threshold above the short threshold, and ensure the auxiliary timeframe is not lower than the primary timeframe.
-                </small>
-              )}
-              {globalSignalSettingsUnsaved && (
-                <small className="supertrend-unsaved" role="status">
-                  Global Signal changes are not active yet. Save the Risk policy to apply them.
-                </small>
-              )}
-            </section>
             <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. Exposure and direction limits apply before an automatic order. Open-trade trailing is managed independently of approved Hyperopt settings for all OANDA open trades. Profit trailing uses the account-wide activation and gap settings; loss-side trailing also requires the pair's Supertrend filter to be set to AUTO and approve the direction opposite to the trade.</p>
             <section className="risk-margin-panel" aria-label="OANDA margin usage">
               <div className="risk-margin-heading">

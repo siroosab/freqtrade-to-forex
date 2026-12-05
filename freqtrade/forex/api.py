@@ -65,6 +65,7 @@ from freqtrade.forex.email_notifications import (
 from freqtrade.forex.global_signal import (
     GLOBAL_SIGNAL_DEFAULTS,
     global_signal_ema_band_positions,
+    global_signal_ema_band_values,
     global_signal_ema_gate_points,
     global_signal_history,
     global_signal_transition_allowed_by_regime,
@@ -4596,6 +4597,46 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     @app.get("/api/v1/account/risk/config")
     async def risk_config(pair: str = "EUR/USD") -> dict:
         return effective_risk_config_for_pair(pair)
+
+    @app.get("/api/v1/markets/global-signal-ema-band")
+    async def global_signal_ema_band(pair: str = "EUR/USD") -> dict:
+        normalized_pair = normalize_pair(pair)
+        instrument = normalized_pair.replace("/", "_")
+        settings = OandaSettings.from_environment()
+        if not settings.token or not settings.account_id:
+            raise HTTPException(
+                status_code=503,
+                detail="Complete and confirm the OANDA account in Setup to load the D1 EMA band.",
+            )
+        try:
+            async with OandaClient(
+                settings.token,
+                settings.account_id,
+                environment=settings.environment,
+            ) as client:
+                candles = await client.get_candles(instrument, "D", count=60)
+            ema_high, ema_low = global_signal_ema_band_values(
+                [
+                    {
+                        "time": candle.time,
+                        "high": candle.high,
+                        "low": candle.low,
+                        "complete": candle.complete,
+                    }
+                    for candle in candles
+                ]
+            )
+        except (OandaAPIError, OSError, InvalidOperation, ValueError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Global Signal D1 EMA band unavailable for {normalized_pair}: {exc}",
+            ) from exc
+
+        return {
+            "pair": normalized_pair,
+            "emaHigh": str(ema_high),
+            "emaLow": str(ema_low),
+        }
 
     @app.get("/api/v1/account/risk/stop-preview")
     async def risk_stop_preview(

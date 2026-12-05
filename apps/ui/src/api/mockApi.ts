@@ -1238,6 +1238,24 @@ export async function getMarketQuote(pair: string): Promise<LiveQuote> {
   return response.json() as Promise<LiveQuote>
 }
 
+export type GlobalSignalEmaBand = {
+  pair: string
+  emaHigh: string
+  emaLow: string
+}
+
+export async function getGlobalSignalEmaBand(pair: string): Promise<GlobalSignalEmaBand> {
+  const response = await fetch(buildApiUrl(
+    `/api/v1/markets/global-signal-ema-band?pair=${encodeURIComponent(pair)}`,
+  ))
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`
+    try { detail = ((await response.json()) as { detail?: string }).detail ?? detail } catch { /* status is enough */ }
+    throw new Error(`Global Signal EMA band unavailable: ${detail}`)
+  }
+  return response.json() as Promise<GlobalSignalEmaBand>
+}
+
 export async function getRiskStopPreview(
   pair: string,
   side: 'BUY' | 'SELL',

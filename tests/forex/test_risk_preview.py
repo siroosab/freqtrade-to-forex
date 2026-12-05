@@ -202,6 +202,53 @@ def test_risk_stop_preview_endpoint_uses_oanda_loss_conversion_and_is_read_only(
     assert Decimal(result["estimatedRisk"]) <= Decimal(result["riskBudget"])
 
 
+def test_global_signal_ema_band_endpoint_uses_completed_execution_candles(
+    tmp_path,
+    monkeypatch,
+):
+    class FakeClient:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get_open_trades(self):
+            return []
+
+        async def get_candles(self, instrument, granularity, *, count):
+            assert instrument == "EUR_USD"
+            assert granularity == "D"
+            assert count == 60
+            return _candles(60)
+
+    settings = SimpleNamespace(
+        token="token",
+        account_id="account",
+        environment=SimpleNamespace(value="practice"),
+    )
+    monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaSettings.from_environment",
+        lambda: settings,
+    )
+
+    with TestClient(create_app(tmp_path / "global-signal-band.sqlite")) as client:
+        response = client.get(
+            "/api/v1/markets/global-signal-ema-band",
+            params={"pair": "EUR/USD"},
+        )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["pair"] == "EUR/USD"
+    assert Decimal(result["emaHigh"]) == Decimal("100.5")
+    assert Decimal(result["emaLow"]) == Decimal("99.5")
+
+
 def test_daily_volatility_mode_overrides_manual_stop_for_new_market_order(
     tmp_path,
     monkeypatch,

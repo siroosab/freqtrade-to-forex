@@ -98,6 +98,7 @@ export function ForexChart({
   selectedIndicators = [],
   large = false,
   priceGuides = [],
+  referenceLines = [],
   supertrend,
   onSupertrendTimeframeChange,
   activePriceGuide,
@@ -109,6 +110,7 @@ export function ForexChart({
   selectedIndicators?: string[]
   large?: boolean
   priceGuides?: PriceGuide[]
+  referenceLines?: PriceGuide[]
   supertrend?: {
     timeframe: 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M'
     atrPeriod: number
@@ -228,6 +230,7 @@ export function ForexChart({
       ...visibleEntrySignals.map((signal) => signal.price),
       ...visibleExitSignals.map((signal) => signal.price),
       ...(visible.trades ? visibleTrades.map((trade) => trade.price).filter((price): price is number => typeof price === 'number') : []),
+      ...referenceLines.map((guide) => guide.value),
     ]
     const min = Math.min(...allPrices)
     const max = Math.max(...allPrices)
@@ -289,7 +292,7 @@ export function ForexChart({
       }]
     })
     return { line, ema20, ema50, ema100, supertrendLongValues, supertrendShortValues, signalMarkers, tradeMarkers, scaleX, scaleY, priceAtY, percentageTicks, min, max, candleWidth, overlaySeries, lowerPanels, nearestCandleIndex }
-  }, [data, filterOppositeSignals, height, plotWidth, selectedIndicators, supertrend, supertrendDirectionByTime, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex])
+  }, [data, filterOppositeSignals, height, plotWidth, referenceLines, selectedIndicators, supertrend, supertrendDirectionByTime, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex])
 
   const hoveredCandle = hoveredIndex === null ? null : data.candles[hoveredIndex]
   const hoveredSupertrendPoint = hoveredCandle
@@ -415,7 +418,7 @@ export function ForexChart({
         </div>
       </div>
       <div className="forex-chart-stage">
-        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${supertrend ? '. Green bands indicate LONG, red bands indicate SHORT, amber bands indicate NEUTRAL, and the Supertrend line shows the selected timeframe direction.' : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
+        <svg className={`forex-chart${isPanning ? ' is-panning' : ''}${large ? ' is-large' : ''}`} style={chartHeight ? { height: `${chartHeight}px` } : undefined} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${data.pair} price chart with percentage scale${supertrend ? '. Green bands indicate LONG, red bands indicate SHORT, amber bands indicate NEUTRAL, and the Supertrend line shows the selected timeframe direction' : ''}${referenceLines.length ? `. Global Signal thresholds: ${referenceLines.map((guide) => guide.label).join(' and ')}` : ''}. Drag horizontally to pan through candles.`} onPointerDown={(event) => {
           if (event.button !== 0 || isReferenceDragging.current) return
           suppressClick.current = false
           const position = pointerPosition(event.currentTarget, event.clientX, event.clientY)
@@ -552,6 +555,16 @@ export function ForexChart({
               ? `Entry signal · ${trade.entrySignalSource}${trade.entrySignalTimeframe ? ` · ${trade.entrySignalTimeframe}` : ''}`
               : 'Entry signal · Not recorded'
             return <g key={`${trade.time ?? trade.createdAt}-${trade.side}-${trade.markerType}-${index}`} className={`chart-trade-marker is-${trade.markerType}`}><polygon points={shape} fill={manual ? '#0f172a' : color} stroke={color} strokeWidth={manual ? '2' : '1'} strokeDasharray={manual ? '2 1' : undefined} /><text x={trade.x + 9} y={trade.y + 14} fill={color} fontSize="11">{label}{trade.markerType === 'exit' && trade.pnl ? ` ${trade.pnl}` : ''}</text><title>Filled broker trade · {label} · {entrySignal}</title></g>
+          })}
+          {referenceLines.map((guide) => {
+            const y = chart.scaleY(guide.value)
+            const labelWidth = Math.max(66, guide.label.length * 6 + 12)
+            return <g key={guide.id} className="chart-reference-line" pointerEvents="none">
+              <line x1={padding} x2={plotRight} y1={y} y2={y} stroke={guide.color} strokeWidth="1.8" strokeDasharray="5 5" />
+              <rect x={plotRight - labelWidth} y={y - 11} width={labelWidth} height="22" rx="6" fill="#0f172a" stroke={guide.color} strokeWidth="1.25" />
+              <text x={plotRight - labelWidth / 2} y={y + 4} textAnchor="middle" fill={guide.color} fontSize="10" fontWeight="700">{guide.label}</text>
+              <title>{guide.label}: {formatValue(guide.value)}</title>
+            </g>
           })}
           {priceGuides.filter((guide) => guide.id === activePriceGuide).map((guide) => {
             const y = chart.scaleY(guide.value)

@@ -199,6 +199,14 @@ def _daily_ema_series(
     return ema_values
 
 
+def global_signal_ema_band_values(
+    daily_candles: Sequence[Mapping[str, object]],
+) -> tuple[Decimal, Decimal]:
+    """Return the latest completed daily EMA(7) high/low band."""
+    _, ema_high, ema_low = _daily_ema_series(_daily_ema_inputs(daily_candles))[-1]
+    return ema_high, ema_low
+
+
 def _ema_band_position(
     raw_close: object,
     raw_end_time: object,
