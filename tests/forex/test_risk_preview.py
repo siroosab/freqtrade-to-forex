@@ -222,8 +222,10 @@ def test_global_signal_ema_band_endpoint_uses_completed_execution_candles(
         async def get_candles(self, instrument, granularity, *, count):
             assert instrument == "EUR_USD"
             assert granularity == "D"
-            assert count == 60
-            return _candles(60)
+            if count == 30:
+                return _candles(8)
+            assert count == 67
+            return _candles(8)
 
     settings = SimpleNamespace(
         token="token",
@@ -239,14 +241,17 @@ def test_global_signal_ema_band_endpoint_uses_completed_execution_candles(
     with TestClient(create_app(tmp_path / "global-signal-band.sqlite")) as client:
         response = client.get(
             "/api/v1/markets/global-signal-ema-band",
-            params={"pair": "EUR/USD"},
+            params={"pair": "EUR/USD", "timeframe": "D", "count": 30},
         )
 
     assert response.status_code == 200, response.text
     result = response.json()
     assert result["pair"] == "EUR/USD"
-    assert Decimal(result["emaHigh"]) == Decimal("100.5")
-    assert Decimal(result["emaLow"]) == Decimal("99.5")
+    assert result["timeframe"] == "D"
+    assert len(result["points"]) == 8
+    assert result["points"][0]["emaHigh"] is None
+    assert Decimal(result["points"][-1]["emaHigh"]) == Decimal("100.5")
+    assert Decimal(result["points"][-1]["emaLow"]) == Decimal("99.5")
 
 
 def test_daily_volatility_mode_overrides_manual_stop_for_new_market_order(

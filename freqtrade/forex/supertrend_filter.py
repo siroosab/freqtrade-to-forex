@@ -114,6 +114,11 @@ def _candle_end(timestamp: datetime, timeframe: str) -> datetime:
     return timestamp + timedelta(seconds=_timeframe_duration(timeframe))
 
 
+def candle_end_time(timestamp: object, timeframe: object) -> datetime:
+    selected_timeframe = validate_supertrend_timeframe(timeframe)
+    return _candle_end(_utc_datetime(timestamp), selected_timeframe)
+
+
 def _supertrend_zones(points: list[SupertrendPoint]) -> list[SupertrendZone]:
     zones: list[SupertrendZone] = []
     for point in points:

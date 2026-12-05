@@ -7,7 +7,7 @@ from freqtrade.forex.global_signal import (
     advance_global_signal_entry_tracking,
     global_signal_active_transition,
     global_signal_ema_band_positions,
-    global_signal_ema_band_values,
+    global_signal_ema_band_series,
     global_signal_ema_gate_points,
     global_signal_history,
     global_signal_regime_allows_side,
@@ -249,23 +249,35 @@ def test_global_signal_ema_band_position_uses_completed_daily_ema_and_clamps() -
     ] == ["NEUTRAL", "NEUTRAL", "NEUTRAL", "LONG", "SHORT"]
 
 
-def test_global_signal_ema_band_values_return_latest_completed_daily_ema() -> None:
+def test_global_signal_ema_band_series_tracks_completed_band_at_each_close() -> None:
     daily = [
         {
             "date": (datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
-            "high": 110,
-            "low": 90,
+            "high": 120 if index == 7 else 110,
+            "low": 80 if index == 7 else 90,
         }
-        for index in range(7)
+        for index in range(8)
     ]
     daily.append({
-        "date": "2026-01-08T00:00:00+00:00",
+        "date": "2026-01-09T00:00:00+00:00",
         "high": 1000,
         "low": 1,
         "complete": False,
     })
 
-    assert global_signal_ema_band_values(daily) == (Decimal(110), Decimal(90))
+    assert global_signal_ema_band_series(
+        [
+            "2026-01-01T00:00:00Z",
+            "2026-01-07T00:00:00Z",
+            "2026-01-08T00:00:00Z",
+        ],
+        "D",
+        daily,
+    ) == [
+        None,
+        (Decimal(110), Decimal(90)),
+        (Decimal("112.5"), Decimal("87.5")),
+    ]
 
 
 def test_global_signal_ema_band_requires_seven_completed_daily_candles() -> None:

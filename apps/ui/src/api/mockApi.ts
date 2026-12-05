@@ -1240,14 +1240,21 @@ export async function getMarketQuote(pair: string): Promise<LiveQuote> {
 
 export type GlobalSignalEmaBand = {
   pair: string
-  emaHigh: string
-  emaLow: string
+  timeframe: string
+  points: Array<{
+    time: string
+    emaHigh: string | null
+    emaLow: string | null
+  }>
 }
 
-export async function getGlobalSignalEmaBand(pair: string): Promise<GlobalSignalEmaBand> {
-  const response = await fetch(buildApiUrl(
-    `/api/v1/markets/global-signal-ema-band?pair=${encodeURIComponent(pair)}`,
-  ))
+export async function getGlobalSignalEmaBand(
+  pair: string,
+  timeframe: string,
+  count: number,
+): Promise<GlobalSignalEmaBand> {
+  const query = new URLSearchParams({ pair, timeframe, count: String(count) })
+  const response = await fetch(buildApiUrl(`/api/v1/markets/global-signal-ema-band?${query}`))
   if (!response.ok) {
     let detail = `HTTP ${response.status}`
     try { detail = ((await response.json()) as { detail?: string }).detail ?? detail } catch { /* status is enough */ }

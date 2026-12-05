@@ -252,12 +252,16 @@ export function RiskPage() {
     retry: false,
   })
   const globalSignalEmaBandQuery = useQuery({
-    queryKey: ['global-signal-ema-band', selectedPair],
-    queryFn: () => getGlobalSignalEmaBand(selectedPair),
+    queryKey: ['global-signal-ema-band', selectedPair, timeframe, countMultiplier],
+    queryFn: () => getGlobalSignalEmaBand(
+      selectedPair,
+      timeframe,
+      chartCandleCount(countMultiplier),
+    ),
     staleTime: 30000,
     refetchInterval: 60000,
     retry: false,
-    enabled: Boolean(selectedPair),
+    enabled: Boolean(selectedPair && form?.globalSignalEnabled),
   })
   const automaticTrailingPreviewQuery = useQuery({
     queryKey: ['automatic-trailing-preview', selectedPair],
@@ -589,26 +593,34 @@ export function RiskPage() {
     { id: 'takeProfit', label: '🎯 TARGET', value: takeProfitPrice ? Number(takeProfitPrice) : entryReference > 0 ? entryReference * 1.01 : latestPrice, color: '#34d399' },
     { id: 'averageEntry', label: '⚖️ AVERAGE', value: averagePrice ? Number(averagePrice) : latestPrice, color: '#60a5fa' },
   ].filter((guide) => Number.isFinite(guide.value) && guide.value > 0) : []
-  const emaBandHigh = Number(globalSignalEmaBandQuery.data?.emaHigh)
-  const emaBandLow = Number(globalSignalEmaBandQuery.data?.emaLow)
-  const globalSignalReferenceLines = form?.globalSignalEnabled
-    && Number.isFinite(emaBandHigh)
-    && Number.isFinite(emaBandLow)
-    && emaBandHigh > emaBandLow
+  const globalSignalThresholdPoints = (threshold: number) => (
+    globalSignalEmaBandQuery.data?.points.map((point) => {
+      const high = point.emaHigh === null ? Number.NaN : Number(point.emaHigh)
+      const low = point.emaLow === null ? Number.NaN : Number(point.emaLow)
+      return {
+        time: point.time,
+        value: Number.isFinite(high) && Number.isFinite(low) && high > low
+          ? low + (high - low) * threshold / 100
+          : null,
+      }
+    }) ?? []
+  )
+  const globalSignalReferenceSeries = form?.globalSignalEnabled
+    && globalSignalEmaBandQuery.data
     ? [
       {
         id: 'global-signal-long-threshold',
         label: `LONG > ${Number(form.globalSignalLongThresholdPercent).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`,
-        value: emaBandLow + (emaBandHigh - emaBandLow) * Number(form.globalSignalLongThresholdPercent) / 100,
         color: '#34d399',
+        points: globalSignalThresholdPoints(form.globalSignalLongThresholdPercent),
       },
       {
         id: 'global-signal-short-threshold',
         label: `SHORT < ${Number(form.globalSignalShortThresholdPercent).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`,
-        value: emaBandLow + (emaBandHigh - emaBandLow) * Number(form.globalSignalShortThresholdPercent) / 100,
         color: '#fb7185',
+        points: globalSignalThresholdPoints(form.globalSignalShortThresholdPercent),
       },
-    ].filter((guide) => Number.isFinite(guide.value) && guide.value > 0)
+    ]
     : []
 
   const modeOptions = (value: ProtectionMode, onChange: (mode: ProtectionMode) => void) => (
@@ -1258,7 +1270,7 @@ export function RiskPage() {
           data={chartQuery.data}
           activePriceGuide={selection ?? undefined}
           priceGuides={priceGuides}
-          referenceLines={globalSignalReferenceLines}
+          referenceSeries={globalSignalReferenceSeries}
           supertrend={form
             ? {
               timeframe: analysisSupertrendTimeframe,

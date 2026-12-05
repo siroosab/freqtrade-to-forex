@@ -65,7 +65,7 @@ from freqtrade.forex.email_notifications import (
 from freqtrade.forex.global_signal import (
     GLOBAL_SIGNAL_DEFAULTS,
     global_signal_ema_band_positions,
-    global_signal_ema_band_values,
+    global_signal_ema_band_series,
     global_signal_ema_gate_points,
     global_signal_history,
     global_signal_transition_allowed_by_regime,
@@ -4599,14 +4599,23 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         return effective_risk_config_for_pair(pair)
 
     @app.get("/api/v1/markets/global-signal-ema-band")
-    async def global_signal_ema_band(pair: str = "EUR/USD") -> dict:
+    async def global_signal_ema_band(
+        pair: str = "EUR/USD",
+        timeframe: str = "M15",
+        count: int = 500,
+    ) -> dict:
         normalized_pair = normalize_pair(pair)
         instrument = normalized_pair.replace("/", "_")
+        try:
+            primary_timeframe = validate_supertrend_timeframe(timeframe)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        count = max(30, min(count, 5000))
         settings = OandaSettings.from_environment()
         if not settings.token or not settings.account_id:
             raise HTTPException(
                 status_code=503,
-                detail="Complete and confirm the OANDA account in Setup to load the D1 EMA band.",
+                detail="Complete and confirm the OANDA account in Setup to load D1 EMA guides.",
             )
         try:
             async with OandaClient(
@@ -4614,8 +4623,31 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 settings.account_id,
                 environment=settings.environment,
             ) as client:
-                candles = await client.get_candles(instrument, "D", count=60)
-            ema_high, ema_low = global_signal_ema_band_values(
+                primary_candles = await client.get_candles(
+                    instrument,
+                    supertrend_granularity(primary_timeframe),
+                    count=count,
+                )
+                primary_times = [
+                    pd.Timestamp(candle.time) for candle in primary_candles
+                ]
+                daily_span_seconds = (
+                    (max(primary_times) - min(primary_times)).total_seconds()
+                    if primary_times
+                    else 0
+                )
+                daily_count = min(
+                    max(60, math.ceil(daily_span_seconds / 86400) + 60),
+                    5000,
+                )
+                daily_candles = await client.get_candles(
+                    instrument,
+                    "D",
+                    count=daily_count,
+                )
+            bands = global_signal_ema_band_series(
+                [candle.time for candle in primary_candles],
+                primary_timeframe,
                 [
                     {
                         "time": candle.time,
@@ -4623,19 +4655,26 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "low": candle.low,
                         "complete": candle.complete,
                     }
-                    for candle in candles
-                ]
+                    for candle in daily_candles
+                ],
             )
         except (OandaAPIError, OSError, InvalidOperation, ValueError) as exc:
             raise HTTPException(
                 status_code=503,
-                detail=f"Global Signal D1 EMA band unavailable for {normalized_pair}: {exc}",
+                detail=f"Global Signal D1 EMA guides unavailable for {normalized_pair}: {exc}",
             ) from exc
 
         return {
             "pair": normalized_pair,
-            "emaHigh": str(ema_high),
-            "emaLow": str(ema_low),
+            "timeframe": primary_timeframe,
+            "points": [
+                {
+                    "time": candle.time,
+                    "emaHigh": str(band[0]) if band else None,
+                    "emaLow": str(band[1]) if band else None,
+                }
+                for candle, band in zip(primary_candles, bands, strict=True)
+            ],
         }
 
     @app.get("/api/v1/account/risk/stop-preview")

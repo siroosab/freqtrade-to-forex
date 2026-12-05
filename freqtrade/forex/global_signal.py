@@ -9,7 +9,10 @@ from decimal import Decimal, InvalidOperation
 from typing import TypedDict
 
 from freqtrade.forex.strategy_execution import freqtrade_timeframe
-from freqtrade.forex.supertrend_filter import validate_supertrend_timeframe
+from freqtrade.forex.supertrend_filter import (
+    candle_end_time,
+    validate_supertrend_timeframe,
+)
 from freqtrade.timeframe import timeframe_to_seconds
 
 
@@ -199,12 +202,31 @@ def _daily_ema_series(
     return ema_values
 
 
-def global_signal_ema_band_values(
+def global_signal_ema_band_series(
+    primary_candle_times: Sequence[object],
+    primary_timeframe: object,
     daily_candles: Sequence[Mapping[str, object]],
-) -> tuple[Decimal, Decimal]:
-    """Return the latest completed daily EMA(7) high/low band."""
-    _, ema_high, ema_low = _daily_ema_series(_daily_ema_inputs(daily_candles))[-1]
-    return ema_high, ema_low
+) -> list[tuple[Decimal, Decimal] | None]:
+    """Return the completed D1 EMA band available at each primary candle close."""
+    ema_values = _daily_ema_series(_daily_ema_inputs(daily_candles))
+    bands: list[tuple[Decimal, Decimal] | None] = []
+    daily_index = -1
+    for raw_time in primary_candle_times:
+        try:
+            end_time = candle_end_time(raw_time, primary_timeframe)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Global Signal primary candle time is invalid") from exc
+        while (
+            daily_index + 1 < len(ema_values)
+            and ema_values[daily_index + 1][0] <= end_time
+        ):
+            daily_index += 1
+        if daily_index < 6:
+            bands.append(None)
+        else:
+            _, ema_high, ema_low = ema_values[daily_index]
+            bands.append((ema_high, ema_low))
+    return bands
 
 
 def _ema_band_position(
