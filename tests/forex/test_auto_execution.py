@@ -581,6 +581,19 @@ class FakeOandaClient:
         minimum_trailing_stop_distance: Decimal | None = None,
     ) -> None:
         self.candles = candles
+        daily_start = datetime(2026, 9, 1, tzinfo=UTC)
+        self.daily_candles = [
+            OandaCandle(
+                time=(daily_start + timedelta(days=index)).isoformat().replace("+00:00", "Z"),
+                complete=True,
+                open=Decimal("1.05"),
+                high=Decimal("1.10"),
+                low=Decimal("1.00"),
+                close=Decimal("1.05"),
+                volume=0,
+            )
+            for index in range(35)
+        ]
         self.minimum_trailing_stop_distance = minimum_trailing_stop_distance
         self.orders: list[tuple[tuple, dict]] = []
         self.open_trades: list[dict] = []
@@ -668,6 +681,8 @@ class FakeOandaClient:
 
     async def get_candles(self, instrument: str, granularity: str, *, count: int):
         self.candle_requests.append((instrument, granularity, count))
+        if granularity == "D":
+            return self.daily_candles[-count:]
         return self.candles
 
     async def get_prices(self, instruments: tuple[str, ...]) -> list[OandaPrice]:
@@ -865,7 +880,8 @@ def test_global_signal_gap_entry_is_eligible_on_following_primary_candle() -> No
         "2026-10-03T17:00:00+00:00",
         "M15",
         "H1",
-        "OFF",
+        55,
+        45,
         10,
     )
 
@@ -918,12 +934,16 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
     executor.checkpoint = lambda: checkpointed_tracking.update(
         executor.global_signal_entry_tracking
     )
+    if scenario == "regime_conflict":
+        client.daily_candles = [
+            replace(candle, high=Decimal("1.25"))
+            for candle in client.daily_candles
+        ]
     executor.risk_configs["EUR/USD"].update({
         "side": "BOTH",
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
         "globalSignalAuxiliaryTimeframe": "M30",
-        "globalSignalRegimeTimeframe": "H4",
         "globalSignalExitMode": "normal",
         "globalSignalMinZoneCandles": 1,
         "globalSignalEntryMode": "trailing",
@@ -939,32 +959,25 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         del instrument, pair, timeframe, revision, candles
         return StrategyAdapter()
 
-    regime_analysis_calls = 0
-
     def analyze_global_filter(
         primary,
         auxiliary,
         primary_timeframe,
         auxiliary_timeframe,
     ):
-        nonlocal regime_analysis_calls
         del auxiliary, primary_timeframe
-        if scenario == "regime_conflict" and auxiliary_timeframe == "H4":
-            sides = ["SHORT"] * len(primary)
-        elif (
-            scenario in {"regime_change", "regime_change_retry"}
-            and auxiliary_timeframe == "H4"
-        ):
-            regime_analysis_calls += 1
-            sides = [
-                "LONG" if regime_analysis_calls == 1 else "SHORT"
-            ] * len(primary)
-        else:
-            sides = ["SHORT", "SHORT", "LONG"][-len(primary):]
+        del auxiliary_timeframe
+        sides = (["SHORT"] * max(len(primary) - 1, 0) + ["LONG"])
         return {
             "currentSide": sides[-1],
             "points": [
-                {"side": side, "endTime": f"2026-10-13T11:4{index}:00Z"}
+                {
+                    "side": side,
+                    "endTime": (
+                        datetime(2026, 10, 13, 11, 40, tzinfo=UTC)
+                        + timedelta(minutes=index)
+                    ).isoformat(),
+                }
                 for index, side in enumerate(sides)
             ],
         }
@@ -1039,8 +1052,8 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
 
     if scenario == "regime_conflict":
         assert first["status"] == "no_entry", first
-        assert "does not agree" in str(first["reason"])
-        assert "H4" in [request[1] for request in client.candle_requests]
+        assert "threshold" in str(first["reason"])
+        assert "D" in [request[1] for request in client.candle_requests]
         assert ("EUR_USD", "M1", 23) not in client.candle_requests
         assert not executor.global_signal_entry_tracking
     elif scenario == "sharp":
@@ -1089,6 +1102,11 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
             "row": 1,
         }
         client.pending_orders = [{"id": "regime-pending-order"}]
+    if scenario in {"regime_change", "regime_change_retry"}:
+        client.daily_candles = [
+            replace(candle, high=Decimal("1.25"))
+            for candle in client.daily_candles
+        ]
     elif scenario == "shallow_pullback":
         quotes[0] = replace(
             quotes[0],
@@ -1117,7 +1135,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         assert executed["candle_time"] == "2026-10-13T12:00:00Z"
     elif scenario == "regime_conflict":
         assert second["status"] in {"no_entry", "already_processed"}, second
-        assert "H4" in [request[1] for request in client.candle_requests]
+        assert "D" in [request[1] for request in client.candle_requests]
         assert ("EUR_USD", "M1", 23) not in client.candle_requests
         assert not executor.global_signal_entry_tracking
         assert not executed
@@ -1163,7 +1181,6 @@ async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
         "globalSignalAuxiliaryTimeframe": "M30",
-        "globalSignalRegimeTimeframe": "OFF",
         "globalSignalExitMode": "normal",
         "globalSignalMinZoneCandles": 1,
         "globalSignalEntryMode": "immediate",
@@ -1259,7 +1276,6 @@ async def test_global_signal_exit_closes_only_finite_profitable_positions(
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
         "globalSignalAuxiliaryTimeframe": "M30",
-        "globalSignalRegimeTimeframe": "OFF",
         "globalSignalExitMode": "signal",
         "globalSignalMinZoneCandles": 10,
         "globalSignalEntryMode": "immediate",
@@ -1289,7 +1305,11 @@ async def test_global_signal_exit_closes_only_finite_profitable_positions(
 
     async def get_candles(instrument, granularity, *, count):
         del instrument, count
-        return global_candles if granularity == "M15" else client.candles
+        if granularity == "M15":
+            return global_candles
+        if granularity == "D":
+            return client.daily_candles
+        return client.candles
 
     class StrategyAdapter:
         pass
@@ -3450,7 +3470,8 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "globalSignalEnabled": True,
                 "globalSignalPrimaryTimeframe": "M5",
                 "globalSignalAuxiliaryTimeframe": "H4",
-                "globalSignalRegimeTimeframe": "H12",
+                "globalSignalLongThresholdPercent": 60,
+                "globalSignalShortThresholdPercent": 40,
                 "globalSignalExitMode": "signal",
                 "globalSignalMinZoneCandles": 10,
                 "globalSignalEntryMode": "trailing",
@@ -3471,13 +3492,13 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "globalSignalAuxiliaryTimeframe": "H1",
             },
         )
-        invalid_regime_timeframe = client.post(
+        invalid_ema_threshold = client.post(
             "/api/v1/account/risk/config",
             headers=headers,
             json={
                 "pair": "EUR/USD",
-                "globalSignalAuxiliaryTimeframe": "H1",
-                "globalSignalRegimeTimeframe": "H1",
+                "globalSignalLongThresholdPercent": 40,
+                "globalSignalShortThresholdPercent": 50,
             },
         )
         invalid_tracking_duration = client.post(
@@ -3495,25 +3516,29 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
     assert default.json()["globalSignalMinZoneCandles"] == 15
     assert default.json()["globalSignalEntryMode"] == "trailing"
     assert default.json()["globalSignalEntryTrackingSeconds"] == 900
-    assert default.json()["globalSignalRegimeTimeframe"] == "H4"
+    assert default.json()["globalSignalLongThresholdPercent"] == 55
+    assert default.json()["globalSignalShortThresholdPercent"] == 45
+    assert "globalSignalRegimeTimeframe" not in default.json()
     assert "globalSignalEntryRetracementPips" not in default.json()
     assert saved.status_code == 200, saved.text
     assert saved.json()["supertrendTimeframe"] == "H12"
     assert saved.json()["globalSignalEnabled"] is True
     assert saved.json()["globalSignalPrimaryTimeframe"] == "M5"
     assert saved.json()["globalSignalAuxiliaryTimeframe"] == "H4"
-    assert saved.json()["globalSignalRegimeTimeframe"] == "H12"
+    assert saved.json()["globalSignalLongThresholdPercent"] == 60
+    assert saved.json()["globalSignalShortThresholdPercent"] == 40
     assert saved.json()["globalSignalExitMode"] == "signal"
     assert saved.json()["globalSignalEntryMode"] == "trailing"
     assert saved.json()["globalSignalEntryTrackingSeconds"] == 240
     assert "globalSignalEntryRetracementPips" not in saved.json()
     assert invalid_timeframe.status_code == 400
     assert invalid_global_timeframe.status_code == 400
-    assert invalid_regime_timeframe.status_code == 400
+    assert invalid_ema_threshold.status_code == 400
     assert invalid_tracking_duration.status_code == 400
     assert reloaded.json()["supertrendTimeframe"] == "H12"
     assert reloaded.json()["globalSignalEnabled"] is True
-    assert reloaded.json()["globalSignalRegimeTimeframe"] == "H12"
+    assert reloaded.json()["globalSignalLongThresholdPercent"] == 60
+    assert reloaded.json()["globalSignalShortThresholdPercent"] == 40
     assert reloaded.json()["globalSignalPrimaryTimeframe"] == "M5"
     assert reloaded.json()["globalSignalEntryMode"] == "trailing"
     assert reloaded.json()["globalSignalEntryTrackingSeconds"] == 240

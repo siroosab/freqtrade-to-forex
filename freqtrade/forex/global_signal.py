@@ -17,6 +17,8 @@ GLOBAL_SIGNAL_DEFAULTS = {
     "globalSignalEnabled": False,
     "globalSignalPrimaryTimeframe": "M15",
     "globalSignalAuxiliaryTimeframe": "H1",
+    "globalSignalLongThresholdPercent": 55.0,
+    "globalSignalShortThresholdPercent": 45.0,
     "globalSignalExitMode": "normal",
     "globalSignalMinZoneCandles": 15,
     "globalSignalEntryMode": "trailing",
@@ -31,7 +33,8 @@ class GlobalSignalSettings(TypedDict):
     enabled: bool
     primary_timeframe: str
     auxiliary_timeframe: str
-    regime_timeframe: str
+    long_threshold_percent: float
+    short_threshold_percent: float
     exit_mode: str
     min_zone_candles: int
     entry_mode: str
@@ -51,12 +54,14 @@ def _timeframe_seconds(timeframe: str) -> int:
         raise ValueError(f"Unsupported Global Signal timeframe: {timeframe}") from exc
 
 
-def _default_regime_timeframe(auxiliary_timeframe: str) -> str:
-    auxiliary_seconds = _timeframe_seconds(auxiliary_timeframe)
-    for timeframe in ("H4", "H12", "D", "W", "M"):
-        if _timeframe_seconds(timeframe) > auxiliary_seconds:
-            return timeframe
-    return "OFF"
+def _threshold_percent(config: Mapping[str, object], key: str) -> float:
+    value = config.get(key, GLOBAL_SIGNAL_DEFAULTS[key])
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{key} must be a number between 0 and 100")
+    threshold = float(value)
+    if not math.isfinite(threshold) or not 0 <= threshold <= 100:
+        raise ValueError(f"{key} must be a number between 0 and 100")
+    return threshold
 
 
 def validate_global_signal_settings(
@@ -87,20 +92,16 @@ def validate_global_signal_settings(
             "the primary timeframe"
         )
 
-    raw_regime_timeframe = config.get("globalSignalRegimeTimeframe")
-    if raw_regime_timeframe is None:
-        regime_timeframe = _default_regime_timeframe(auxiliary_timeframe)
-    elif raw_regime_timeframe == "OFF":
-        regime_timeframe = "OFF"
-    else:
-        try:
-            regime_timeframe = validate_supertrend_timeframe(raw_regime_timeframe)
-        except ValueError as exc:
-            raise ValueError(f"Global Signal regime {exc}") from exc
-        if _timeframe_seconds(regime_timeframe) <= _timeframe_seconds(auxiliary_timeframe):
-            raise ValueError(
-                "Global Signal regime timeframe must be higher than the auxiliary timeframe"
-            )
+    long_threshold_percent = _threshold_percent(
+        config, "globalSignalLongThresholdPercent"
+    )
+    short_threshold_percent = _threshold_percent(
+        config, "globalSignalShortThresholdPercent"
+    )
+    if long_threshold_percent <= short_threshold_percent:
+        raise ValueError(
+            "Global Signal long threshold must be greater than the short threshold"
+        )
 
     exit_mode = config.get(
         "globalSignalExitMode", GLOBAL_SIGNAL_DEFAULTS["globalSignalExitMode"]
@@ -127,11 +128,6 @@ def validate_global_signal_settings(
     )
     if not isinstance(entry_mode, str) or entry_mode not in {"immediate", "trailing"}:
         raise ValueError("globalSignalEntryMode must be immediate or trailing")
-    if enabled and entry_mode == "trailing" and regime_timeframe == "OFF":
-        raise ValueError(
-            "Global Signal inverse trailing entries require a higher-timeframe regime"
-        )
-
     entry_tracking_seconds = config.get(
         "globalSignalEntryTrackingSeconds",
         GLOBAL_SIGNAL_DEFAULTS["globalSignalEntryTrackingSeconds"],
@@ -151,12 +147,145 @@ def validate_global_signal_settings(
         "enabled": enabled,
         "primary_timeframe": primary_timeframe,
         "auxiliary_timeframe": auxiliary_timeframe,
-        "regime_timeframe": regime_timeframe,
+        "long_threshold_percent": long_threshold_percent,
+        "short_threshold_percent": short_threshold_percent,
         "exit_mode": exit_mode,
         "min_zone_candles": min_zone_candles,
         "entry_mode": entry_mode,
         "entry_tracking_seconds": entry_tracking_seconds,
     }
+
+
+def _daily_ema_inputs(
+    daily_candles: Sequence[Mapping[str, object]],
+) -> list[tuple[datetime, Decimal, Decimal]]:
+    daily_values: list[tuple[datetime, Decimal, Decimal]] = []
+    for candle in daily_candles:
+        if candle.get("complete") is False:
+            continue
+        raw_time = candle.get("date", candle.get("time"))
+        try:
+            candle_time = _parse_utc_datetime(raw_time)
+            high = Decimal(str(candle["high"]))
+            low = Decimal(str(candle["low"]))
+        except (KeyError, InvalidOperation, TypeError, ValueError) as exc:
+            raise ValueError("Global Signal daily candle data is invalid") from exc
+        if (
+            not high.is_finite()
+            or not low.is_finite()
+            or low <= 0
+            or high < low
+        ):
+            raise ValueError("Global Signal daily candle data is invalid")
+        daily_values.append((candle_time, high, low))
+    daily_values.sort(key=lambda candle: candle[0])
+    if len(daily_values) < 7:
+        raise ValueError("At least seven completed daily candles are required")
+    return daily_values
+
+
+def _daily_ema_series(
+    daily_values: Sequence[tuple[datetime, Decimal, Decimal]],
+) -> list[tuple[datetime, Decimal, Decimal]]:
+    alpha = Decimal(2) / Decimal(8)
+    ema_high = daily_values[0][1]
+    ema_low = daily_values[0][2]
+    ema_values: list[tuple[datetime, Decimal, Decimal]] = []
+    for index, (candle_time, high, low) in enumerate(daily_values):
+        if index:
+            ema_high = alpha * high + (Decimal(1) - alpha) * ema_high
+            ema_low = alpha * low + (Decimal(1) - alpha) * ema_low
+        ema_values.append((candle_time + timedelta(days=1), ema_high, ema_low))
+    return ema_values
+
+
+def _ema_band_position(
+    raw_close: object,
+    raw_end_time: object,
+    ema_values: Sequence[tuple[datetime, Decimal, Decimal]],
+    daily_index: int,
+) -> tuple[float | None, int]:
+    try:
+        close = Decimal(str(raw_close))
+        end_time = _parse_utc_datetime(raw_end_time)
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError("Global Signal primary candle data is invalid") from exc
+    if not close.is_finite() or close <= 0:
+        raise ValueError("Global Signal primary candle data is invalid")
+
+    while (
+        daily_index + 1 < len(ema_values)
+        and ema_values[daily_index + 1][0] <= end_time
+    ):
+        daily_index += 1
+    if daily_index < 6:
+        return None, daily_index
+    _, high_ema, low_ema = ema_values[daily_index]
+    width = high_ema - low_ema
+    if width <= 0:
+        return None, daily_index
+    position = (close - low_ema) * Decimal(100) / width
+    return float(min(Decimal(100), max(Decimal(0), position))), daily_index
+
+
+def global_signal_ema_band_positions(
+    primary_closes: Sequence[object],
+    primary_end_times: Sequence[object],
+    daily_candles: Sequence[Mapping[str, object]],
+) -> list[float | None]:
+    """Return each completed primary close's position in the completed D1 EMA band."""
+    if len(primary_closes) != len(primary_end_times):
+        raise ValueError(
+            "Global Signal primary closes and times must have equal lengths"
+        )
+
+    ema_values = _daily_ema_series(_daily_ema_inputs(daily_candles))
+    positions: list[float | None] = []
+    daily_index = -1
+    for close, end_time in zip(primary_closes, primary_end_times, strict=True):
+        position, daily_index = _ema_band_position(
+            close,
+            end_time,
+            ema_values,
+            daily_index,
+        )
+        positions.append(position)
+    return positions
+
+
+def global_signal_ema_gate_points(
+    positions: Sequence[float | None],
+    long_threshold_percent: float,
+    short_threshold_percent: float,
+) -> list[dict[str, str]]:
+    """Represent EMA-band-qualified directions in the existing signal gate shape."""
+    return [
+        {
+            "side": (
+                "LONG"
+                if position is not None and position > long_threshold_percent
+                else (
+                    "SHORT"
+                    if position is not None and position < short_threshold_percent
+                    else "NEUTRAL"
+                )
+            )
+        }
+        for position in positions
+    ]
+
+
+def _parse_utc_datetime(value: object) -> datetime:
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        raw_value = str(value)
+        if raw_value.endswith("Z"):
+            raw_value = f"{raw_value[:-1]}+00:00"
+        parsed = datetime.fromisoformat(raw_value)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def global_signal_regime_allows_side(

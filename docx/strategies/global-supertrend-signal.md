@@ -2,10 +2,12 @@
 
 ## Edge hypothesis
 
-The hypothesis is that a completed higher-timeframe Supertrend direction can
-identify persistent directional regimes. Waiting for a qualified zone change
-may avoid some short-lived reversals, while the selected strategy is no longer
-the source of entry direction.
+The hypothesis is that a completed auxiliary-timeframe Supertrend direction
+can identify persistent directional regimes, while a daily EMA high/low band
+can reject entries whose primary close is not positioned in the corresponding
+part of its range. Waiting for a qualified zone change may avoid some
+short-lived reversals, while the selected strategy is no longer the source of
+entry direction.
 
 This is a trend-following hypothesis, not a demonstrated trading edge. It has
 no independently established order-flow or market-structure mechanism, and
@@ -22,12 +24,11 @@ The strongest argument against the approach is that it may simply buy late
 after an up-move and sell late after a down-move, without adding information
 beyond the underlying price trend.
 
-Inverse trailing's M1 close confirmation may avoid some shallow pullbacks but
-can also enter late or miss a fast reversal. A close beyond the prior candle
-extreme does not establish that a larger trend has changed. The independent
-higher-timeframe regime gate adds directional permission; it can still lag and
-miss genuine reversals. Neither confirmation is evidence of improved
-expectancy without out-of-sample testing.
+The D1 EMA band and its long/short thresholds are also derived from OHLC data;
+the daily signal can lag, and fixed thresholds can reject valid reversals or
+approve a late entry. Inverse trailing's M1 close confirmation may avoid some
+shallow pullbacks but can also enter late or miss a fast reversal. Neither
+confirmation is evidence of improved expectancy without out-of-sample testing.
 
 ## Rules
 
@@ -40,15 +41,15 @@ expectancy without out-of-sample testing.
   Supertrend direction is aligned to each completed primary candle. Missing or
   neutral direction produces no entry. No incomplete candle is used to
   anticipate a zone change.
-- **Regime confirmation:** The separate regime timeframe must be slower than
-  the auxiliary timeframe. Its completed Supertrend direction must agree with
-  the Global Signal transition to permit a new entry. The default chooses the
-  first supported timeframe slower than the auxiliary timeframe (H4 for the
-  default H1 auxiliary). `Off` is available for immediate entry only; enabled
-  inverse-trailing entry requires a regime timeframe. Conflicting signals are
-  discarded, not queued, and a pending inverse-trailing setup is cancelled if
-  the regime turns against it. The gate does not suppress Global Signal profit
-  exits or broker risk protection.
+- **Daily EMA band filter:** Completed D1 candles calculate EMA(7) for candle
+  highs and lows. For each completed primary close, position is
+  `(close - EMA low) / (EMA high - EMA low) * 100`, clamped to 0–100. The
+  default permits LONG entries only above 55% and SHORT entries only below
+  45%; values between the thresholds are filtered out. No incomplete daily
+  candle is used. Missing or invalid daily history fails closed for entries.
+  If the filter no longer qualifies a pending inverse-trailing setup, tracking
+  is cancelled. The gate does not suppress Global Signal profit exits or
+  broker risk protection.
 - **Entry:** A LONG entry is eligible when the aligned direction changes from
   SHORT to LONG; a SHORT entry is eligible on the opposite change. The previous
   non-neutral zone must have lasted for at least the configured minimum number
@@ -57,7 +58,7 @@ expectancy without out-of-sample testing.
   new direction can either enter using the existing immediate mode or start
   inverse trailing entry. No initial entry is inferred merely because the
   available history starts inside a LONG or SHORT zone.
-- **Inverse trailing entry (optional):** After a regime-approved signal, the
+- **Inverse trailing entry (optional):** After an EMA-band-approved signal, the
   executor tracks until the qualified direction or regime is invalidated;
   there is no fixed tracking timeout. LONG tracks the lowest executable ask
   and completed one-minute low; SHORT tracks the highest executable bid and
@@ -81,9 +82,9 @@ expectancy without out-of-sample testing.
   Quotes are sampled once per automatic execution cycle (normally every 15
   seconds), not from a streaming tick feed, so "immediate" means the first
   cycle that observes the completed-candle criterion. A changed qualified
-  direction, regime approval, or tracking settings cancels the setup. Disabling
-  Global Signal or stopping automation ends active tracking but keeps its chart
-  record. A signal-mode profitable close starts tracking from the first quote
+  direction, EMA-band qualification, or tracking settings cancels the setup.
+  Disabling Global Signal or stopping automation ends active tracking but keeps
+  its chart record. A signal-mode profitable close starts tracking from the first quote
   after close; unlike immediate mode, it does not wait a full primary candle.
   The legacy tracking-duration setting remains accepted for compatibility but
   does not expire new inverse-trailing attempts. Older records that expired
@@ -99,8 +100,8 @@ expectancy without out-of-sample testing.
   exit condition remains active while that qualified opposite zone continues.
 - **Re-entry:** In immediate mode, after a close that is followed by an
   opposite Global Signal direction, entry is deferred until the following
-  completed primary candle, if the regime still agrees. In inverse trailing
-  mode, a regime-approved direction starts quote tracking instead. When
+  completed primary candle, if the D1 EMA-band position still qualifies. In
+  inverse trailing mode, a band-qualified direction starts quote tracking instead. When
   triggered, the entry still passes through
   the existing side, position, sizing, order-pricing, and risk gates.
 - **Chart history:** The dashboard retains up to 50 completed inverse-trailing
@@ -137,10 +138,9 @@ execution of the rules as evidence of a durable edge.
 
 ## Assumptions
 
-1. Global Signal is disabled by default, with M15 primary, H1 auxiliary, a
-   15-candle minimum prior zone, normal strategy/ROI exits, and inverse
-   trailing entry timing. When enabled, the regime gate defaults to H4 for the
-   default H1 auxiliary timeframe.
+1. Global Signal is disabled by default, with M15 primary, H1 auxiliary,
+   55%/45% long/short thresholds, a 15-candle minimum prior zone, normal
+   strategy/ROI exits, and inverse trailing entry timing.
 2. The minimum-zone rule applies to Global Signal entries and signal exits.
    Existing loss-side trailing reacts to the selected Global auxiliary
    Supertrend direction using its established risk policy.
@@ -156,7 +156,7 @@ execution of the rules as evidence of a durable edge.
    sharp-momentum trigger can chase an extended move; neither guarantees a
    profitable entry.
 5. Inverse trailing remains a local entry-timing confirmation; it does not
-   replace the completed higher-timeframe regime check.
+   replace the completed D1 EMA-band position check.
 
 ## Verdict
 

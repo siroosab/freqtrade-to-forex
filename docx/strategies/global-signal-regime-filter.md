@@ -1,6 +1,6 @@
 # Global Signal Regime Filter — Research Proposal
 
-**Status:** Implemented as a configurable Global Signal entry gate; trading performance has not been backtested or validated.  
+**Status:** Superseded by the D1 EMA(7) high/low position filter in [Global Supertrend Signal](./global-supertrend-signal.md); the historical regime-gate proposal below is no longer the active implementation.
 **Prepared:** 2026-12-04
 
 ## Edge hypothesis

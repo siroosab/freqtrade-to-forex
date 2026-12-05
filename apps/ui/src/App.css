@@ -1036,7 +1036,6 @@
 }
 
 .global-signal-heading small,
-.global-signal-regime-status,
 .global-signal-rule {
   color: #a7b3c5;
   font-size: 0.75rem;
@@ -1080,10 +1079,6 @@
 .global-signal-fields .field-block {
   min-width: 0;
   margin: 0;
-}
-
-.global-signal-regime-status {
-  grid-column: 1 / -1;
 }
 
 .global-signal-rule {

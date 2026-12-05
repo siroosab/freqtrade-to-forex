@@ -1742,7 +1742,8 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
             headers=_auth_headers(client),
             json={
                 "pair": "EUR/USD",
-                "supertrendTimeframe": "5m",
+                "globalSignalLongThresholdPercent": 40,
+                "globalSignalShortThresholdPercent": 45,
             },
         )
         gbp = client.post(
@@ -1764,6 +1765,8 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
 
     assert default.json()["trailingProfitBufferPips"] == "2"
     assert default.json()["supertrendTimeframe"] == "H1"
+    assert default.json()["globalSignalLongThresholdPercent"] == 55
+    assert default.json()["globalSignalShortThresholdPercent"] == 45
     assert "smaFilterTimeframe" not in default.json()
     assert "smaFilterPeriod" not in default.json()
     assert eur.json()["trailingProfitBufferPips"] == "2"
@@ -2146,6 +2149,20 @@ def test_global_signal_mode_replaces_chart_strategy_markers(tmp_path, monkeypatc
         )
         for index in range(40)
     ]
+    daily_candles = [
+        SimpleNamespace(
+            time=(datetime(2026, 10, 1, tzinfo=UTC) + timedelta(days=index))
+            .isoformat()
+            .replace("+00:00", "Z"),
+            complete=True,
+            open=Decimal("1.0"),
+            high=Decimal("1.1"),
+            low=Decimal("0.9"),
+            close=Decimal("1.0"),
+            volume=100,
+        )
+        for index in range(20)
+    ]
     candle_requests = []
 
     class FakeClient:
@@ -2160,6 +2177,8 @@ def test_global_signal_mode_replaces_chart_strategy_markers(tmp_path, monkeypatc
 
         async def get_candles(self, instrument, granularity, *, count):
             candle_requests.append((instrument, granularity, count))
+            if granularity == "D":
+                return daily_candles
             return candles
 
         async def get_open_trades(self):
@@ -2258,18 +2277,16 @@ def test_global_signal_mode_replaces_chart_strategy_markers(tmp_path, monkeypatc
     assert [signal["signalType"] for signal in chart["signals"]] == [
         "entry_long",
         "exit_long",
-        "entry_short",
         "entry_long",
     ]
     assert all(signal["signalSource"] == "global" for signal in chart["signals"])
     assert all(signal["sourceTimeframe"] == "M5" for signal in chart["signals"])
     assert chart["signals"][1]["profitPercent"] > 0
-    assert chart["signals"][3]["blockedReason"] == "open_position"
     assert candle_requests[0][1:] == ("M15", 30)
     assert candle_requests[1][1:] == ("M15", 30)
     assert candle_requests[-3][1:] == ("M5", 102)
     assert candle_requests[-2][1] == "H1"
-    assert candle_requests[-1][1] == "H4"
+    assert candle_requests[-1][1] == "D"
 
 
 @pytest.mark.parametrize(

@@ -114,23 +114,6 @@ function normalizeTimeframe(timeframe: string): string {
   return unitFirst ? `${unitFirst[2]}${unitFirst[1]}` : normalized
 }
 
-function regimeTimeframeForAuxiliary(
-  auxiliaryTimeframe: RiskConfig['globalSignalAuxiliaryTimeframe'],
-  currentRegimeTimeframe: RiskConfig['globalSignalRegimeTimeframe'],
-): RiskConfig['globalSignalRegimeTimeframe'] {
-  if (currentRegimeTimeframe === 'OFF') return 'OFF'
-  if (
-    GLOBAL_SIGNAL_TIMEFRAME_RANK[currentRegimeTimeframe]
-    > GLOBAL_SIGNAL_TIMEFRAME_RANK[auxiliaryTimeframe]
-  ) {
-    return currentRegimeTimeframe
-  }
-  return GLOBAL_SIGNAL_TIMEFRAMES.find(
-    (candidate) => GLOBAL_SIGNAL_TIMEFRAME_RANK[candidate]
-      > GLOBAL_SIGNAL_TIMEFRAME_RANK[auxiliaryTimeframe],
-  ) ?? 'OFF'
-}
-
 function hyperoptStopLossSummary(hyperopt: ApprovedHyperopt | null): string {
   const stopLoss = hyperopt?.stopLoss
   if (!stopLoss) return 'No stop-loss value is available in the approved Hyperopt result.'
@@ -351,7 +334,6 @@ export function RiskPage() {
   const analysisSupertrendTimeframe = form?.globalSignalEnabled
     ? form.globalSignalAuxiliaryTimeframe
     : supertrendTimeframe
-  const regimeTimeframe = form?.globalSignalRegimeTimeframe ?? 'OFF'
   const supertrendQuery = useQuery({
     queryKey: [
       'risk-supertrend',
@@ -371,41 +353,17 @@ export function RiskPage() {
     staleTime: 15000,
     retry: false,
   })
-  const regimeQuery = useQuery({
-    queryKey: [
-      'risk-global-regime',
-      selectedPair,
-      analysisPrimaryTimeframe,
-      countMultiplier,
-      regimeTimeframe,
-    ],
-    queryFn: () => getSupertrendAnalysis(
-      selectedPair,
-      analysisPrimaryTimeframe,
-      chartCandleCount(countMultiplier),
-      regimeTimeframe as RiskConfig['supertrendTimeframe'],
-    ),
-    enabled: Boolean(
-      selectedPair
-      && form?.globalSignalEnabled
-      && regimeTimeframe !== 'OFF',
-    ),
-    refetchInterval: 60000,
-    retry: false,
-  })
   const supertrendAnalysisMatchesDraft = supertrendQuery.data !== undefined
     && normalizeTimeframe(supertrendQuery.data.timeframe) === normalizeTimeframe(analysisPrimaryTimeframe)
     && supertrendQuery.data.supertrendTimeframe === analysisSupertrendTimeframe
-  const regimeAnalysisMatchesDraft = regimeQuery.data !== undefined
-    && normalizeTimeframe(regimeQuery.data.timeframe) === normalizeTimeframe(analysisPrimaryTimeframe)
-    && regimeQuery.data.supertrendTimeframe === regimeTimeframe
   const supertrendSettingsUnsaved = Boolean(pairConfig && form
     && pairConfig.supertrendTimeframe !== form.supertrendTimeframe)
   const globalSignalSettingsUnsaved = Boolean(pairConfig && form && (
     pairConfig.globalSignalEnabled !== form.globalSignalEnabled
     || pairConfig.globalSignalPrimaryTimeframe !== form.globalSignalPrimaryTimeframe
     || pairConfig.globalSignalAuxiliaryTimeframe !== form.globalSignalAuxiliaryTimeframe
-    || pairConfig.globalSignalRegimeTimeframe !== form.globalSignalRegimeTimeframe
+    || pairConfig.globalSignalLongThresholdPercent !== form.globalSignalLongThresholdPercent
+    || pairConfig.globalSignalShortThresholdPercent !== form.globalSignalShortThresholdPercent
     || pairConfig.globalSignalExitMode !== form.globalSignalExitMode
     || pairConfig.globalSignalMinZoneCandles !== form.globalSignalMinZoneCandles
     || pairConfig.globalSignalEntryMode !== form.globalSignalEntryMode
@@ -414,26 +372,20 @@ export function RiskPage() {
     (candidate) => GLOBAL_SIGNAL_TIMEFRAME_RANK[candidate]
       >= GLOBAL_SIGNAL_TIMEFRAME_RANK[form?.globalSignalPrimaryTimeframe ?? 'M15'],
   )
-  const globalRegimeOptions = GLOBAL_SIGNAL_TIMEFRAMES.filter(
-    (candidate) => GLOBAL_SIGNAL_TIMEFRAME_RANK[candidate]
-      > GLOBAL_SIGNAL_TIMEFRAME_RANK[form?.globalSignalAuxiliaryTimeframe ?? 'H1'],
-  )
   const globalSignalSettingsValid = Boolean(form
     && (!form.globalSignalEnabled || (
       Number.isInteger(form.globalSignalMinZoneCandles)
       && form.globalSignalMinZoneCandles >= 1
       && form.globalSignalMinZoneCandles <= 1000
+      && Number.isFinite(form.globalSignalLongThresholdPercent)
+      && form.globalSignalLongThresholdPercent >= 0
+      && form.globalSignalLongThresholdPercent <= 100
+      && Number.isFinite(form.globalSignalShortThresholdPercent)
+      && form.globalSignalShortThresholdPercent >= 0
+      && form.globalSignalShortThresholdPercent <= 100
+      && form.globalSignalLongThresholdPercent > form.globalSignalShortThresholdPercent
       && GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalAuxiliaryTimeframe]
         >= GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalPrimaryTimeframe]
-      && (
-        form.globalSignalRegimeTimeframe === 'OFF'
-        || GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalRegimeTimeframe]
-          > GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalAuxiliaryTimeframe]
-      )
-      && (
-        form.globalSignalEntryMode !== 'trailing'
-        || form.globalSignalRegimeTimeframe !== 'OFF'
-      )
     )))
   const trades = useMemo(
     () => (positionsQuery.data?.open ?? []).filter((trade) => normalizePair(trade.symbol) === normalizePair(selectedPair)),
@@ -1455,7 +1407,7 @@ export function RiskPage() {
               <div className="global-signal-heading">
                 <div>
                   <strong>Global Signal</strong>
-                  <small>Use completed Supertrend zone changes for this pair, independently of the selected strategy.</small>
+                  <small>Use completed Supertrend zone changes with a daily EMA(7) price-position filter.</small>
                 </div>
                 <label className={`global-signal-toggle${form.globalSignalEnabled ? ' is-enabled' : ''}`}>
                   <input
@@ -1486,13 +1438,6 @@ export function RiskPage() {
                         update('globalSignalPrimaryTimeframe', nextTimeframe)
                         if (nextAuxiliaryTimeframe !== form.globalSignalAuxiliaryTimeframe) {
                           update('globalSignalAuxiliaryTimeframe', nextAuxiliaryTimeframe)
-                          update(
-                            'globalSignalRegimeTimeframe',
-                            regimeTimeframeForAuxiliary(
-                              nextAuxiliaryTimeframe,
-                              form.globalSignalRegimeTimeframe,
-                            ),
-                          )
                         }
                       }}
                     >
@@ -1511,13 +1456,6 @@ export function RiskPage() {
                         const nextTimeframe =
                           event.target.value as RiskConfig['supertrendTimeframe']
                         update('globalSignalAuxiliaryTimeframe', nextTimeframe)
-                        update(
-                          'globalSignalRegimeTimeframe',
-                          regimeTimeframeForAuxiliary(
-                            nextTimeframe,
-                            form.globalSignalRegimeTimeframe,
-                          ),
-                        )
                       }}
                     >
                       {globalAuxiliaryOptions.map((option) => (
@@ -1528,44 +1466,33 @@ export function RiskPage() {
                     </select>
                   </label>
                   <label className="field-block">
-                    <span>Higher-timeframe regime confirmation</span>
-                    <select
-                      value={form.globalSignalRegimeTimeframe}
+                    <span>Long entry: close above (%)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={0.1}
+                      value={form.globalSignalLongThresholdPercent}
                       onChange={(event) => update(
-                        'globalSignalRegimeTimeframe',
-                        event.target.value as RiskConfig['globalSignalRegimeTimeframe'],
+                        'globalSignalLongThresholdPercent',
+                        Number(event.target.value),
                       )}
-                    >
-                      <option
-                        value="OFF"
-                        disabled={form.globalSignalEntryMode === 'trailing'}
-                      >
-                        Off{form.globalSignalEntryMode === 'trailing'
-                          ? ' (required for inverse trailing)'
-                          : ''}
-                      </option>
-                      {globalRegimeOptions.map((option) => (
-                        <option key={option} value={option}>
-                          {GLOBAL_SIGNAL_TIMEFRAME_LABELS[option]}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </label>
-                  {form.globalSignalEntryMode === 'trailing'
-                    && form.globalSignalRegimeTimeframe === 'OFF' && (
-                      <small className="risk-trade-status--error" role="alert">
-                        Select a higher-timeframe regime to enable inverse trailing entries.
-                      </small>
-                  )}
-                  {form.globalSignalRegimeTimeframe !== 'OFF' && (
-                    <small className="global-signal-regime-status" role="status">
-                      {regimeQuery.isError
-                        ? `Cannot read the ${GLOBAL_SIGNAL_TIMEFRAME_LABELS[form.globalSignalRegimeTimeframe]} regime; automatic Global Signal entries fail closed.`
-                        : regimeAnalysisMatchesDraft
-                          ? `Latest completed ${GLOBAL_SIGNAL_TIMEFRAME_LABELS[form.globalSignalRegimeTimeframe]} regime: ${regimeQuery.data?.currentSide ?? 'NEUTRAL'}.`
-                          : 'Loading the latest completed higher-timeframe regime...'}
-                    </small>
-                  )}
+                  <label className="field-block">
+                    <span>Short entry: close below (%)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={0.1}
+                      value={form.globalSignalShortThresholdPercent}
+                      onChange={(event) => update(
+                        'globalSignalShortThresholdPercent',
+                        Number(event.target.value),
+                      )}
+                    />
+                  </label>
                   <label className="field-block">
                     <span>Exit method</span>
                     <select
@@ -1610,20 +1537,18 @@ export function RiskPage() {
                 <p className="global-signal-rule">
                   A reversal is eligible only after the previous zone lasts for the minimum candle count.
                   No entry is inferred just because the available history starts inside a zone.
-                  {form.globalSignalRegimeTimeframe !== 'OFF'
-                    ? ` New entries require the completed ${GLOBAL_SIGNAL_TIMEFRAME_LABELS[form.globalSignalRegimeTimeframe]} Supertrend regime to agree. A conflicting signal is discarded, and any inverse-trailing setup is cancelled if the regime turns against it.`
-                    : ' Higher-timeframe regime confirmation is off.'}
+                  {' '}Completed D1 candles define EMA(7) for highs and lows. The primary close position is (close − EMA low) ÷ (EMA high − EMA low) × 100, clamped to 0–100%. Long entries require a value above {form.globalSignalLongThresholdPercent}%; short entries require a value below {form.globalSignalShortThresholdPercent}%. Values between the thresholds are filtered out.
                   {form.globalSignalExitMode === 'signal'
                     ? ' Signal exits close only profitable positions; losing positions stay under current broker risk controls. '
                     : ' Normal strategy and ROI exits remain in control. '}
                   {form.globalSignalEntryMode === 'trailing'
-                    ? ' Inverse trailing requires a completed higher-timeframe regime to agree. It tracks the lowest price for a long or highest price for a short and waits without a fixed timeout while the trend remains qualified. A normal entry needs a rebound of at least the median one-minute range and a completed one-minute close beyond the prior candle structure. A sharp aligned move triggers immediately at the live quote when three completed one-minute candles move at least 1.5 times the median range of the preceding 20 candles.'
+                    ? ' Inverse trailing requires the daily EMA-band position to keep qualifying the signal. It tracks the lowest price for a long or highest price for a short and waits without a fixed timeout while the trend remains qualified. A normal entry needs a rebound of at least the median one-minute range and a completed one-minute close beyond the prior candle structure. A sharp aligned move triggers immediately at the live quote when three completed one-minute candles move at least 1.5 times the median range of the preceding 20 candles.'
                     : ' A full primary candle is left between exit and re-entry.'}
                 </p>
               </>}
               {!globalSignalSettingsValid && (
                 <small className="risk-trade-status--error" role="alert">
-                  Check the zone length (1–1000 candles), select a higher-timeframe regime for inverse trailing, and ensure the regime timeframe is higher than the auxiliary timeframe.
+                  Check the zone length (1–1000 candles), keep both thresholds between 0 and 100, set the long threshold above the short threshold, and ensure the auxiliary timeframe is not lower than the primary timeframe.
                 </small>
               )}
               {globalSignalSettingsUnsaved && (

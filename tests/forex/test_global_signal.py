@@ -5,6 +5,8 @@ import pytest
 
 from freqtrade.forex.global_signal import (
     advance_global_signal_entry_tracking,
+    global_signal_ema_band_positions,
+    global_signal_ema_gate_points,
     global_signal_active_transition,
     global_signal_history,
     global_signal_regime_allows_side,
@@ -163,17 +165,20 @@ def test_counter_regime_signal_exit_does_not_queue_a_new_entry() -> None:
             },
             "equal to or higher",
         ),
+        ({"globalSignalLongThresholdPercent": True}, "number between 0 and 100"),
+        ({"globalSignalLongThresholdPercent": 100.1}, "number between 0 and 100"),
+        ({"globalSignalShortThresholdPercent": float("nan")}, "number between 0 and 100"),
+        (
+            {
+                "globalSignalLongThresholdPercent": 45,
+                "globalSignalShortThresholdPercent": 55,
+            },
+            "long threshold must be greater",
+        ),
         ({"globalSignalExitMode": "unknown"}, "must be normal or signal"),
         ({"globalSignalMinZoneCandles": True}, "integer between 1 and 1000"),
         ({"globalSignalMinZoneCandles": 1001}, "integer between 1 and 1000"),
         ({"globalSignalEntryMode": "unknown"}, "must be immediate or trailing"),
-        (
-            {
-                "globalSignalAuxiliaryTimeframe": "H1",
-                "globalSignalRegimeTimeframe": "H1",
-            },
-            "must be higher than the auxiliary timeframe",
-        ),
         ({"globalSignalEntryTrackingSeconds": 14}, "integer between 15 and 3600"),
         ({"globalSignalEntryTrackingSeconds": True}, "integer between 15 and 3600"),
     ],
@@ -183,21 +188,13 @@ def test_global_signal_settings_reject_invalid_values(override, message) -> None
         validate_global_signal_settings(override)
 
 
-def test_trailing_entries_require_a_higher_timeframe_regime() -> None:
-    with pytest.raises(ValueError, match="require a higher-timeframe regime"):
-        validate_global_signal_settings({
-            "globalSignalEnabled": True,
-            "globalSignalEntryMode": "trailing",
-            "globalSignalRegimeTimeframe": "OFF",
-        })
-
-
 def test_global_signal_settings_have_safe_defaults() -> None:
     assert validate_global_signal_settings({}) == {
         "enabled": False,
         "primary_timeframe": "M15",
         "auxiliary_timeframe": "H1",
-        "regime_timeframe": "H4",
+        "long_threshold_percent": 55.0,
+        "short_threshold_percent": 45.0,
         "exit_mode": "normal",
         "min_zone_candles": 15,
         "entry_mode": "trailing",
@@ -223,32 +220,48 @@ def test_global_signal_supports_five_minute_primary_timeframe(
     assert settings["primary_timeframe"] == "M5"
 
 
-def test_global_signal_selects_a_slower_default_regime_or_off() -> None:
-    assert (
-        validate_global_signal_settings(
-            {
-                "globalSignalAuxiliaryTimeframe": "H4",
-            }
-        )["regime_timeframe"]
-        == "H12"
+def test_global_signal_ema_band_position_uses_completed_daily_ema_and_clamps() -> None:
+    daily = [
+        {
+            "date": (datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
+            "high": 110,
+            "low": 90,
+        }
+        for index in range(7)
+    ]
+    daily.append({
+        "date": "2026-01-08T00:00:00+00:00",
+        "high": 1000,
+        "low": 1,
+        "complete": False,
+    })
+    positions = global_signal_ema_band_positions(
+        [100, 101, 99, 120, 80],
+        ["2026-01-08T00:00:00Z"] * 5,
+        daily,
     )
-    assert (
-        validate_global_signal_settings(
-            {
-                "globalSignalAuxiliaryTimeframe": "M",
-            }
-        )["regime_timeframe"]
-        == "OFF"
-    )
-    assert (
-        validate_global_signal_settings(
-            {
-                "globalSignalAuxiliaryTimeframe": "H1",
-                "globalSignalRegimeTimeframe": "OFF",
-            }
-        )["regime_timeframe"]
-        == "OFF"
-    )
+
+    assert positions == [50, 55, 45, 100, 0]
+    assert [
+        point["side"]
+        for point in global_signal_ema_gate_points(positions, 55, 45)
+    ] == ["NEUTRAL", "NEUTRAL", "NEUTRAL", "LONG", "SHORT"]
+
+
+def test_global_signal_ema_band_requires_seven_completed_daily_candles() -> None:
+    with pytest.raises(ValueError, match="seven completed daily candles"):
+        global_signal_ema_band_positions(
+            [100],
+            ["2026-01-08T00:00:00Z"],
+            [
+                {
+                    "date": (datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
+                    "high": 110,
+                    "low": 90,
+                }
+                for index in range(6)
+            ],
+        )
 
 
 def _minute_history(start: str = "2026-10-13T11:40:00Z") -> list[dict[str, str]]:
@@ -616,6 +629,30 @@ def test_trailing_entry_uses_completed_minute_extreme_and_robust_distance() -> N
     assert tracking["bestPrice"] == "1.0990"
     assert tracking["adaptiveDistance"] == "0.0004"
     assert tracking["samples"][-1]["adaptiveDistance"] == "0.0004"
+
+
+def test_global_signal_ema_band_does_not_use_an_uncompleted_daily_close_early() -> None:
+    daily = [
+        {
+            "date": (datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
+            "high": 110,
+            "low": 90,
+        }
+        for index in range(7)
+    ]
+    daily.append({
+        "date": "2026-01-08T00:00:00+00:00",
+        "high": 130,
+        "low": 110,
+    })
+
+    positions = global_signal_ema_band_positions(
+        [100, 100],
+        ["2026-01-08T12:00:00Z", "2026-01-09T00:00:00Z"],
+        daily,
+    )
+
+    assert positions == [50, 25]
 
 
 @pytest.mark.parametrize(
