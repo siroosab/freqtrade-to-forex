@@ -409,7 +409,6 @@ export function RiskPage() {
     || pairConfig.globalSignalExitMode !== form.globalSignalExitMode
     || pairConfig.globalSignalMinZoneCandles !== form.globalSignalMinZoneCandles
     || pairConfig.globalSignalEntryMode !== form.globalSignalEntryMode
-    || pairConfig.globalSignalEntryTrackingSeconds !== form.globalSignalEntryTrackingSeconds
   ))
   const globalAuxiliaryOptions = GLOBAL_SIGNAL_TIMEFRAMES.filter(
     (candidate) => GLOBAL_SIGNAL_TIMEFRAME_RANK[candidate]
@@ -420,9 +419,6 @@ export function RiskPage() {
       > GLOBAL_SIGNAL_TIMEFRAME_RANK[form?.globalSignalAuxiliaryTimeframe ?? 'H1'],
   )
   const globalSignalSettingsValid = Boolean(form
-    && Number.isInteger(form.globalSignalEntryTrackingSeconds)
-    && form.globalSignalEntryTrackingSeconds >= 15
-    && form.globalSignalEntryTrackingSeconds <= 3600
     && (!form.globalSignalEnabled || (
       Number.isInteger(form.globalSignalMinZoneCandles)
       && form.globalSignalMinZoneCandles >= 1
@@ -433,6 +429,10 @@ export function RiskPage() {
         form.globalSignalRegimeTimeframe === 'OFF'
         || GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalRegimeTimeframe]
           > GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalAuxiliaryTimeframe]
+      )
+      && (
+        form.globalSignalEntryMode !== 'trailing'
+        || form.globalSignalRegimeTimeframe !== 'OFF'
       )
     )))
   const trades = useMemo(
@@ -1536,7 +1536,14 @@ export function RiskPage() {
                         event.target.value as RiskConfig['globalSignalRegimeTimeframe'],
                       )}
                     >
-                      <option value="OFF">Off</option>
+                      <option
+                        value="OFF"
+                        disabled={form.globalSignalEntryMode === 'trailing'}
+                      >
+                        Off{form.globalSignalEntryMode === 'trailing'
+                          ? ' (required for inverse trailing)'
+                          : ''}
+                      </option>
                       {globalRegimeOptions.map((option) => (
                         <option key={option} value={option}>
                           {GLOBAL_SIGNAL_TIMEFRAME_LABELS[option]}
@@ -1544,6 +1551,12 @@ export function RiskPage() {
                       ))}
                     </select>
                   </label>
+                  {form.globalSignalEntryMode === 'trailing'
+                    && form.globalSignalRegimeTimeframe === 'OFF' && (
+                      <small className="risk-trade-status--error" role="alert">
+                        Select a higher-timeframe regime to enable inverse trailing entries.
+                      </small>
+                  )}
                   {form.globalSignalRegimeTimeframe !== 'OFF' && (
                     <small className="global-signal-regime-status" role="status">
                       {regimeQuery.isError
@@ -1593,27 +1606,6 @@ export function RiskPage() {
                       <option value="trailing">Inverse trailing entry</option>
                     </select>
                   </label>
-                  {form.globalSignalEntryMode === 'trailing' && <>
-                    <label className="field-block">
-                      <span>Tracking time (minutes)</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={60}
-                        step={1}
-                        value={Math.max(
-                          1,
-                          Math.ceil(form.globalSignalEntryTrackingSeconds / 60),
-                        )}
-                        onChange={(event) => {
-                          const minutes = Number(event.target.value)
-                          if (Number.isFinite(minutes)) {
-                            update('globalSignalEntryTrackingSeconds', minutes * 60)
-                          }
-                        }}
-                      />
-                    </label>
-                  </>}
                 </div>
                 <p className="global-signal-rule">
                   A reversal is eligible only after the previous zone lasts for the minimum candle count.
@@ -1625,13 +1617,13 @@ export function RiskPage() {
                     ? ' Signal exits close only profitable positions; losing positions stay under current broker risk controls. '
                     : ' Normal strategy and ROI exits remain in control. '}
                   {form.globalSignalEntryMode === 'trailing'
-                    ? ` Inverse trailing is a separate entry-timing check: it tracks one-minute extremes and live quotes for ${Math.ceil(form.globalSignalEntryTrackingSeconds / 60)} minutes, then requires a rebound of at least the median one-minute range and a completed candle close beyond the prior candle's high or low. It confirms a local turn, not the broader trend. If no reversal qualifies before timeout, no entry is placed.`
+                    ? ' Inverse trailing requires a completed higher-timeframe regime to agree. It tracks the lowest price for a long or highest price for a short and waits without a fixed timeout while the trend remains qualified. A normal entry needs a rebound of at least the median one-minute range and a completed one-minute close beyond the prior candle structure. A sharp aligned move triggers immediately at the live quote when three completed one-minute candles move at least 1.5 times the median range of the preceding 20 candles.'
                     : ' A full primary candle is left between exit and re-entry.'}
                 </p>
               </>}
               {!globalSignalSettingsValid && (
                 <small className="risk-trade-status--error" role="alert">
-                  Check the zone length (1–1000 candles), tracking duration (1–60 minutes), and ensure the regime timeframe is higher than the auxiliary timeframe.
+                  Check the zone length (1–1000 candles), select a higher-timeframe regime for inverse trailing, and ensure the regime timeframe is higher than the auxiliary timeframe.
                 </small>
               )}
               {globalSignalSettingsUnsaved && (

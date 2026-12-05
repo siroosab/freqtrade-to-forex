@@ -44,10 +44,11 @@ expectancy without out-of-sample testing.
   the auxiliary timeframe. Its completed Supertrend direction must agree with
   the Global Signal transition to permit a new entry. The default chooses the
   first supported timeframe slower than the auxiliary timeframe (H4 for the
-  default H1 auxiliary); `Off` preserves the previous behavior. Conflicting
-  signals are discarded, not queued, and a pending inverse-trailing setup is
-  cancelled if the regime turns against it. The gate does not suppress
-  Global Signal profit exits or broker risk protection.
+  default H1 auxiliary). `Off` is available for immediate entry only; enabled
+  inverse-trailing entry requires a regime timeframe. Conflicting signals are
+  discarded, not queued, and a pending inverse-trailing setup is cancelled if
+  the regime turns against it. The gate does not suppress Global Signal profit
+  exits or broker risk protection.
 - **Entry:** A LONG entry is eligible when the aligned direction changes from
   SHORT to LONG; a SHORT entry is eligible on the opposite change. The previous
   non-neutral zone must have lasted for at least the configured minimum number
@@ -57,24 +58,36 @@ expectancy without out-of-sample testing.
   inverse trailing entry. No initial entry is inferred merely because the
   available history starts inside a LONG or SHORT zone.
 - **Inverse trailing entry (optional):** After a regime-approved signal, the
-  executor samples executable OANDA quotes and requests one-minute candles
-  until the configured timeout (default 15 minutes). Up to 20 completed one-minute
-  candles provide a median high-low range, bounded below by the current spread
-  and one pip, for the adaptive rebound distance. LONG tracks the lowest ask and
-  completed one-minute low; SHORT tracks the highest bid and completed
-  one-minute high. Entry requires both a quote retracement of at least that
-  distance and a completed one-minute close beyond the prior candle's high
-  (LONG) or low (SHORT), after the current best price was established. Quotes
-  are sampled once per automatic execution cycle (normally every 15 seconds),
-  not from a streaming tick feed. If no confirmed reversal qualifies before
-  timeout, the entry is skipped; the account-wide **Entry price reference** is
-  not used for an expired trailing signal. A missing pending order can trigger
-  one replacement attempt through the configured entry pricing policy, but
-  only for a confirmed trailing entry whose cancellation is verified. A changed
-  qualified direction, regime approval, or settings cancels the setup. Disabling Global Signal
-  or stopping automation ends active tracking but keeps its chart record. A
-  signal-mode profitable close starts tracking from the first quote after
-  close; unlike immediate mode, it does not wait a full primary candle.
+  executor tracks until the qualified direction or regime is invalidated;
+  there is no fixed tracking timeout. LONG tracks the lowest executable ask
+  and completed one-minute low; SHORT tracks the highest executable bid and
+  completed one-minute high. In normal conditions, entry requires a quote
+  rebound from that extreme of at least the median high-low range of up to 20
+  completed one-minute candles, bounded below by the current spread and one
+  pip, plus a completed one-minute close beyond the prior candle's high (LONG)
+  or low (SHORT). The structure break must occur after the tracked extreme.
+  This confirmation seeks a pullback entry; it does not guarantee a local
+  minimum or maximum.
+
+  A sharp-momentum trigger bypasses the pullback wait: the net move from the
+  first open to the third close of the latest three completed one-minute
+  candles must be in the signal direction and at least 1.5 times the median
+  high-low range of the preceding 20 completed one-minute candles. All 20
+  baseline ranges must be valid and the median must be positive. When the
+  criterion is met, the executor triggers at the current executable quote
+  (ask for LONG, bid for SHORT), then passes the order through the existing
+  risk and execution gates.
+
+  Quotes are sampled once per automatic execution cycle (normally every 15
+  seconds), not from a streaming tick feed, so "immediate" means the first
+  cycle that observes the completed-candle criterion. A changed qualified
+  direction, regime approval, or tracking settings cancels the setup. Disabling
+  Global Signal or stopping automation ends active tracking but keeps its chart
+  record. A signal-mode profitable close starts tracking from the first quote
+  after close; unlike immediate mode, it does not wait a full primary candle.
+  The legacy tracking-duration setting remains accepted for compatibility but
+  does not expire new inverse-trailing attempts. Older records that expired
+  under the previous timeout behavior remain visible in history.
 - **Exit — normal:** The selected strategy's existing exit-signal and ROI
   behavior remains in effect. Existing broker stop-loss and take-profit
   protection also remains in effect.
@@ -91,13 +104,14 @@ expectancy without out-of-sample testing.
   triggered, the entry still passes through
   the existing side, position, sizing, order-pricing, and risk gates.
 - **Chart history:** The dashboard retains up to 50 completed inverse-trailing
-  attempts per account, including timed-out, cancelled, triggered, and replaced
-  entries. In signal-exit mode, qualified reversals that occur while
-  an earlier position is still open are shown as WAIT markers. They describe a
-  direction signal, not an executed trade; the position remains open until its
-  profitable signal exit or existing broker risk controls close it. Historical
-  price returns are matched from the latest chart event backward and remain
-  close-to-close estimates, not broker-reported trade P/L.
+  attempts per account, including cancelled, triggered, and replaced entries;
+  timeout records from the older tracking behavior remain visible. In
+  signal-exit mode, qualified reversals that occur while an earlier position is
+  still open are shown as WAIT markers. They describe a direction signal, not
+  an executed trade; the position remains open until its profitable signal
+  exit or existing broker risk controls close it. Historical price returns are
+  matched from the latest chart event backward and remain close-to-close
+  estimates, not broker-reported trade P/L.
 - **Sizing and protection:** Existing account risk fraction, stop-loss,
   take-profit, exposure, instrument-size, portfolio, and execution gates
   continue to apply. Global Signal changes the source of direction; it does not
@@ -124,10 +138,9 @@ execution of the rules as evidence of a durable edge.
 ## Assumptions
 
 1. Global Signal is disabled by default, with M15 primary, H1 auxiliary, a
-   15-candle minimum prior zone, normal strategy/ROI exits, inverse trailing
-   entry timing, and a 15-minute tracking duration. When enabled, the regime
-   gate defaults to H4 for the default H1 auxiliary timeframe. The API stores
-   the tracking duration in seconds.
+   15-candle minimum prior zone, normal strategy/ROI exits, and inverse
+   trailing entry timing. When enabled, the regime gate defaults to H4 for the
+   default H1 auxiliary timeframe.
 2. The minimum-zone rule applies to Global Signal entries and signal exits.
    Existing loss-side trailing reacts to the selected Global auxiliary
    Supertrend direction using its established risk policy.
@@ -137,9 +150,11 @@ execution of the rules as evidence of a durable edge.
 4. Inverse entry tracking samples the executable quote returned during each
    automatic execution cycle; the usual cycle interval is 15 seconds and may
    be affected by service delays. The full median of up to 20 completed
-   one-minute ranges is a chosen confirmation threshold, not a statistically
-   optimized parameter. The M1 structure-break confirmation can delay or miss
-   a valid reversal, and it cannot guarantee a profitable entry.
+   one-minute ranges and the sharp-move threshold of 1.5 times the preceding
+   median are chosen rules, not statistically optimized parameters. The M1
+   structure-break confirmation can delay or miss a valid reversal, and the
+   sharp-momentum trigger can chase an extended move; neither guarantees a
+   profitable entry.
 5. Inverse trailing remains a local entry-timing confirmation; it does not
    replace the completed higher-timeframe regime check.
 

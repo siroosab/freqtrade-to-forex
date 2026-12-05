@@ -1183,7 +1183,7 @@ class OandaAutoStrategyExecutor:
                         transition_time = str(
                             global_analysis["points"][global_transition["index"]]["endTime"]
                         )
-                        tracking_state, _ = await self._advance_global_signal_entry_tracking(
+                        tracking_state, triggered = await self._advance_global_signal_entry_tracking(
                             instrument,
                             pair,
                             str(global_transition["side"]),
@@ -1191,6 +1191,46 @@ class OandaAutoStrategyExecutor:
                             price,
                             global_settings,
                         )
+                        if triggered:
+                            signal = (
+                                Signal.LONG
+                                if global_transition["side"] == "LONG"
+                                else Signal.SHORT
+                            )
+                            global_signal_entry_triggered = True
+                        else:
+                            signal = Signal.FLAT
+                            self._mark_global_processed(instrument, candle_time)
+                            return {
+                                "pair": pair,
+                                "timeframe": entry_timeframe,
+                                "signal": Signal.FLAT.value,
+                                "candleTime": candle_time,
+                                "status": "entry_tracking",
+                                "entryTracking": tracking_state,
+                            }
+                elif tracking_state.get("signalTime") != active_transition_time:
+                    transition_time = str(
+                        global_analysis["points"][
+                            active_entry_transition["index"]
+                        ]["endTime"]
+                    )
+                    tracking_state, triggered = await self._advance_global_signal_entry_tracking(
+                        instrument,
+                        pair,
+                        str(active_entry_transition["side"]),
+                        transition_time,
+                        price,
+                        global_settings,
+                    )
+                    if triggered:
+                        signal = (
+                            Signal.LONG
+                            if active_entry_transition["side"] == "LONG"
+                            else Signal.SHORT
+                        )
+                        global_signal_entry_triggered = True
+                    else:
                         signal = Signal.FLAT
                         self._mark_global_processed(instrument, candle_time)
                         return {
@@ -1201,31 +1241,6 @@ class OandaAutoStrategyExecutor:
                             "status": "entry_tracking",
                             "entryTracking": tracking_state,
                         }
-                    signal = Signal.FLAT
-                elif tracking_state.get("signalTime") != active_transition_time:
-                    transition_time = str(
-                        global_analysis["points"][
-                            active_entry_transition["index"]
-                        ]["endTime"]
-                    )
-                    tracking_state, _ = await self._advance_global_signal_entry_tracking(
-                        instrument,
-                        pair,
-                        str(active_entry_transition["side"]),
-                        transition_time,
-                        price,
-                        global_settings,
-                    )
-                    signal = Signal.FLAT
-                    self._mark_global_processed(instrument, candle_time)
-                    return {
-                        "pair": pair,
-                        "timeframe": entry_timeframe,
-                        "signal": Signal.FLAT.value,
-                        "candleTime": candle_time,
-                        "status": "entry_tracking",
-                        "entryTracking": tracking_state,
-                    }
                 elif (
                     tracking_state.get("status") == "triggered"
                     and tracking_state.get("replacementRequested") is True
@@ -1242,10 +1257,10 @@ class OandaAutoStrategyExecutor:
                     if (
                         raw_replacement_count >= 1
                         or active_entry_transition["side"] != tracking_state.get("side")
-                        or tracking_state.get("algorithmVersion") != "minute-candle-v2"
+                        or tracking_state.get("algorithmVersion") != "minute-candle-v3"
                     ):
                         self._mark_global_processed(instrument, candle_time)
-                        if tracking_state.get("algorithmVersion") != "minute-candle-v2":
+                        if tracking_state.get("algorithmVersion") != "minute-candle-v3":
                             reason = (
                                 "The saved entry tracking rules are outdated; "
                                 "no replacement was sent."
@@ -1292,8 +1307,8 @@ class OandaAutoStrategyExecutor:
                         "status": "entry_tracking_expired",
                         "entryTracking": tracking_state,
                         "reason": (
-                            "No confirmed one-minute reversal occurred before "
-                            "the tracking timeout; the entry was skipped."
+                            "This saved tracking record expired under the older "
+                            "fixed-timeout rules; the entry was skipped."
                         ),
                     }
                 elif tracking_state.get("status") != "tracking":
@@ -1332,8 +1347,8 @@ class OandaAutoStrategyExecutor:
                             "status": "entry_tracking_expired",
                             "entryTracking": tracking_state,
                             "reason": (
-                                "No confirmed one-minute reversal occurred before "
-                                "the tracking timeout; the entry was skipped."
+                                "This saved tracking record expired under the older "
+                                "fixed-timeout rules; the entry was skipped."
                             ),
                         }
                     elif tracking_state.get("status") == "cancelled":
@@ -1960,7 +1975,7 @@ class OandaAutoStrategyExecutor:
             if (
                 tracking is not None
                     and tracking.get("status") == "triggered"
-                    and tracking.get("algorithmVersion") == "minute-candle-v2"
+                    and tracking.get("algorithmVersion") == "minute-candle-v3"
                 and isinstance(replacement_count, int)
                 and not isinstance(replacement_count, bool)
                 and replacement_count < 1
@@ -2289,7 +2304,7 @@ class OandaAutoStrategyExecutor:
         existing = self.global_signal_entry_tracking.get(instrument)
         if existing is not None and (
             existing.get("signalTime") != signal_time
-            or existing.get("algorithmVersion") != "minute-candle-v2"
+            or existing.get("algorithmVersion") != "minute-candle-v3"
         ):
             if existing.get("status") == "tracking":
                 existing = self._cancel_global_signal_entry_tracking(
@@ -2323,7 +2338,7 @@ class OandaAutoStrategyExecutor:
                 )
             display_precision = raw_display_precision
 
-        minute_raw = await self.client.get_candles(instrument, "M1", count=20)
+        minute_raw = await self.client.get_candles(instrument, "M1", count=23)
         minute_candles = _candle_frame(minute_raw)
         if len(minute_candles) < 3:
             raise AutoExecutionError(
@@ -2338,7 +2353,6 @@ class OandaAutoStrategyExecutor:
                 ask=price.ask,
                 pip_size=pip_size,
                 minute_candles=minute_candles.to_dict("records"),
-                tracking_seconds=settings["entry_tracking_seconds"],
                 settings_key="|".join((
                     settings["primary_timeframe"],
                     settings["auxiliary_timeframe"],
@@ -2346,8 +2360,7 @@ class OandaAutoStrategyExecutor:
                     settings["exit_mode"],
                     str(settings["min_zone_candles"]),
                     settings["entry_mode"],
-                    str(settings["entry_tracking_seconds"]),
-                    "minute-candle-v2",
+                    "minute-candle-v3",
                 )),
                 now=datetime.now(UTC),
                 quote_time=price.time,

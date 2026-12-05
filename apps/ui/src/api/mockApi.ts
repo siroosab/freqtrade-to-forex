@@ -715,7 +715,7 @@ export type GlobalSignalEntryTracking = {
   signalTime: string
   status: 'tracking' | 'triggered' | 'expired' | 'cancelled'
   startedAt: string
-  expiresAt: string
+  expiresAt?: string
   completedAt?: string
   quoteTime: string
   currentPrice: string
@@ -724,8 +724,9 @@ export type GlobalSignalEntryTracking = {
   triggerPrice: string
   pipSize: string
   displayPrecision: number
-  trackingSeconds: number
+  trackingSeconds?: number
   adaptiveDistance?: string
+  entryTrigger?: 'sharp_momentum' | 'confirmed_pullback'
   algorithmVersion?: string
   replacementRequested?: boolean
   replacementCount?: number

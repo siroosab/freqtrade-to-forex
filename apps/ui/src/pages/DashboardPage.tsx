@@ -629,16 +629,17 @@ function GlobalSignalEntryChart({
   const path = (key: 'priceValue' | 'bestValue' | 'triggerValue') => plotSamples
     .map((sample, index) => `${index === 0 ? 'M' : 'L'} ${x(index)} ${y(sample[key])}`)
     .join(' ')
-  const elapsed = Math.max(0, Math.min(
-    tracker.trackingSeconds,
-    (now - Date.parse(tracker.startedAt)) / 1000,
-  ))
-  const remaining = Math.max(0, Math.ceil(
-    (Date.parse(tracker.expiresAt) - now) / 1000,
-  ))
-  const progress = Number.isFinite(elapsed) && tracker.trackingSeconds > 0
-    ? Math.min(100, elapsed / tracker.trackingSeconds * 100)
+  const startedAt = Date.parse(tracker.startedAt)
+  const endedAt = tracker.completedAt ? Date.parse(tracker.completedAt) : now
+  const elapsedSeconds = Number.isFinite(startedAt) && Number.isFinite(endedAt)
+    ? Math.max(0, Math.floor((endedAt - startedAt) / 1000))
     : 0
+  const elapsedHours = Math.floor(elapsedSeconds / 3600)
+  const elapsedMinutes = Math.floor((elapsedSeconds % 3600) / 60)
+  const elapsedRemainder = elapsedSeconds % 60
+  const elapsedLabel = elapsedHours > 0
+    ? `${elapsedHours}:${String(elapsedMinutes).padStart(2, '0')}:${String(elapsedRemainder).padStart(2, '0')}`
+    : `${elapsedMinutes}:${String(elapsedRemainder).padStart(2, '0')}`
   const trackerStatus = tracker.status === 'tracking'
     ? 'Tracking'
     : tracker.status === 'triggered'
@@ -675,9 +676,7 @@ function GlobalSignalEntryChart({
       <div className="entry-tracking-chart-heading">
         <span>One-minute range and live quote</span>
         <strong>{tracker.status === 'tracking'
-          ? remaining > 0
-            ? `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')} remaining`
-            : 'Expiring'
+          ? `${elapsedLabel} elapsed`
           : trackerStatus}</strong>
       </div>
       <svg
@@ -723,30 +722,32 @@ function GlobalSignalEntryChart({
       <div className="entry-tracking-metrics">
         <div><small>Current</small><strong>{formatPrice(Number(tracker.currentPrice))}</strong></div>
         <div><small>Best tracked price</small><strong>{formatPrice(Number(tracker.bestPrice))}</strong></div>
-        <div><small>Adaptive rebound</small><strong>
+        <div><small>Pullback threshold</small><strong>
           {Number.isFinite(adaptiveDistance) && adaptiveDistance > 0
             ? formatPrice(adaptiveDistance)
             : '—'}
         </strong></div>
       </div>
       <div
-        className="entry-tracking-progress"
-        role="meter"
-        aria-label="Entry tracking time elapsed"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(progress)}
+        className="entry-tracking-elapsed"
+        role="timer"
+        aria-label="Entry tracking elapsed time"
       >
-        <span style={{ width: `${progress}%` }} />
+        <span>Elapsed</span>
+        <strong>{elapsedLabel}</strong>
       </div>
       <p className="entry-tracking-caption">
-        {tracker.side === 'LONG'
-          ? 'Tracking the lowest ask and completed one-minute lows; entry needs a full-range rebound and a one-minute close above the prior high.'
-          : 'Tracking the highest bid and completed one-minute highs; entry needs a full-range pullback and a one-minute close below the prior low.'}
-        {' '}Rebound distance is at least the median range of up to 20 prior one-minute candles.
+        {tracker.entryTrigger === 'sharp_momentum'
+          ? 'Entry was triggered by a sharp aligned move: three completed one-minute candles moved at least 1.5 times the median range of the 20 candles before them.'
+          : tracker.entryTrigger === 'confirmed_pullback'
+            ? 'Entry was triggered after the tracked pullback reached its threshold and a one-minute structure break confirmed the turn.'
+            : tracker.side === 'LONG'
+              ? 'Tracking the lowest ask and completed one-minute lows; entry needs a full-range rebound and a one-minute close above the prior high.'
+              : 'Tracking the highest bid and completed one-minute highs; entry needs a full-range pullback and a one-minute close below the prior low.'}
+        {' '}The tracker remains active until the aligned trend is invalidated; there is no fixed time limit.
         {tracker.status === 'expired' && (tracker.fallbackEntryAttempted
-          ? ' This record used the previous timeout fallback behavior.'
-          : ' No confirmed reversal arrived before timeout, so no entry was placed.')}
+          ? ' This older record used the previous timeout fallback behavior.'
+          : ' This older record expired under the previous fixed-timeout behavior.')}
         {tracker.status === 'cancelled' && tracker.cancelReason
           ? ` Tracking ended: ${tracker.cancelReason.replaceAll('_', ' ')}.`
           : ''}

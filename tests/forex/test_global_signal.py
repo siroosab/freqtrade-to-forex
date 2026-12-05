@@ -183,6 +183,15 @@ def test_global_signal_settings_reject_invalid_values(override, message) -> None
         validate_global_signal_settings(override)
 
 
+def test_trailing_entries_require_a_higher_timeframe_regime() -> None:
+    with pytest.raises(ValueError, match="require a higher-timeframe regime"):
+        validate_global_signal_settings({
+            "globalSignalEnabled": True,
+            "globalSignalEntryMode": "trailing",
+            "globalSignalRegimeTimeframe": "OFF",
+        })
+
+
 def test_global_signal_settings_have_safe_defaults() -> None:
     assert validate_global_signal_settings({}) == {
         "enabled": False,
@@ -247,6 +256,7 @@ def _minute_history(start: str = "2026-10-13T11:40:00Z") -> list[dict[str, str]]
     return [
         {
             "date": (start_time + timedelta(minutes=index)).isoformat(),
+            "open": "1.1000",
             "high": "1.1002",
             "low": "1.0998",
             "close": "1.1000",
@@ -608,7 +618,64 @@ def test_trailing_entry_uses_completed_minute_extreme_and_robust_distance() -> N
     assert tracking["samples"][-1]["adaptiveDistance"] == "0.0004"
 
 
-def test_trailing_entry_expires_and_cancels_when_settings_change() -> None:
+@pytest.mark.parametrize(
+    ("side", "last_close", "bid", "ask", "expected_trigger"),
+    [
+        ("LONG", "1.1006", "1.1007", "1.1008", True),
+        ("LONG", "1.1005", "1.1005", "1.1006", False),
+        ("SHORT", "1.0994", "1.0992", "1.0993", True),
+        ("SHORT", "1.0995", "1.0994", "1.0995", False),
+    ],
+)
+def test_sharp_move_uses_the_three_candle_threshold(
+    side: str,
+    last_close: str,
+    bid: str,
+    ask: str,
+    expected_trigger: bool,
+) -> None:
+    now = datetime(2026, 10, 13, 12, 3, tzinfo=UTC)
+    history = _minute_history()
+    recent = [
+        ("1.1000", "1.1002"),
+        ("1.1002", "1.1004"),
+        ("1.1004", last_close),
+    ]
+    for index, (opening, close) in enumerate(recent, start=20):
+        candle_open = datetime(2026, 10, 13, 12, 0, tzinfo=UTC) + timedelta(
+            minutes=index - 20
+        )
+        history.append({
+            "date": candle_open.isoformat(),
+            "open": opening,
+            "high": max(opening, close),
+            "low": min(opening, close),
+            "close": close,
+        })
+
+    tracking, triggered = advance_global_signal_entry_tracking(
+        None,
+        side=side,
+        signal_time="2026-10-13T11:45:00Z",
+        bid=bid,
+        ask=ask,
+        pip_size="0.0001",
+        minute_candles=history,
+        tracking_seconds=1,
+        settings_key="M15|H1|H4|normal|10|trailing|minute-candle-v3",
+        now=now,
+        quote_time=now.isoformat(),
+        display_precision=5,
+    )
+
+    assert triggered is expected_trigger
+    assert tracking["status"] == ("triggered" if expected_trigger else "tracking")
+    assert tracking.get("entryTrigger") == (
+        "sharp_momentum" if expected_trigger else None
+    )
+
+
+def test_trailing_entry_keeps_tracking_after_the_old_timeout() -> None:
     now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
     tracking, _ = advance_global_signal_entry_tracking(
         None,
@@ -625,7 +692,7 @@ def test_trailing_entry_expires_and_cancels_when_settings_change() -> None:
         display_precision=5,
     )
 
-    expired, triggered = advance_global_signal_entry_tracking(
+    still_tracking, triggered = advance_global_signal_entry_tracking(
         tracking,
         side="LONG",
         signal_time="2026-10-13T11:45:00Z",
@@ -635,12 +702,14 @@ def test_trailing_entry_expires_and_cancels_when_settings_change() -> None:
         minute_candles=_minute_history(),
         tracking_seconds=180,
         settings_key="M15|H1|normal|10|trailing|180|minute-candle-v1",
-        now=now + timedelta(seconds=180),
-        quote_time="2026-10-13T12:03:00Z",
+        now=now + timedelta(days=2),
+        quote_time="2026-10-15T12:00:00Z",
         display_precision=5,
     )
     assert not triggered
-    assert expired["status"] == "expired"
+    assert still_tracking["status"] == "tracking"
+    assert still_tracking["startedAt"] == tracking["startedAt"]
+    assert "expiresAt" not in still_tracking
 
     cancelled, triggered = advance_global_signal_entry_tracking(
         tracking,

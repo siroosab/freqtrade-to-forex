@@ -2435,18 +2435,18 @@ button:disabled {
   text-overflow: ellipsis;
 }
 
-.entry-tracking-progress {
-  height: 4px;
+.entry-tracking-elapsed {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
   margin-top: 12px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--terminal-line);
+  color: var(--terminal-muted);
+  font-size: 0.72rem;
 }
 
-.entry-tracking-progress span {
-  display: block;
-  height: 100%;
-  background: var(--terminal-accent);
+.entry-tracking-elapsed strong {
+  color: var(--terminal-text);
+  font-variant-numeric: tabular-nums;
 }
 
 .entry-tracking-caption,

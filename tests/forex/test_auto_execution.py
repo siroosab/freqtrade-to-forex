@@ -879,7 +879,7 @@ def test_global_signal_gap_entry_is_eligible_on_following_primary_candle() -> No
     "scenario",
     [
         "shallow_pullback",
-        "timeout",
+        "sharp",
         "replacement",
         "regime_conflict",
         "regime_change",
@@ -891,6 +891,28 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
     scenario,
 ) -> None:
     client = FakeOandaClient(_candles("long"))
+    if scenario == "sharp":
+        start = datetime(2026, 10, 13, 11, 40, tzinfo=UTC)
+        minute_closes = [
+            (Decimal("1.1000"), Decimal("1.1000"))
+            for _ in range(20)
+        ] + [
+            (Decimal("1.1000"), Decimal("1.1002")),
+            (Decimal("1.1002"), Decimal("1.1004")),
+            (Decimal("1.1004"), Decimal("1.1007")),
+        ]
+        client.candles = [
+            OandaCandle(
+                time=(start + timedelta(minutes=index)).isoformat().replace("+00:00", "Z"),
+                complete=True,
+                open=opening,
+                high=max(opening, close) + Decimal("0.0002"),
+                low=min(opening, close) - Decimal("0.0002"),
+                close=close,
+                volume=0,
+            )
+            for index, (opening, close) in enumerate(minute_closes)
+        ]
     executor = _executor(client)
     checkpointed_tracking: dict[str, dict[str, object]] = {}
     executor.checkpoint = lambda: checkpointed_tracking.update(
@@ -901,12 +923,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
         "globalSignalAuxiliaryTimeframe": "M30",
-        "globalSignalRegimeTimeframe": (
-            "H4"
-            if scenario
-            in {"regime_conflict", "regime_change", "regime_change_retry"}
-            else "OFF"
-        ),
+        "globalSignalRegimeTimeframe": "H4",
         "globalSignalExitMode": "normal",
         "globalSignalMinZoneCandles": 1,
         "globalSignalEntryMode": "trailing",
@@ -955,11 +972,17 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
     quotes = [
         OandaPrice(
             instrument="EUR_USD",
-            time="2026-10-13T12:00:00Z",
-            bid=Decimal("1.1000"),
-            ask=Decimal("1.1002"),
-            bids=((Decimal("1.1000"), Decimal(4000)),),
-            asks=((Decimal("1.1002"), Decimal(2500)),),
+            time="2026-10-13T12:03:00Z" if scenario == "sharp" else "2026-10-13T12:00:00Z",
+            bid=Decimal("1.1007") if scenario == "sharp" else Decimal("1.1000"),
+            ask=Decimal("1.1009") if scenario == "sharp" else Decimal("1.1002"),
+            bids=((
+                Decimal("1.1007") if scenario == "sharp" else Decimal("1.1000"),
+                Decimal(4000),
+            ),),
+            asks=((
+                Decimal("1.1009") if scenario == "sharp" else Decimal("1.1002"),
+                Decimal(2500),
+            ),),
         )
     ]
 
@@ -1018,19 +1041,24 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         assert first["status"] == "no_entry", first
         assert "does not agree" in str(first["reason"])
         assert "H4" in [request[1] for request in client.candle_requests]
-        assert ("EUR_USD", "M1", 20) not in client.candle_requests
+        assert ("EUR_USD", "M1", 23) not in client.candle_requests
         assert not executor.global_signal_entry_tracking
+    elif scenario == "sharp":
+        assert first["status"] == "filled", first
+        assert executed["signal"] is Signal.LONG
+        assert executed["signal_price"] == "1.1009"
+        assert executor.global_signal_entry_tracking["EUR_USD"]["entryTrigger"] == (
+            "sharp_momentum"
+        )
+        return
     else:
         assert first["status"] == "entry_tracking"
         assert first["entryTracking"]["status"] == "tracking"
-        assert ("EUR_USD", "M1", 20) in client.candle_requests
+        assert ("EUR_USD", "M1", 23) in client.candle_requests
         assert checkpointed_tracking["EUR_USD"]["status"] == "tracking"
     assert not executed
 
-    if scenario == "timeout":
-        tracking = executor.global_signal_entry_tracking["EUR_USD"]
-        tracking["expiresAt"] = "2020-01-01T00:00:00+00:00"
-    elif scenario == "replacement":
+    if scenario == "replacement":
         executor.entry_price_source = "order_book_level"
         executor.global_signal_entry_tracking["EUR_USD"]["status"] = "triggered"
         client.order_transactions.append({
@@ -1087,14 +1115,10 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         assert executed["signal"] is Signal.LONG
         assert executed["signal_price"] == "1.1002"
         assert executed["candle_time"] == "2026-10-13T12:00:00Z"
-    elif scenario == "timeout":
-        assert second["status"] == "entry_tracking_expired", second
-        assert not executed
-        assert "entry was skipped" in str(second["reason"])
     elif scenario == "regime_conflict":
         assert second["status"] in {"no_entry", "already_processed"}, second
         assert "H4" in [request[1] for request in client.candle_requests]
-        assert ("EUR_USD", "M1", 20) not in client.candle_requests
+        assert ("EUR_USD", "M1", 23) not in client.candle_requests
         assert not executor.global_signal_entry_tracking
         assert not executed
     elif scenario == "regime_change":
@@ -1116,17 +1140,11 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         assert not executed
     if scenario != "regime_conflict":
         assert executor.global_signal_entry_tracking["EUR_USD"]["status"] == (
-            "expired"
-            if scenario == "timeout"
-            else "triggered"
+            "triggered"
             if scenario == "replacement"
             else "cancelled"
             if scenario in {"regime_change", "regime_change_retry"}
             else "tracking"
-        )
-    if scenario == "timeout":
-        assert "fallbackEntryAttempted" not in (
-            executor.global_signal_entry_tracking["EUR_USD"]
         )
     if scenario == "replacement":
         assert (
@@ -1244,6 +1262,7 @@ async def test_global_signal_exit_closes_only_finite_profitable_positions(
         "globalSignalRegimeTimeframe": "OFF",
         "globalSignalExitMode": "signal",
         "globalSignalMinZoneCandles": 10,
+        "globalSignalEntryMode": "immediate",
     })
     client.open_trades = [
         {
@@ -1814,7 +1833,7 @@ async def test_order_book_entry_reprices_every_ten_minutes_then_uses_market(
     [
         (
             {"type": "ORDER_CANCEL", "orderID": "missing-order"},
-            "minute-candle-v2",
+            "minute-candle-v3",
             True,
         ),
         (
@@ -1824,10 +1843,10 @@ async def test_order_book_entry_reprices_every_ten_minutes_then_uses_market(
         ),
         (
             {"type": "ORDER_FILL", "orderID": "missing-order"},
-            "minute-candle-v2",
+            "minute-candle-v3",
             False,
         ),
-        (None, "minute-candle-v2", False),
+        (None, "minute-candle-v3", False),
     ],
 )
 async def test_missing_global_signal_pending_order_replacement_requires_confirmed_cancel(
