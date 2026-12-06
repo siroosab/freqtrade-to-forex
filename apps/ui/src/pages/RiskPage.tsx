@@ -682,6 +682,17 @@ export function RiskPage() {
     },
   ]
 
+  const saveRiskPolicy = () => {
+    if (!form) return
+    setSaveFeedback(null)
+    saveMutation.mutate(form, {
+      onSuccess: () => setSaveFeedback('Risk policy saved and connected to automatic execution.'),
+      onError: (error) => setSaveFeedback(
+        error instanceof Error ? error.message : 'Risk policy was rejected by the backend.',
+      ),
+    })
+  }
+
   return (
     <>
       <header className="topbar">
@@ -1476,6 +1487,17 @@ export function RiskPage() {
               Global Signal changes are not active yet. Save the Risk policy to apply them.
             </small>
           )}
+          {saveFeedback && <p className="risk-save-feedback" role="status">{saveFeedback}</p>}
+          <div className="risk-action-row">
+            <button
+              type="button"
+              className="risk-action-button"
+              onClick={saveRiskPolicy}
+              disabled={!form || saveMutation.isPending || !globalSignalSettingsValid}
+            >
+              {saveMutation.isPending ? '⏳ Saving…' : '💾 Save risk policy'}
+            </button>
+          </div>
         </section>}
       </section>
 
@@ -1660,19 +1682,11 @@ export function RiskPage() {
               The % mode caps the share of current available margin; GBP mode limits required margin. Leverage is determined by OANDA.
             </small>
           </>}
-          {saveFeedback && <p className="risk-save-feedback" role="status">{saveFeedback}</p>}
           <div className="risk-action-row">
             <button
               type="button"
               className="risk-action-button"
-              onClick={() => {
-                if (!form) return
-                setSaveFeedback(null)
-                saveMutation.mutate(form, {
-                  onSuccess: () => setSaveFeedback('Risk policy saved and connected to automatic execution.'),
-                  onError: (error) => setSaveFeedback(error instanceof Error ? error.message : 'Risk policy was rejected by the backend.'),
-                })
-              }}
+              onClick={saveRiskPolicy}
               disabled={!form || saveMutation.isPending || !globalSignalSettingsValid}
             >
               {saveMutation.isPending ? '⏳ Saving…' : '💾 Save risk policy'}
