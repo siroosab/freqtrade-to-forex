@@ -554,20 +554,21 @@ function GlobalSignalEntryChart({
       ...sample,
       timestamp: Date.parse(sample.time),
       priceValue: Number(sample.price),
-      bestValue: Number(sample.bestPrice),
-      triggerValue: Number(sample.triggerPrice),
+      supertrendValue: sample.supertrend
+        ? Number(sample.supertrend)
+        : tracker.algorithmVersion === 'minute-supertrend-v1'
+          ? Number.NaN
+          : Number(sample.triggerPrice),
     }))
-    .filter((sample) => [
-      sample.priceValue,
-      sample.bestValue,
-      sample.triggerValue,
-    ].every((value) => Number.isFinite(value) && value > 0)
+    .filter((sample) => Number.isFinite(sample.priceValue)
+      && sample.priceValue > 0
       && Number.isFinite(sample.timestamp))
   const minuteRanges = (tracker.minuteHistory ?? [])
     .map((candle) => ({
       timestamp: Date.parse(candle.time),
       high: Number(candle.high),
       low: Number(candle.low),
+      supertrend: Number(candle.supertrend),
     }))
     .filter((candle) => Number.isFinite(candle.timestamp)
       && Number.isFinite(candle.high)
@@ -578,13 +579,11 @@ function GlobalSignalEntryChart({
     time: tracker.quoteTime,
     timestamp: Date.parse(tracker.quoteTime),
     priceValue: Number(tracker.currentPrice),
-    bestValue: Number(tracker.bestPrice),
-    triggerValue: Number(tracker.triggerPrice),
-  }].filter((sample) => [
-    sample.priceValue,
-    sample.bestValue,
-    sample.triggerValue,
-  ].every((value) => Number.isFinite(value) && value > 0)
+    supertrendValue: tracker.currentSupertrend
+      ? Number(tracker.currentSupertrend)
+      : Number.NaN,
+  }].filter((sample) => Number.isFinite(sample.priceValue)
+    && sample.priceValue > 0
     && Number.isFinite(sample.timestamp))
   if (!plotSamples.length) {
     return <p className="entry-tracking-chart-empty">Valid quote samples are not available.</p>
@@ -596,9 +595,16 @@ function GlobalSignalEntryChart({
   const bottom = 128
   const prices = plotSamples.flatMap((sample) => [
     sample.priceValue,
-    sample.bestValue,
-    sample.triggerValue,
-  ]).concat(minuteRanges.flatMap((candle) => [candle.high, candle.low]))
+    ...(Number.isFinite(sample.supertrendValue) && sample.supertrendValue > 0
+      ? [sample.supertrendValue]
+      : []),
+  ]).concat(minuteRanges.flatMap((candle) => [
+    candle.high,
+    candle.low,
+    ...(Number.isFinite(candle.supertrend) && candle.supertrend > 0
+      ? [candle.supertrend]
+      : []),
+  ]))
   const low = Math.min(...prices)
   const high = Math.max(...prices)
   const padding = Math.max((high - low) * 0.12, Math.abs(high) * 0.000001)
@@ -626,31 +632,19 @@ function GlobalSignalEntryChart({
       : (plotSamples.length < 2 ? (right - left) / 2 : (index / (plotSamples.length - 1)) * (right - left))
   )
   const y = (value: number) => top + ((highBound - value) / (highBound - lowBound)) * (bottom - top)
-  const path = (key: 'priceValue' | 'bestValue' | 'triggerValue') => plotSamples
-    .map((sample, index) => `${index === 0 ? 'M' : 'L'} ${x(index)} ${y(sample[key])}`)
+  const path = (key: 'priceValue' | 'supertrendValue') => plotSamples
+    .map((sample, index) => ({ sample, index }))
+    .filter(({ sample }) => Number.isFinite(sample[key]) && sample[key] > 0)
+    .map(({ sample, index }, pathIndex) => `${pathIndex === 0 ? 'M' : 'L'} ${x(index)} ${y(sample[key])}`)
     .join(' ')
-  const startedAt = Date.parse(tracker.startedAt)
-  const endedAt = tracker.completedAt ? Date.parse(tracker.completedAt) : now
-  const elapsedSeconds = Number.isFinite(startedAt) && Number.isFinite(endedAt)
-    ? Math.max(0, Math.floor((endedAt - startedAt) / 1000))
-    : 0
-  const elapsedHours = Math.floor(elapsedSeconds / 3600)
-  const elapsedMinutes = Math.floor((elapsedSeconds % 3600) / 60)
-  const elapsedRemainder = elapsedSeconds % 60
-  const elapsedLabel = elapsedHours > 0
-    ? `${elapsedHours}:${String(elapsedMinutes).padStart(2, '0')}:${String(elapsedRemainder).padStart(2, '0')}`
-    : `${elapsedMinutes}:${String(elapsedRemainder).padStart(2, '0')}`
   const trackerStatus = tracker.status === 'tracking'
-    ? 'Tracking'
+    ? 'Waiting for confirmation'
     : tracker.status === 'triggered'
-      ? 'Entry signal triggered'
+      ? 'Completed'
       : tracker.status === 'expired'
-        ? tracker.fallbackEntryAttempted
-          ? 'Expired · legacy fallback attempted'
-          : 'Expired · no entry'
-        : `Cancelled${tracker.cancelReason ? ` · ${tracker.cancelReason.replaceAll('_', ' ')}` : ''}`
+        ? 'Wait ended'
+        : 'Rejected'
   const formatPrice = (value: number) => value.toFixed(precision)
-  const adaptiveDistance = Number(tracker.adaptiveDistance)
   const formatTime = (value: string) => {
     const timestamp = Date.parse(value)
     return Number.isFinite(timestamp)
@@ -661,9 +655,31 @@ function GlobalSignalEntryChart({
     ? formatTime(new Date(value).toISOString())
     : '—'
   const midpointTime = firstTime + (lastTime - firstTime) / 2
+  const remainingSeconds = tracker.expiresAt
+    ? Math.max(0, Math.ceil((Date.parse(tracker.expiresAt) - now) / 1000))
+    : null
+  const remainingLabel = remainingSeconds === null
+    ? '—'
+    : `${Math.floor(remainingSeconds / 60)}:${String(remainingSeconds % 60).padStart(2, '0')}`
+  const orderStatus = tracker.entryOrderStatus === 'filled'
+    ? 'Order filled'
+    : tracker.entryOrderStatus === 'entry_pending'
+      ? 'Limit order pending'
+      : tracker.entryOrderStatus === 'queued'
+        ? 'Order queued'
+      : tracker.entryOrderStatus
+        ? tracker.entryOrderStatus.replaceAll('_', ' ')
+        : null
+  const trendLabel = tracker.supertrendSide ?? 'NEUTRAL'
+  const rejectionReason = tracker.cancelReason
+    ? tracker.cancelReason.replaceAll('_', ' ')
+    : 'Entry conditions or account risk rules were not met.'
 
   return (
-    <article className={`entry-tracking-card entry-tracking-card--${tracker.side.toLowerCase()} entry-tracking-card--${tracker.status}`}>
+    <article
+      className={`entry-tracking-card entry-tracking-card--${tracker.side.toLowerCase()} entry-tracking-card--${tracker.status}`}
+      aria-label={`${tracker.pair} ${tracker.side} entry: ${trackerStatus}`}
+    >
       <header className="entry-tracking-heading">
         <div>
           <strong>{tracker.pair}</strong>
@@ -674,18 +690,16 @@ function GlobalSignalEntryChart({
         <small>Signal {formatTime(tracker.signalTime)}</small>
       </header>
       <div className="entry-tracking-chart-heading">
-        <span>One-minute range and live quote</span>
-        <strong>{tracker.status === 'tracking'
-          ? `${elapsedLabel} elapsed`
-          : trackerStatus}</strong>
+        <span>1-minute close and Supertrend</span>
+        <strong>{tracker.status === 'tracking' ? `${remainingLabel} left` : trackerStatus}</strong>
       </div>
       <svg
         className="entry-tracking-chart"
         viewBox="0 0 520 156"
         role="img"
-        aria-label={`${tracker.pair} ${tracker.side} inverse trailing entry ${trackerStatus}. Current ${formatPrice(Number(tracker.currentPrice))}, best ${formatPrice(Number(tracker.bestPrice))}, trigger ${formatPrice(Number(tracker.triggerPrice))}.`}
+        aria-label={`${tracker.pair} ${tracker.side} entry ${trackerStatus}. Current quote ${formatPrice(Number(tracker.currentPrice))}; one-minute Supertrend ${tracker.currentSupertrend ? formatPrice(Number(tracker.currentSupertrend)) : 'unavailable'}; direction ${trendLabel}.`}
       >
-        <title>{`${tracker.pair} ${tracker.side} inverse trailing entry tracking`}</title>
+        <title>{`${tracker.pair} ${tracker.side} one-minute Supertrend entry confirmation`}</title>
         {[top, (top + bottom) / 2, bottom].map((lineY) => (
           <line key={lineY} className="entry-tracking-gridline" x1={left} x2={right} y1={lineY} y2={lineY} />
         ))}
@@ -701,8 +715,7 @@ function GlobalSignalEntryChart({
             <title>{`One-minute range ${formatPrice(candle.low)}–${formatPrice(candle.high)}`}</title>
           </line>
         ))}
-        <path className="entry-tracking-line entry-tracking-line--trigger" d={path('triggerValue')} />
-        <path className="entry-tracking-line entry-tracking-line--best" d={path('bestValue')} />
+        <path className="entry-tracking-line entry-tracking-line--supertrend" d={path('supertrendValue')} />
         <path className="entry-tracking-line entry-tracking-line--current" d={path('priceValue')} />
         {[highBound, (highBound + lowBound) / 2, lowBound].map((value) => (
           <text key={value} className="entry-tracking-axis" x={left - 7} y={y(value) + 3} textAnchor="end">
@@ -714,43 +727,34 @@ function GlobalSignalEntryChart({
         <text className="entry-tracking-axis" x={right} y="151" textAnchor="end">{formatTimestamp(lastTime)}</text>
       </svg>
       <div className="entry-tracking-legend" aria-hidden="true">
-        <span><i className="current" />Live executable quote</span>
-        <span><i className="minute-range" />Prior 1-minute candle range</span>
-        <span><i className="best" />Best one-minute / quote price</span>
-        <span><i className="trigger" />Entry trigger</span>
+        <span><i className="current" />1-minute close</span>
+        <span><i className="supertrend" />1-minute Supertrend</span>
+        <span><i className="minute-range" />1-minute range</span>
+        <span>ATR {tracker.supertrendAtrPeriod ?? 10} · ×{tracker.supertrendMultiplier ?? 3.2}</span>
       </div>
       <div className="entry-tracking-metrics">
-        <div><small>Current</small><strong>{formatPrice(Number(tracker.currentPrice))}</strong></div>
-        <div><small>Best tracked price</small><strong>{formatPrice(Number(tracker.bestPrice))}</strong></div>
-        <div><small>Pullback threshold</small><strong>
-          {Number.isFinite(adaptiveDistance) && adaptiveDistance > 0
-            ? formatPrice(adaptiveDistance)
-            : '—'}
+        <div><small>Current quote</small><strong>{formatPrice(Number(tracker.currentPrice))}</strong></div>
+        <div><small>Supertrend value</small><strong>
+          {tracker.currentSupertrend ? formatPrice(Number(tracker.currentSupertrend)) : 'Warming up'}
         </strong></div>
+        <div><small>1-minute direction</small><strong>{trendLabel}</strong></div>
       </div>
       <div
         className="entry-tracking-elapsed"
         role="timer"
-        aria-label="Entry tracking elapsed time"
+        aria-label={tracker.status === 'tracking' ? 'Entry confirmation time remaining' : 'Entry confirmation result'}
       >
-        <span>Elapsed</span>
-        <strong>{elapsedLabel}</strong>
+        <span>{tracker.status === 'tracking' ? 'Time remaining' : 'Result'}</span>
+        <strong>{tracker.status === 'tracking' ? remainingLabel : trackerStatus}</strong>
       </div>
       <p className="entry-tracking-caption">
-        {tracker.entryTrigger === 'sharp_momentum'
-          ? 'Entry was triggered by a sharp aligned move: three completed one-minute candles moved at least 1.5 times the median range of the 20 candles before them.'
-          : tracker.entryTrigger === 'confirmed_pullback'
-            ? 'Entry was triggered after the tracked pullback reached its threshold and a one-minute structure break confirmed the turn.'
-            : tracker.side === 'LONG'
-              ? 'Tracking the lowest ask and completed one-minute lows; entry needs a full-range rebound and a one-minute close above the prior high.'
-              : 'Tracking the highest bid and completed one-minute highs; entry needs a full-range pullback and a one-minute close below the prior low.'}
-        {' '}The tracker remains active until the aligned trend is invalidated; there is no fixed time limit.
-        {tracker.status === 'expired' && (tracker.fallbackEntryAttempted
-          ? ' This older record used the previous timeout fallback behavior.'
-          : ' This older record expired under the previous fixed-timeout behavior.')}
-        {tracker.status === 'cancelled' && tracker.cancelReason
-          ? ` Tracking ended: ${tracker.cancelReason.replaceAll('_', ' ')}.`
-          : ''}
+        {tracker.status === 'tracking'
+          ? `Waiting for a completed 1-minute Supertrend to agree with ${tracker.side}.`
+          : tracker.status === 'triggered'
+            ? `The 1-minute Supertrend confirmed the signal. ${orderStatus ?? 'Entry order submitted'}.`
+            : tracker.status === 'expired'
+              ? 'The confirmation window ended without an aligned 1-minute Supertrend. No order was placed.'
+              : `Rejected: ${rejectionReason}`}
       </p>
     </article>
   )
@@ -782,8 +786,8 @@ function formatExecutionResultStatus(status: string): { label: string; icon: str
     entry_repriced: { label: 'Limit moved toward market', icon: '🔄', tone: 'warning' },
     entry_cancelled: { label: 'Limit entry cancelled', icon: '⏹️', tone: 'neutral' },
     entry_tracking: { label: 'Tracking entry price', icon: '📈', tone: 'warning' },
-    entry_tracking_expired: { label: 'Entry tracking expired', icon: '⏱️', tone: 'neutral' },
-    entry_tracking_cancelled: { label: 'Entry tracking cancelled', icon: '⏹️', tone: 'neutral' },
+    entry_tracking_expired: { label: 'Entry wait ended', icon: '⏱️', tone: 'neutral' },
+    entry_tracking_cancelled: { label: 'Entry rejected', icon: '⛔', tone: 'error' },
     close_not_filled: { label: 'Close not filled', icon: '⏳', tone: 'warning' },
     trailing_update_failed: { label: 'Trailing stop update failed', icon: '⚠️', tone: 'error' },
     pre_close_protection: { label: 'Pre-close protection active', icon: '🛡️', tone: 'warning' },
@@ -2088,24 +2092,33 @@ export function DashboardPage() {
                 </tbody>
               </table>
             </div>
-            {activeGlobalEntryTrackers.length > 0 && (
+            {autoExecution && (
               <section className="entry-tracking-section" aria-label="Global Signal entry tracking history">
                 <div className="entry-tracking-section-heading">
                   <div>
                     <p className="eyebrow">Global Signal</p>
-                      <h4>Inverse trailing entry history</h4>
+                    <h4>Inverse trailing entry history</h4>
                   </div>
-                    <span>{activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'tracking').length} active · {activeGlobalEntryTrackers.length} total</span>
+                  <span>
+                    {activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'tracking').length} waiting ·{' '}
+                    {activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'expired').length} wait ended ·{' '}
+                    {activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'triggered').length} completed ·{' '}
+                    {activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'cancelled').length} rejected
+                  </span>
                 </div>
-                <div className="entry-tracking-grid" aria-live="polite">
-                  {visibleGlobalEntryTrackers.map((tracker) => (
-                    <GlobalSignalEntryChart
-                      key={`${tracker.instrument}:${tracker.signalTime}`}
-                      tracker={tracker}
-                      now={clockNow}
-                    />
-                  ))}
-                </div>
+                {activeGlobalEntryTrackers.length > 0
+                  ? <div className="entry-tracking-grid" aria-live="polite">
+                    {visibleGlobalEntryTrackers.map((tracker) => (
+                      <GlobalSignalEntryChart
+                        key={`${tracker.instrument}:${tracker.signalTime}`}
+                        tracker={tracker}
+                        now={clockNow}
+                      />
+                    ))}
+                  </div>
+                  : <p className="entry-tracking-chart-empty">
+                    No entry checks yet. History appears when a Global Signal qualifies for an entry.
+                  </p>}
                 {globalEntryHistoryPageCount > 1 && (
                   <nav className="entry-tracking-pagination" aria-label="Inverse trailing history pages">
                     <button

@@ -170,7 +170,13 @@ export function RiskPage() {
     && Number.isFinite(Number(portfolioConfig.maxAggregateStopRiskPercent))
     && Number(portfolioConfig.maxAggregateStopRiskPercent) >= 0.1
     && Number(portfolioConfig.maxAggregateStopRiskPercent) <= 100)
-  const portfolioSettingsValid = trailingSettingsValid && aggregateRiskSettingsValid
+  const inverseEntrySettingsValid = Boolean(portfolioConfig
+    && Number.isInteger(portfolioConfig.inverseTrailingEntryWaitMinutes)
+    && portfolioConfig.inverseTrailingEntryWaitMinutes >= 1
+    && portfolioConfig.inverseTrailingEntryWaitMinutes <= 60)
+  const portfolioSettingsValid = trailingSettingsValid
+    && aggregateRiskSettingsValid
+    && inverseEntrySettingsValid
   const portfolioMutation = useMutation({
     mutationFn: savePortfolioRiskConfig,
     onSuccess: async (saved) => {
@@ -379,7 +385,6 @@ export function RiskPage() {
     || pairConfig.globalSignalShortThresholdPercent !== form.globalSignalShortThresholdPercent
     || pairConfig.globalSignalExitMode !== form.globalSignalExitMode
     || pairConfig.globalSignalMinZoneCandles !== form.globalSignalMinZoneCandles
-    || pairConfig.globalSignalEntryMode !== form.globalSignalEntryMode
   ))
   const globalAuxiliaryOptions = GLOBAL_SIGNAL_TIMEFRAMES.filter(
     (candidate) => GLOBAL_SIGNAL_TIMEFRAME_RANK[candidate]
@@ -796,6 +801,12 @@ export function RiskPage() {
                   ? `Book row · ${portfolioConfig.orderBookLevel}`
                   : ENTRY_PRICE_SOURCES.find((source) => source.value === portfolioConfig.entryPriceSource)?.label ?? 'Not set'}</strong>
               </div>
+              <div>
+                <span>Inverse entry · all pairs</span>
+                <strong>{portfolioConfig.inverseTrailingEntryEnabled
+                  ? `Enabled · ${portfolioConfig.inverseTrailingEntryWaitMinutes} min`
+                  : 'Disabled'}</strong>
+              </div>
               <div><span>Trailing policy · all pairs</span><strong>{portfolioConfig.trailingParameterMode === 'automatic'
                 ? 'Automatic volatility profile'
                 : `Manual · ${portfolioConfig.trailingTimeCycleMinutes} min / ${portfolioConfig.trailingActivationOffsetPips} / ${portfolioConfig.trailingGapPips} pips`}</strong></div>
@@ -1104,6 +1115,59 @@ export function RiskPage() {
                 Applies to all pairs' entry-risk and size estimates. Row mode starts with a limit at the chosen row, moves toward row 1 every 10 minutes, then sends a market order. Missing rows block entry; failed depth reads use a one-pip-better limit. Weighted depth is unchanged.
               </small>
             </div>
+            <section
+              className="portfolio-risk-global-stop-control"
+              aria-labelledby="account-inverse-entry-heading"
+            >
+              <div className="portfolio-risk-global-stop-intro">
+                <span className="portfolio-risk-global-stop-mark" aria-hidden="true">⌁</span>
+                <div>
+                  <h4 id="account-inverse-entry-heading">Inverse trailing entry · all pairs</h4>
+                  <p>One account-wide confirmation window for Global Signal entries.</p>
+                </div>
+              </div>
+              <label className="portfolio-risk-global-stop-toggle">
+                <input
+                  type="checkbox"
+                  checked={portfolioConfig.inverseTrailingEntryEnabled}
+                  disabled={portfolioMutation.isPending}
+                  onChange={(event) => setPortfolioDraft({
+                    ...portfolioConfig,
+                    inverseTrailingEntryEnabled: event.target.checked,
+                  })}
+                  aria-describedby="account-inverse-entry-help"
+                />
+                <span className="portfolio-risk-global-stop-switch" aria-hidden="true" />
+                <span className="portfolio-risk-global-stop-toggle-copy">
+                  <strong>{portfolioConfig.inverseTrailingEntryEnabled ? 'Enabled' : 'Disabled'}</strong>
+                  <small id="account-inverse-entry-help">
+                    Confirm entries only with completed 1-minute Supertrend candles (ATR 10, ×3.2; standard is ×3). Confirmed entries use the account-wide entry price reference above.
+                  </small>
+                </span>
+              </label>
+              <label className="portfolio-risk-global-stop-distance" htmlFor="account-inverse-entry-wait">
+                <span>Maximum wait</span>
+                <span className="portfolio-risk-global-stop-input">
+                  <input
+                    id="account-inverse-entry-wait"
+                    type="number"
+                    min="1"
+                    max="60"
+                    step="1"
+                    value={portfolioConfig.inverseTrailingEntryWaitMinutes}
+                    disabled={!portfolioConfig.inverseTrailingEntryEnabled || portfolioMutation.isPending}
+                    onChange={(event) => setPortfolioDraft({
+                      ...portfolioConfig,
+                      inverseTrailingEntryWaitMinutes: Number(event.target.value),
+                    })}
+                  />
+                  <span>minutes</span>
+                </span>
+              </label>
+              <p className="portfolio-risk-global-stop-note">
+                If 1-minute Supertrend does not confirm within this window, the entry expires without an order. This applies to every configured pair; save portfolio settings to activate changes.
+              </p>
+            </section>
             <section className="portfolio-risk-trailing-control" aria-labelledby="account-trailing-profile-heading">
               <div className="portfolio-risk-trailing-heading">
                 <div>
@@ -1436,19 +1500,6 @@ export function RiskPage() {
                   )}
                 />
               </label>
-              <label className="field-block">
-                <span>Entry timing</span>
-                <select
-                  value={form.globalSignalEntryMode}
-                  onChange={(event) => update(
-                    'globalSignalEntryMode',
-                    event.target.value as RiskConfig['globalSignalEntryMode'],
-                  )}
-                >
-                  <option value="immediate">Signal entry (existing)</option>
-                  <option value="trailing">Inverse trailing entry</option>
-                </select>
-              </label>
             </div>
             <p className="global-signal-rule">
               A reversal is eligible only after the previous zone lasts for the minimum candle count.
@@ -1457,9 +1508,7 @@ export function RiskPage() {
               {form.globalSignalExitMode === 'signal'
                 ? ' Signal exits close only profitable positions; losing positions stay under current broker risk controls. '
                 : ' Normal strategy and ROI exits remain in control. '}
-              {form.globalSignalEntryMode === 'trailing'
-                ? ' Inverse trailing requires the daily EMA-band position to keep qualifying the signal. It tracks the lowest price for a long or highest price for a short and waits without a fixed timeout while the trend remains qualified. A normal entry needs a rebound of at least the median one-minute range and a completed one-minute close beyond the prior candle structure. A sharp aligned move triggers immediately at the live quote when three completed one-minute candles move at least 1.5 times the median range of the preceding 20 candles.'
-                : ' A full primary candle is left between exit and re-entry.'}
+              {' '}Entry confirmation is controlled account-wide in Portfolio risk. When enabled, a completed 1-minute Supertrend direction must agree with the signal before an order is submitted.
             </p>
           </>}
           {!globalSignalSettingsValid && (

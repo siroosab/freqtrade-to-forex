@@ -14,6 +14,7 @@ from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.global_signal import (
     GlobalSignalSettings,
     GlobalSignalTransition,
+    INVERSE_ENTRY_TRACKING_ALGORITHM,
     advance_global_signal_entry_tracking,
     global_signal_active_transition,
     global_signal_ema_band_positions,
@@ -356,10 +357,24 @@ class OandaAutoStrategyExecutor:
         pre_close_protection_enabled: bool = False,
         entry_price_source: str = "order_book",
         order_book_level: int = 1,
+        inverse_trailing_entry_enabled: bool = True,
+        inverse_trailing_entry_wait_minutes: int = 15,
     ) -> None:
         if settings.environment.value not in {"practice", "live"}:
             raise AutoExecutionError(
                 "Automatic orders require the configured Practice or Live account"
+            )
+        if not isinstance(inverse_trailing_entry_enabled, bool):
+            raise AutoExecutionError(
+                "The account-wide inverse trailing entry setting must be a boolean"
+            )
+        if (
+            isinstance(inverse_trailing_entry_wait_minutes, bool)
+            or not isinstance(inverse_trailing_entry_wait_minutes, int)
+            or not 1 <= inverse_trailing_entry_wait_minutes <= 60
+        ):
+            raise AutoExecutionError(
+                "The account-wide inverse entry wait must be between 1 and 60 minutes"
             )
         if settings.execution_mode not in {"practice", "live"}:
             raise AutoExecutionError(
@@ -395,6 +410,8 @@ class OandaAutoStrategyExecutor:
         self.pre_close_protection_enabled = pre_close_protection_enabled
         self.entry_price_source = entry_price_source
         self.order_book_level = order_book_level
+        self.inverse_trailing_entry_enabled = inverse_trailing_entry_enabled
+        self.inverse_trailing_entry_wait_minutes = inverse_trailing_entry_wait_minutes
         self._conversion_cache: dict[str, OandaHomeConversion] = {}
         self._available_instruments: list[OandaInstrument] | None = None
 
@@ -607,6 +624,12 @@ class OandaAutoStrategyExecutor:
             global_settings = validate_global_signal_settings(risk)
         except ValueError as exc:
             raise AutoExecutionError(str(exc)) from exc
+        global_settings["entry_mode"] = (
+            "trailing" if self.inverse_trailing_entry_enabled else "immediate"
+        )
+        global_settings["entry_tracking_seconds"] = (
+            self.inverse_trailing_entry_wait_minutes * 60
+        )
         if not global_settings["enabled"]:
             pending_was_cleared = (
                 self.global_signal_pending_entries.pop(instrument, None) is not None
@@ -899,7 +922,7 @@ class OandaAutoStrategyExecutor:
                                 active_entry_transition["index"]
                             ]["endTime"]
                         )
-                        tracker, _ = await self._advance_global_signal_entry_tracking(
+                        tracker, triggered = await self._advance_global_signal_entry_tracking(
                             instrument,
                             pair,
                             str(active_entry_transition["side"]),
@@ -907,6 +930,11 @@ class OandaAutoStrategyExecutor:
                             price,
                             global_settings,
                         )
+                        if triggered:
+                            tracker["replacementRequested"] = True
+                            tracker["entryOrderStatus"] = "queued"
+                            if self.checkpoint:
+                                self.checkpoint()
                         close_result["entryTracking"] = tracker
                     else:
                         self._queue_global_gap_entry(
@@ -1071,7 +1099,7 @@ class OandaAutoStrategyExecutor:
                                     active_entry_transition["index"]
                                 ]["endTime"]
                             )
-                            tracker, _ = await self._advance_global_signal_entry_tracking(
+                            tracker, triggered = await self._advance_global_signal_entry_tracking(
                                 instrument,
                                 pair,
                                 str(active_entry_transition["side"]),
@@ -1079,6 +1107,11 @@ class OandaAutoStrategyExecutor:
                                 price,
                                 global_settings,
                             )
+                            if triggered:
+                                tracker["replacementRequested"] = True
+                                tracker["entryOrderStatus"] = "queued"
+                                if self.checkpoint:
+                                    self.checkpoint()
                             close_result["entryTracking"] = tracker
                         elif (
                             global_settings["entry_mode"] != "trailing"
@@ -1264,10 +1297,13 @@ class OandaAutoStrategyExecutor:
                     if (
                         raw_replacement_count >= 1
                         or active_entry_transition["side"] != tracking_state.get("side")
-                        or tracking_state.get("algorithmVersion") != "minute-candle-v3"
+                        or tracking_state.get("algorithmVersion")
+                        != INVERSE_ENTRY_TRACKING_ALGORITHM
                     ):
                         self._mark_global_processed(instrument, candle_time)
-                        if tracking_state.get("algorithmVersion") != "minute-candle-v3":
+                        if tracking_state.get("algorithmVersion") != (
+                            INVERSE_ENTRY_TRACKING_ALGORITHM
+                        ):
                             reason = (
                                 "The saved entry tracking rules are outdated; "
                                 "no replacement was sent."
@@ -1418,6 +1454,11 @@ class OandaAutoStrategyExecutor:
             open_trades,
         )
         if entry_gate_result is not None:
+            if global_settings["enabled"] and global_signal_entry_triggered:
+                self._record_global_signal_entry_result(
+                    instrument,
+                    entry_gate_result,
+                )
             if global_settings["enabled"]:
                 self._mark_global_processed(instrument, candle_time)
             return entry_gate_result
@@ -1438,6 +1479,11 @@ class OandaAutoStrategyExecutor:
             entry_candles.tail(1),
         )
         if side_rejection is not None:
+            if global_settings["enabled"] and global_signal_entry_triggered:
+                self._record_global_signal_entry_result(
+                    instrument,
+                    side_rejection,
+                )
             if global_settings["enabled"]:
                 self._mark_global_processed(instrument, candle_time)
             else:
@@ -1457,6 +1503,8 @@ class OandaAutoStrategyExecutor:
             signal_price=entry_signal_price,
             signal_source="global" if global_settings["enabled"] else "strategy",
         )
+        if global_settings["enabled"] and global_signal_entry_triggered:
+            self._record_global_signal_entry_result(instrument, result)
         result["signalSource"] = (
             "global" if global_settings["enabled"] else "strategy"
         )
@@ -1467,6 +1515,25 @@ class OandaAutoStrategyExecutor:
             self._mark_processed(instrument, strategy_candle_time)
             self._mark_global_processed(instrument, candle_time)
         return result
+
+    def _record_global_signal_entry_result(
+        self,
+        instrument: str,
+        result: Mapping[str, object],
+    ) -> None:
+        tracking = self.global_signal_entry_tracking.get(instrument)
+        if tracking is None or tracking.get("status") != "triggered":
+            return
+        order_status = str(result.get("status", "blocked"))
+        tracking["entryOrderStatus"] = order_status
+        if order_status not in {"filled", "entry_pending"}:
+            tracking["status"] = "cancelled"
+            tracking["cancelReason"] = str(
+                result.get("reason") or f"entry_{order_status}"
+            )
+        tracking["completedAt"] = datetime.now(UTC).isoformat()
+        if self.checkpoint:
+            self.checkpoint()
 
     async def _process_existing_order_book_entry(
         self,
@@ -1981,8 +2048,9 @@ class OandaAutoStrategyExecutor:
             )
             if (
                 tracking is not None
-                    and tracking.get("status") == "triggered"
-                    and tracking.get("algorithmVersion") == "minute-candle-v3"
+                and tracking.get("status") == "triggered"
+                and tracking.get("algorithmVersion")
+                == INVERSE_ENTRY_TRACKING_ALGORITHM
                 and isinstance(replacement_count, int)
                 and not isinstance(replacement_count, bool)
                 and replacement_count < 1
@@ -2313,7 +2381,7 @@ class OandaAutoStrategyExecutor:
         existing = self.global_signal_entry_tracking.get(instrument)
         if existing is not None and (
             existing.get("signalTime") != signal_time
-            or existing.get("algorithmVersion") != "minute-candle-v3"
+            or existing.get("algorithmVersion") != INVERSE_ENTRY_TRACKING_ALGORITHM
         ):
             if existing.get("status") == "tracking":
                 existing = self._cancel_global_signal_entry_tracking(
@@ -2347,12 +2415,8 @@ class OandaAutoStrategyExecutor:
                 )
             display_precision = raw_display_precision
 
-        minute_raw = await self.client.get_candles(instrument, "M1", count=23)
+        minute_raw = await self.client.get_candles(instrument, "M1", count=220)
         minute_candles = _candle_frame(minute_raw)
-        if len(minute_candles) < 3:
-            raise AutoExecutionError(
-                f"At least three completed one-minute candles are required to track {pair}"
-            )
         try:
             tracking, triggered = advance_global_signal_entry_tracking(
                 existing,
@@ -2362,6 +2426,7 @@ class OandaAutoStrategyExecutor:
                 ask=price.ask,
                 pip_size=pip_size,
                 minute_candles=minute_candles.to_dict("records"),
+                tracking_seconds=settings["entry_tracking_seconds"],
                 settings_key="|".join((
                     settings["primary_timeframe"],
                     settings["auxiliary_timeframe"],
@@ -2370,7 +2435,8 @@ class OandaAutoStrategyExecutor:
                     settings["exit_mode"],
                     str(settings["min_zone_candles"]),
                     settings["entry_mode"],
-                    "minute-candle-v3",
+                    str(settings["entry_tracking_seconds"]),
+                    "minute-supertrend-v1",
                 )),
                 now=datetime.now(UTC),
                 quote_time=price.time,

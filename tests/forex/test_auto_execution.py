@@ -907,29 +907,40 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
     scenario,
 ) -> None:
     client = FakeOandaClient(_candles("long"))
-    if scenario == "sharp":
-        start = datetime(2026, 10, 13, 11, 40, tzinfo=UTC)
-        minute_closes = [
-            (Decimal("1.1000"), Decimal("1.1000"))
-            for _ in range(20)
-        ] + [
-            (Decimal("1.1000"), Decimal("1.1002")),
-            (Decimal("1.1002"), Decimal("1.1004")),
-            (Decimal("1.1004"), Decimal("1.1007")),
-        ]
-        client.candles = [
-            OandaCandle(
-                time=(start + timedelta(minutes=index)).isoformat().replace("+00:00", "Z"),
-                complete=True,
-                open=opening,
-                high=max(opening, close) + Decimal("0.0002"),
-                low=min(opening, close) - Decimal("0.0002"),
-                close=close,
-                volume=0,
-            )
-            for index, (opening, close) in enumerate(minute_closes)
-        ]
     executor = _executor(client)
+    minute_start = datetime(2026, 10, 13, 8, 0, tzinfo=UTC)
+    minute_candles = [
+        OandaCandle(
+            time=(minute_start + timedelta(minutes=index)).isoformat().replace("+00:00", "Z"),
+            complete=True,
+            open=Decimal("1.1000"),
+            high=Decimal("1.1002"),
+            low=Decimal("1.0998"),
+            close=Decimal("1.1000"),
+            volume=0,
+        )
+        for index in range(220)
+    ]
+    original_get_candles = client.get_candles
+
+    async def get_candles(instrument, granularity, *, count):
+        if granularity == "M1":
+            client.candle_requests.append((instrument, granularity, count))
+            return minute_candles
+        return await original_get_candles(instrument, granularity, count=count)
+
+    def set_minute_supertrend(candles, atr_period, multiplier):
+        assert atr_period == 10
+        assert multiplier == 3.2
+        candles["supertrend"] = candles["close"].astype(float)
+        candles["st_dir"] = 1 if scenario == "sharp" else -1
+        return candles
+
+    monkeypatch.setattr(client, "get_candles", get_candles)
+    monkeypatch.setattr(
+        "freqtrade.forex.global_signal.add_supertrend",
+        set_minute_supertrend,
+    )
     checkpointed_tracking: dict[str, dict[str, object]] = {}
     executor.checkpoint = lambda: checkpointed_tracking.update(
         executor.global_signal_entry_tracking
@@ -1054,21 +1065,25 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         assert first["status"] == "no_entry", first
         assert "threshold" in str(first["reason"])
         assert "D" in [request[1] for request in client.candle_requests]
-        assert ("EUR_USD", "M1", 23) not in client.candle_requests
+        assert ("EUR_USD", "M1", 220) not in client.candle_requests
         assert not executor.global_signal_entry_tracking
     elif scenario == "sharp":
         assert first["status"] == "filled", first
         assert executed["signal"] is Signal.LONG
         assert executed["signal_price"] == "1.1009"
         assert executor.global_signal_entry_tracking["EUR_USD"]["entryTrigger"] == (
-            "sharp_momentum"
+            "supertrend_1m"
+        )
+        assert executor.global_signal_entry_tracking["EUR_USD"]["entryOrderStatus"] == (
+            "filled"
         )
         return
     else:
         assert first["status"] == "entry_tracking"
         assert first["entryTracking"]["status"] == "tracking"
-        assert ("EUR_USD", "M1", 23) in client.candle_requests
+        assert ("EUR_USD", "M1", 220) in client.candle_requests
         assert checkpointed_tracking["EUR_USD"]["status"] == "tracking"
+        assert first["entryTracking"]["trackingSeconds"] == 900
     assert not executed
 
     if scenario == "replacement":
@@ -1136,7 +1151,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
     elif scenario == "regime_conflict":
         assert second["status"] in {"no_entry", "already_processed"}, second
         assert "D" in [request[1] for request in client.candle_requests]
-        assert ("EUR_USD", "M1", 23) not in client.candle_requests
+        assert ("EUR_USD", "M1", 220) not in client.candle_requests
         assert not executor.global_signal_entry_tracking
         assert not executed
     elif scenario == "regime_change":
@@ -1176,6 +1191,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
 async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None:
     client = FakeOandaClient(_candles("long"))
     executor = _executor(client)
+    executor.inverse_trailing_entry_enabled = False
     executor.risk_configs["EUR/USD"].update({
         "side": "BOTH",
         "globalSignalEnabled": True,
@@ -1853,7 +1869,7 @@ async def test_order_book_entry_reprices_every_ten_minutes_then_uses_market(
     [
         (
             {"type": "ORDER_CANCEL", "orderID": "missing-order"},
-            "minute-candle-v3",
+            "minute-supertrend-v1",
             True,
         ),
         (
@@ -1863,10 +1879,10 @@ async def test_order_book_entry_reprices_every_ten_minutes_then_uses_market(
         ),
         (
             {"type": "ORDER_FILL", "orderID": "missing-order"},
-            "minute-candle-v3",
+            "minute-supertrend-v1",
             False,
         ),
-        (None, "minute-candle-v3", False),
+        (None, "minute-supertrend-v1", False),
     ],
 )
 async def test_missing_global_signal_pending_order_replacement_requires_confirmed_cancel(

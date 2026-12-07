@@ -2208,7 +2208,7 @@ button:disabled {
 }
 
 .entry-tracking-card--cancelled {
-  border-left-color: var(--terminal-muted);
+  border-left-color: var(--terminal-negative);
 }
 
 .entry-tracking-card--tracking {
@@ -2249,7 +2249,7 @@ button:disabled {
 }
 
 .entry-tracking-card--cancelled .entry-tracking-side {
-  color: var(--terminal-muted);
+  color: var(--terminal-negative);
 }
 
 .entry-tracking-heading {
@@ -2295,6 +2295,12 @@ button:disabled {
 
 .entry-tracking-card--expired .entry-tracking-side::before {
   clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+.entry-tracking-card--cancelled .entry-tracking-side::before {
+  border-radius: 0;
+  background: var(--terminal-negative);
+  clip-path: polygon(15% 0, 85% 0, 100% 50%, 85% 100%, 15% 100%, 0 50%);
 }
 
 .entry-tracking-side--long {
@@ -2352,12 +2358,7 @@ button:disabled {
   vector-effect: non-scaling-stroke;
 }
 
-.entry-tracking-line--best {
-  stroke: var(--terminal-positive);
-  stroke-dasharray: 5 3;
-}
-
-.entry-tracking-line--trigger {
+.entry-tracking-line--supertrend {
   stroke: #fbbf24;
   stroke-dasharray: 2 4;
 }
@@ -2390,10 +2391,6 @@ button:disabled {
   background: var(--terminal-accent);
 }
 
-.entry-tracking-legend i.best {
-  background: var(--terminal-positive);
-}
-
 .entry-tracking-legend .minute-range {
   width: 2px;
   height: 12px;
@@ -2401,8 +2398,10 @@ button:disabled {
   background: var(--terminal-muted);
 }
 
-.entry-tracking-legend i.trigger {
+.entry-tracking-legend i.supertrend {
   background: #fbbf24;
+  border-radius: 0;
+  height: 2px;
 }
 
 .entry-tracking-metrics {

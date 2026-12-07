@@ -8,6 +8,9 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import TypedDict
 
+import pandas as pd
+
+from freqtrade.forex.features import add_supertrend
 from freqtrade.forex.strategy_execution import freqtrade_timeframe
 from freqtrade.forex.supertrend_filter import (
     candle_end_time,
@@ -30,6 +33,11 @@ GLOBAL_SIGNAL_DEFAULTS = {
 GLOBAL_SIGNAL_MIN_ZONE_CANDLES = 1000
 GLOBAL_SIGNAL_MIN_ENTRY_TRACKING_SECONDS = 15
 GLOBAL_SIGNAL_MAX_ENTRY_TRACKING_SECONDS = 3600
+INVERSE_ENTRY_SUPERTREND_ATR_PERIOD = 10
+INVERSE_ENTRY_SUPERTREND_MULTIPLIER = 3.2
+INVERSE_ENTRY_SUPERTREND_MINIMUM_HISTORY_CANDLES = 200
+INVERSE_ENTRY_SUPERTREND_HISTORY_SIZE = 20
+INVERSE_ENTRY_TRACKING_ALGORITHM = "minute-supertrend-v1"
 
 
 class GlobalSignalSettings(TypedDict):
@@ -396,228 +404,6 @@ def _parse_global_signal_quote(bid: object, ask: object) -> tuple[Decimal, Decim
     return bid_price, ask_price
 
 
-def _adaptive_retracement_distance(
-    minute_candles: Sequence[Mapping[str, object]],
-    *,
-    spread: Decimal,
-    pip_size: Decimal,
-) -> Decimal:
-    ranges: list[Decimal] = []
-    for candle in minute_candles[-20:]:
-        try:
-            high = Decimal(str(candle["high"]))
-            low = Decimal(str(candle["low"]))
-        except (KeyError, InvalidOperation, TypeError, ValueError):
-            continue
-        if high.is_finite() and low.is_finite() and high >= low > 0:
-            ranges.append(high - low)
-    if not ranges:
-        raise ValueError("Completed one-minute candle history is unavailable")
-
-    ranges.sort()
-    middle = len(ranges) // 2
-    median_range = (
-        ranges[middle]
-        if len(ranges) % 2
-        else (ranges[middle - 1] + ranges[middle]) / Decimal(2)
-    )
-    return max(median_range, spread, pip_size)
-
-
-def _sharp_trend_entry_trigger(
-    minute_candles: Sequence[Mapping[str, object]],
-    side: str,
-) -> bool:
-    if len(minute_candles) < 23:
-        return False
-
-    baseline_ranges: list[Decimal] = []
-    for candle in minute_candles[-23:-3]:
-        try:
-            high = Decimal(str(candle["high"]))
-            low = Decimal(str(candle["low"]))
-        except (KeyError, InvalidOperation, TypeError, ValueError):
-            continue
-        if high.is_finite() and low.is_finite() and high >= low > 0:
-            baseline_ranges.append(high - low)
-    if len(baseline_ranges) != 20:
-        return False
-
-    recent_candles = minute_candles[-3:]
-    try:
-        first_open = Decimal(str(recent_candles[0]["open"]))
-        last_close = Decimal(str(recent_candles[-1]["close"]))
-    except (KeyError, InvalidOperation, TypeError, ValueError):
-        return False
-    if (
-        not first_open.is_finite()
-        or not last_close.is_finite()
-        or first_open <= 0
-        or last_close <= 0
-    ):
-        return False
-
-    baseline_ranges.sort()
-    median_index = len(baseline_ranges) // 2
-    median_range = (
-        baseline_ranges[median_index]
-        if len(baseline_ranges) % 2
-        else (
-            baseline_ranges[median_index - 1]
-            + baseline_ranges[median_index]
-        ) / Decimal(2)
-    )
-    threshold = median_range * Decimal("1.5")
-    movement = (
-        last_close - first_open
-        if side == "LONG"
-        else first_open - last_close
-    )
-    return median_range > 0 and movement > 0 and movement >= threshold
-
-
-def _minute_extreme_after_start(
-    minute_candles: Sequence[Mapping[str, object]],
-    *,
-    side: str,
-    started_at: datetime,
-) -> tuple[Decimal, datetime] | None:
-    first_full_minute = started_at.replace(second=0, microsecond=0)
-    if first_full_minute < started_at:
-        first_full_minute += timedelta(minutes=1)
-
-    extremes: list[tuple[Decimal, datetime]] = []
-    for candle in minute_candles:
-        candle_time = candle.get("date", candle.get("time"))
-        try:
-            candle_started_at = datetime.fromisoformat(
-                str(candle_time).replace("Z", "+00:00")
-            )
-            candle_high = Decimal(str(candle["high"]))
-            candle_low = Decimal(str(candle["low"]))
-        except (KeyError, InvalidOperation, TypeError, ValueError):
-            continue
-        if (
-            candle_started_at.tzinfo is not None
-            and candle_started_at.astimezone(UTC) >= first_full_minute
-            and candle_high.is_finite()
-            and candle_low.is_finite()
-            and candle_low > 0
-        ):
-            candle_end = candle_started_at.astimezone(UTC) + timedelta(minutes=1)
-            extremes.append((
-                candle_low if side == "LONG" else candle_high,
-                candle_end,
-            ))
-
-    if not extremes:
-        return None
-    return (
-        min(extremes, key=lambda item: item[0])
-        if side == "LONG"
-        else max(extremes, key=lambda item: item[0])
-    )
-
-
-def _minute_structure_break_after_best(
-    minute_candles: Sequence[Mapping[str, object]],
-    *,
-    side: str,
-    best_price_time: datetime,
-) -> bool:
-    parsed_candles: list[tuple[datetime, Decimal, Decimal, Decimal]] = []
-    for candle in minute_candles:
-        candle_time = candle.get("date", candle.get("time"))
-        try:
-            candle_started_at = datetime.fromisoformat(
-                str(candle_time).replace("Z", "+00:00")
-            )
-            candle_high = Decimal(str(candle["high"]))
-            candle_low = Decimal(str(candle["low"]))
-            candle_close = Decimal(str(candle["close"]))
-        except (KeyError, InvalidOperation, TypeError, ValueError):
-            continue
-        if (
-            candle_started_at.tzinfo is not None
-            and candle_high.is_finite()
-            and candle_low.is_finite()
-            and candle_close.is_finite()
-            and candle_low > 0
-        ):
-            parsed_candles.append((
-                candle_started_at.astimezone(UTC),
-                candle_high,
-                candle_low,
-                candle_close,
-            ))
-
-    parsed_candles.sort(key=lambda candle: candle[0])
-    for previous, current in zip(parsed_candles, parsed_candles[1:]):
-        candle_end = current[0] + timedelta(minutes=1)
-        if candle_end <= best_price_time:
-            continue
-        if side == "SHORT" and current[3] < previous[2]:
-            return True
-        if side == "LONG" and current[3] > previous[1]:
-            return True
-    return False
-
-
-def _trailing_entry_levels(
-    *,
-    side: str,
-    current_price: Decimal,
-    current_time: datetime,
-    best_price: Decimal,
-    best_price_time: datetime,
-    minute_candles: Sequence[Mapping[str, object]],
-    started_at: datetime,
-    spread: Decimal,
-    pip_size: Decimal,
-) -> tuple[Decimal, datetime, Decimal, Decimal, bool]:
-    distance = _adaptive_retracement_distance(
-        minute_candles,
-        spread=spread,
-        pip_size=pip_size,
-    )
-    minute_extreme = _minute_extreme_after_start(
-        minute_candles,
-        side=side,
-        started_at=started_at,
-    )
-    candidates = [
-        (best_price, best_price_time),
-        (current_price, current_time),
-    ]
-    if minute_extreme is not None:
-        candidates.append(minute_extreme)
-    best_price, best_price_time = (
-        min(candidates, key=lambda item: item[0])
-        if side == "LONG"
-        else max(candidates, key=lambda item: item[0])
-    )
-    trigger_price = (
-        best_price + distance if side == "LONG" else best_price - distance
-    )
-    price_retraced = (
-        current_price >= trigger_price
-        if side == "LONG"
-        else current_price <= trigger_price
-    )
-    structure_broken = _minute_structure_break_after_best(
-        minute_candles,
-        side=side,
-        best_price_time=best_price_time,
-    )
-    return (
-        best_price,
-        best_price_time,
-        distance,
-        trigger_price,
-        price_retraced and structure_broken,
-    )
-
-
 def _cancel_global_signal_tracking(
     state: dict[str, object],
     now: datetime,
@@ -674,6 +460,7 @@ def _resume_global_signal_tracking(
     side: str,
     signal_time: str,
     settings_key: str,
+    algorithm_version: str,
     pip_size: object | None,
     now: datetime,
 ) -> tuple[
@@ -694,7 +481,7 @@ def _resume_global_signal_tracking(
         raise ValueError("Persisted Global Signal entry state is invalid")
     if state_signal_time != signal_time:
         return {}, None, True
-    if state.get("algorithmVersion") != "minute-candle-v3":
+    if state.get("algorithmVersion") != algorithm_version:
         return {}, None, True
     if status != "tracking":
         return state, None, False
@@ -731,7 +518,7 @@ def advance_global_signal_entry_tracking(
     quote_time: str,
     display_precision: int,
 ) -> tuple[dict[str, object], bool]:
-    """Track entries until an aligned reversal or sharp-move trigger occurs."""
+    """Track a Global Signal entry until one-minute Supertrend confirms or time runs out."""
     _validate_global_signal_tracking_context(
         side=side,
         signal_time=signal_time,
@@ -741,6 +528,14 @@ def advance_global_signal_entry_tracking(
         display_precision=display_precision,
     )
     bid_price, ask_price = _parse_global_signal_quote(bid, ask)
+    if (
+        isinstance(tracking_seconds, bool)
+        or not isinstance(tracking_seconds, int)
+        or tracking_seconds < 60
+        or tracking_seconds > 3600
+        or tracking_seconds % 60 != 0
+    ):
+        raise ValueError("Global Signal entry wait must be an integer from 1 to 60 minutes")
 
     current_price = ask_price if side == "LONG" else bid_price
     state = dict(tracking) if tracking is not None else {}
@@ -752,6 +547,7 @@ def advance_global_signal_entry_tracking(
             side=side,
             signal_time=signal_time,
             settings_key=settings_key,
+            algorithm_version=INVERSE_ENTRY_TRACKING_ALGORITHM,
             pip_size=pip_size,
             now=now,
         )
@@ -785,74 +581,118 @@ def advance_global_signal_entry_tracking(
         ) = tracking_values
         started_at = started_at.astimezone(UTC)
 
-    quote_datetime = datetime.fromisoformat(
-        quote_time.replace("Z", "+00:00")
-    ).astimezone(UTC)
+    candles = pd.DataFrame(minute_candles)
+    required_columns = {"date", "high", "low", "close"}
+    if not required_columns.issubset(candles.columns):
+        raise ValueError("Completed one-minute Supertrend candles are invalid")
+    if "complete" in candles:
+        candles = candles[candles["complete"] != False]  # noqa: E712
+    candles = candles.sort_values("date").reset_index(drop=True)
+    if len(candles) >= INVERSE_ENTRY_SUPERTREND_MINIMUM_HISTORY_CANDLES:
+        add_supertrend(
+            candles,
+            INVERSE_ENTRY_SUPERTREND_ATR_PERIOD,
+            INVERSE_ENTRY_SUPERTREND_MULTIPLIER,
+        )
+    else:
+        candles["supertrend"] = float("nan")
+        candles["st_dir"] = 0
 
-    state["minuteHistory"] = [
-        {
-            "time": str(candle.get("date", candle.get("time", ""))),
-            "high": str(candle.get("high", "")),
-            "low": str(candle.get("low", "")),
-        }
-        for candle in minute_candles[-20:]
-    ]
-    (
-        best_price,
-        best_price_time,
-        distance,
-        trigger_price,
-        pullback_triggered,
-    ) = _trailing_entry_levels(
-        side=side,
-        current_price=current_price,
-        current_time=quote_datetime,
-        best_price=best_price,
-        best_price_time=best_price_time,
-        minute_candles=minute_candles,
-        started_at=started_at,
-        spread=ask_price - bid_price,
-        pip_size=tracker_pip_size,
-    )
-    sharp_triggered = _sharp_trend_entry_trigger(minute_candles, side)
-    triggered = sharp_triggered or pullback_triggered
-    trigger_reason = (
-        "sharp_momentum"
-        if sharp_triggered
-        else "confirmed_pullback"
-        if pullback_triggered
+    minute_history: list[dict[str, str]] = []
+    candle_samples: list[dict[str, str]] = []
+    for candle in candles.tail(INVERSE_ENTRY_SUPERTREND_HISTORY_SIZE).itertuples(
+        index=False
+    ):
+        try:
+            close = Decimal(str(candle.close))
+            line = Decimal(str(candle.supertrend))
+            direction = int(candle.st_dir)
+            high = Decimal(str(candle.high))
+            low = Decimal(str(candle.low))
+        except (AttributeError, InvalidOperation, TypeError, ValueError):
+            continue
+        if not close.is_finite() or close <= 0 or not high.is_finite() or not low.is_finite():
+            continue
+        line_value = line if line.is_finite() else None
+        candle_side = "LONG" if direction > 0 else "SHORT" if direction < 0 else "NEUTRAL"
+        candle_timestamp = pd.Timestamp(candle.date)
+        if candle_timestamp.tzinfo is None:
+            candle_timestamp = candle_timestamp.tz_localize("UTC")
+        else:
+            candle_timestamp = candle_timestamp.tz_convert("UTC")
+        time_value = candle_timestamp.isoformat().replace("+00:00", "Z")
+        minute_history.append({
+            "time": time_value,
+            "high": format(high, "f"),
+            "low": format(low, "f"),
+            "close": format(close, "f"),
+            "supertrend": format(line_value, "f") if line_value is not None else "",
+            "side": candle_side,
+        })
+        candle_samples.append({
+            "time": time_value,
+            "price": format(close, "f"),
+            "bestPrice": format(close, "f"),
+            "triggerPrice": format(line_value if line_value is not None else close, "f"),
+            "supertrend": format(line_value, "f") if line_value is not None else "",
+            "supertrendSide": candle_side,
+        })
+
+    current_supertrend = (
+        minute_history[-1]["supertrend"]
+        if minute_history and minute_history[-1]["supertrend"]
         else None
     )
-    if sharp_triggered:
-        trigger_price = current_price
-
-    samples.append({
-        "time": quote_time,
-        "price": format(current_price, "f"),
-        "bestPrice": format(best_price, "f"),
-        "triggerPrice": format(trigger_price, "f"),
-        "adaptiveDistance": format(distance, "f"),
-    })
+    supertrend_side = minute_history[-1]["side"] if minute_history else "NEUTRAL"
+    expires_at = started_at + timedelta(seconds=tracking_seconds)
+    triggered = (
+        current_supertrend is not None
+        and supertrend_side == side
+        and now.astimezone(UTC) <= expires_at
+    )
+    expired = not triggered and now.astimezone(UTC) >= expires_at
+    if candle_samples:
+        existing_sample_times = {sample["time"] for sample in samples}
+        samples.extend(
+            sample for sample in candle_samples
+            if sample["time"] not in existing_sample_times
+        )
+    latest_line = (
+        Decimal(current_supertrend)
+        if current_supertrend is not None
+        else current_price
+    )
+    if minute_history:
+        latest_time = minute_history[-1]["time"]
+        best_price_time = datetime.fromisoformat(
+            latest_time.replace("Z", "+00:00")
+        ).astimezone(UTC)
     state.update({
         "side": side,
         "signalTime": signal_time,
-        "status": "triggered" if triggered else "tracking",
+        "status": "triggered" if triggered else "expired" if expired else "tracking",
         "startedAt": started_at.isoformat(),
+        "expiresAt": expires_at.isoformat(),
+        "trackingSeconds": tracking_seconds,
         "bestPriceTime": best_price_time.isoformat(),
         "quoteTime": quote_time,
         "currentPrice": format(current_price, "f"),
-        "bestPrice": format(best_price, "f"),
+        "bestPrice": format(current_price, "f"),
         "bestPriceTime": best_price_time.isoformat(),
-        "triggerPrice": format(trigger_price, "f"),
-        "adaptiveDistance": format(distance, "f"),
+        "triggerPrice": format(latest_line, "f"),
+        "currentSupertrend": current_supertrend,
+        "supertrendSide": supertrend_side,
+        "supertrendAtrPeriod": INVERSE_ENTRY_SUPERTREND_ATR_PERIOD,
+        "supertrendMultiplier": INVERSE_ENTRY_SUPERTREND_MULTIPLIER,
         "pipSize": format(tracker_pip_size, "f"),
         "displayPrecision": display_precision,
-        "algorithmVersion": "minute-candle-v3",
+        "algorithmVersion": INVERSE_ENTRY_TRACKING_ALGORITHM,
         "settingsKey": settings_key,
-        "entryTrigger": trigger_reason,
+        "entryTrigger": "supertrend_1m" if triggered else None,
+        "minuteHistory": minute_history,
         "samples": samples[-256:],
     })
-    if triggered:
+    if triggered or expired:
         state["completedAt"] = now.astimezone(UTC).isoformat()
     return state, triggered
 

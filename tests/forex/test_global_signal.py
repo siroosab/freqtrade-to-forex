@@ -296,371 +296,164 @@ def test_global_signal_ema_band_requires_seven_completed_daily_candles() -> None
         )
 
 
-def _minute_history(start: str = "2026-10-13T11:40:00Z") -> list[dict[str, str]]:
-    start_time = datetime.fromisoformat(start.replace("Z", "+00:00"))
+def _minute_history(count: int = 220) -> list[dict[str, object]]:
+    start = datetime(2026, 10, 13, 8, 0, tzinfo=UTC)
     return [
         {
-            "date": (start_time + timedelta(minutes=index)).isoformat(),
+            "date": (start + timedelta(minutes=index)).isoformat(),
             "open": "1.1000",
             "high": "1.1002",
             "low": "1.0998",
             "close": "1.1000",
+            "complete": True,
         }
-        for index in range(20)
+        for index in range(count)
     ]
 
 
-def test_short_trailing_requires_full_retracement_and_a_later_m1_low_break() -> None:
+def test_inverse_entry_waits_for_matching_completed_one_minute_supertrend(monkeypatch) -> None:
+    direction = -1
+
+    def set_supertrend(candles, atr_period, multiplier):
+        assert atr_period == 10
+        assert multiplier == 3.2
+        candles["supertrend"] = 1.0995
+        candles["st_dir"] = direction
+        return candles
+
+    monkeypatch.setattr("freqtrade.forex.global_signal.add_supertrend", set_supertrend)
     now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
-    history = _minute_history()
     tracking, triggered = advance_global_signal_entry_tracking(
         None,
-        side="SHORT",
+        side="LONG",
         signal_time="2026-10-13T11:45:00Z",
         bid="1.1000",
-        ask="1.1001",
-        pip_size="0.0001",
-        minute_candles=history,
-        tracking_seconds=300,
-        settings_key="M15|H1|normal|10|trailing|300|minute-candle-v1",
-        now=now,
-        quote_time="2026-10-13T12:00:00Z",
-        display_precision=5,
-    )
-    assert not triggered
-
-    tracking, triggered = advance_global_signal_entry_tracking(
-        tracking,
-        side="SHORT",
-        signal_time="2026-10-13T11:45:00Z",
-        bid="1.1020",
-        ask="1.1021",
-        pip_size=None,
-        minute_candles=[
-            *history,
-            {
-                "date": "2026-10-13T12:00:00Z",
-                "high": "1.1018",
-                "low": "1.1017",
-                "close": "1.1018",
-            },
-        ],
-        tracking_seconds=300,
-        settings_key="M15|H1|normal|10|trailing|300|minute-candle-v1",
-        now=now + timedelta(minutes=1, seconds=15),
-        quote_time="2026-10-13T12:01:15Z",
-        display_precision=5,
-    )
-    assert not triggered
-
-    tracking, triggered = advance_global_signal_entry_tracking(
-        tracking,
-        side="SHORT",
-        signal_time="2026-10-13T11:45:00Z",
-        bid="1.1015",
-        ask="1.1016",
-        pip_size=None,
-        minute_candles=[
-            *history,
-            {
-                "date": "2026-10-13T12:00:00Z",
-                "high": "1.1018",
-                "low": "1.1018",
-                "close": "1.1018",
-            },
-            {
-                "date": "2026-10-13T12:01:00Z",
-                "high": "1.1020",
-                "low": "1.1019",
-                "close": "1.1019",
-            },
-        ],
-        tracking_seconds=300,
-        settings_key="M15|H1|normal|10|trailing|300|minute-candle-v1",
-        now=now + timedelta(minutes=2, seconds=15),
-        quote_time="2026-10-13T12:02:15Z",
-        display_precision=5,
-    )
-    assert not triggered
-    assert tracking["adaptiveDistance"] == "0.0004"
-
-    tracking, triggered = advance_global_signal_entry_tracking(
-        tracking,
-        side="SHORT",
-        signal_time="2026-10-13T11:45:00Z",
-        bid="1.1015",
-        ask="1.1016",
-        pip_size=None,
-        minute_candles=[
-            *history,
-            {
-                "date": "2026-10-13T12:00:00Z",
-                "high": "1.1018",
-                "low": "1.1018",
-                "close": "1.1018",
-            },
-            {
-                "date": "2026-10-13T12:01:00Z",
-                "high": "1.1020",
-                "low": "1.1019",
-                "close": "1.1019",
-            },
-            {
-                "date": "2026-10-13T12:02:00Z",
-                "high": "1.1018",
-                "low": "1.1014",
-                "close": "1.1015",
-            },
-        ],
-        tracking_seconds=300,
-        settings_key="M15|H1|normal|10|trailing|300|minute-candle-v1",
-        now=now + timedelta(minutes=3, seconds=15),
-        quote_time="2026-10-13T12:03:15Z",
-        display_precision=5,
-    )
-
-    assert triggered
-    assert tracking["bestPrice"] == "1.1020"
-    assert tracking["adaptiveDistance"] == "0.0004"
-
-
-def test_long_trailing_requires_full_retracement_and_a_later_m1_high_break() -> None:
-    now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
-    history = _minute_history()
-    tracking, triggered = advance_global_signal_entry_tracking(
-        None,
-        side="LONG",
-        signal_time="2026-10-13T11:45:00Z",
-        bid="1.1001",
-        ask="1.1002",
-        pip_size="0.0001",
-        minute_candles=history,
-        tracking_seconds=300,
-        settings_key="M15|H1|normal|10|trailing|300|minute-candle-v1",
-        now=now,
-        quote_time="2026-10-13T12:00:00Z",
-        display_precision=5,
-    )
-    assert not triggered
-
-    tracking, triggered = advance_global_signal_entry_tracking(
-        tracking,
-        side="LONG",
-        signal_time="2026-10-13T11:45:00Z",
-        bid="1.0989",
-        ask="1.0990",
-        pip_size=None,
-        minute_candles=[
-            *history,
-            {
-                "date": "2026-10-13T12:00:00Z",
-                "high": "1.1002",
-                "low": "1.0995",
-                "close": "1.0997",
-            },
-        ],
-        tracking_seconds=300,
-        settings_key="M15|H1|normal|10|trailing|300|minute-candle-v1",
-        now=now + timedelta(minutes=1, seconds=15),
-        quote_time="2026-10-13T12:01:15Z",
-        display_precision=5,
-    )
-    assert not triggered
-
-    tracking, triggered = advance_global_signal_entry_tracking(
-        tracking,
-        side="LONG",
-        signal_time="2026-10-13T11:45:00Z",
-        bid="1.0994",
-        ask="1.0995",
-        pip_size=None,
-        minute_candles=[
-            *history,
-            {
-                "date": "2026-10-13T12:00:00Z",
-                "high": "1.1002",
-                "low": "1.0995",
-                "close": "1.0997",
-            },
-            {
-                "date": "2026-10-13T12:01:00Z",
-                "high": "1.1000",
-                "low": "1.0992",
-                "close": "1.0999",
-            },
-        ],
-        tracking_seconds=300,
-        settings_key="M15|H1|normal|10|trailing|300|minute-candle-v1",
-        now=now + timedelta(minutes=2, seconds=15),
-        quote_time="2026-10-13T12:02:15Z",
-        display_precision=5,
-    )
-    assert not triggered
-
-    tracking, triggered = advance_global_signal_entry_tracking(
-        tracking,
-        side="LONG",
-        signal_time="2026-10-13T11:45:00Z",
-        bid="1.0993",
-        ask="1.0994",
-        pip_size=None,
-        minute_candles=[
-            *history,
-            {
-                "date": "2026-10-13T12:00:00Z",
-                "high": "1.1002",
-                "low": "1.0995",
-                "close": "1.0997",
-            },
-            {
-                "date": "2026-10-13T12:01:00Z",
-                "high": "1.1000",
-                "low": "1.0992",
-                "close": "1.0999",
-            },
-            {
-                "date": "2026-10-13T12:02:00Z",
-                "high": "1.1003",
-                "low": "1.0991",
-                "close": "1.1003",
-            },
-        ],
-        tracking_seconds=300,
-        settings_key="M15|H1|normal|10|trailing|300|minute-candle-v1",
-        now=now + timedelta(minutes=3, seconds=15),
-        quote_time="2026-10-13T12:03:15Z",
-        display_precision=5,
-    )
-
-    assert triggered
-    assert tracking["bestPrice"] == "1.0990"
-    assert tracking["adaptiveDistance"] == "0.0004"
-
-
-def test_long_trailing_entry_waits_for_confirmed_upward_reversal() -> None:
-    now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
-    tracking, triggered = advance_global_signal_entry_tracking(
-        None,
-        side="LONG",
-        signal_time="2026-10-13T11:45:00Z",
-        bid="1.1001",
         ask="1.1002",
         pip_size="0.0001",
         minute_candles=_minute_history(),
-        tracking_seconds=180,
-        settings_key="M15|H1|signal|10|trailing|180|minute-candle-v1",
+        tracking_seconds=900,
+        settings_key="global|15|minute-supertrend-v1",
         now=now,
-        quote_time="2026-10-13T12:00:00Z",
-        display_precision=5,
-    )
-    assert not triggered
-    assert tracking["bestPrice"] == "1.1002"
-    assert tracking["triggerPrice"] == "1.1006"
-    assert tracking["adaptiveDistance"] == "0.0004"
-
-    tracking, triggered = advance_global_signal_entry_tracking(
-        tracking,
-        side="LONG",
-        signal_time="2026-10-13T11:45:00Z",
-        bid="1.1002",
-        ask="1.1003",
-        pip_size=None,
-        minute_candles=_minute_history(),
-        tracking_seconds=180,
-        settings_key="M15|H1|signal|10|trailing|180|minute-candle-v1",
-        now=now + timedelta(seconds=15),
-        quote_time="2026-10-13T12:00:15Z",
+        quote_time=now.isoformat(),
         display_precision=5,
     )
 
     assert not triggered
     assert tracking["status"] == "tracking"
-    assert tracking["currentPrice"] == "1.1003"
+    assert tracking["supertrendSide"] == "SHORT"
+    assert tracking["trackingSeconds"] == 900
+    assert tracking["expiresAt"] == "2026-10-13T12:15:00+00:00"
+    assert tracking["samples"][-1]["supertrend"] == "1.0995"
+
+    direction = 1
+    tracking, triggered = advance_global_signal_entry_tracking(
+        tracking,
+        side="LONG",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1001",
+        ask="1.1003",
+        pip_size=None,
+        minute_candles=_minute_history(),
+        tracking_seconds=900,
+        settings_key="global|15|minute-supertrend-v1",
+        now=now + timedelta(minutes=1),
+        quote_time="2026-10-13T12:01:00Z",
+        display_precision=5,
+    )
+
+    assert triggered
+    assert tracking["status"] == "triggered"
+    assert tracking["entryTrigger"] == "supertrend_1m"
+    assert tracking["supertrendSide"] == "LONG"
 
 
-def test_short_trailing_entry_ignores_a_shallow_pullback() -> None:
+def test_inverse_entry_wait_ends_without_supertrend_confirmation(monkeypatch) -> None:
+    def set_supertrend(candles, atr_period, multiplier):
+        del atr_period, multiplier
+        candles["supertrend"] = 1.0995
+        candles["st_dir"] = -1
+        return candles
+
+    monkeypatch.setattr("freqtrade.forex.global_signal.add_supertrend", set_supertrend)
     now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
     tracking, triggered = advance_global_signal_entry_tracking(
         None,
-        side="SHORT",
+        side="LONG",
         signal_time="2026-10-13T11:45:00Z",
         bid="1.1000",
-        ask="1.1001",
-        pip_size=Decimal("0.0001"),
+        ask="1.1002",
+        pip_size="0.0001",
         minute_candles=_minute_history(),
-        tracking_seconds=180,
-        settings_key="M15|H1|normal|10|trailing|180|minute-candle-v1",
+        tracking_seconds=900,
+        settings_key="global|15|minute-supertrend-v1",
         now=now,
-        quote_time="2026-10-13T12:00:00Z",
+        quote_time=now.isoformat(),
         display_precision=5,
     )
     assert not triggered
 
-    tracking, triggered = advance_global_signal_entry_tracking(
+    ended, triggered = advance_global_signal_entry_tracking(
         tracking,
-        side="SHORT",
+        side="LONG",
         signal_time="2026-10-13T11:45:00Z",
-        bid="1.0999",
-        ask="1.1000",
+        bid="1.1000",
+        ask="1.1002",
         pip_size=None,
         minute_candles=_minute_history(),
-        tracking_seconds=180,
-        settings_key="M15|H1|normal|10|trailing|180|minute-candle-v1",
-        now=now + timedelta(seconds=15),
-        quote_time="2026-10-13T12:00:15Z",
+        tracking_seconds=900,
+        settings_key="global|15|minute-supertrend-v1",
+        now=now + timedelta(minutes=15),
+        quote_time="2026-10-13T12:15:00Z",
         display_precision=5,
     )
 
     assert not triggered
-    assert tracking["bestPrice"] == "1.1000"
-    assert tracking["triggerPrice"] == "1.0996"
-    assert tracking["adaptiveDistance"] == "0.0004"
+    assert ended["status"] == "expired"
+    assert ended["completedAt"] == "2026-10-13T12:15:00+00:00"
 
 
-def test_trailing_entry_uses_completed_minute_extreme_and_robust_distance() -> None:
+def test_inverse_entry_settings_change_rejects_the_active_tracker(monkeypatch) -> None:
+    def set_supertrend(candles, atr_period, multiplier):
+        del atr_period, multiplier
+        candles["supertrend"] = 1.0995
+        candles["st_dir"] = -1
+        return candles
+
+    monkeypatch.setattr("freqtrade.forex.global_signal.add_supertrend", set_supertrend)
     now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
     tracking, _ = advance_global_signal_entry_tracking(
         None,
         side="LONG",
         signal_time="2026-10-13T11:45:00Z",
-        bid="1.1001",
+        bid="1.1000",
         ask="1.1002",
         pip_size="0.0001",
         minute_candles=_minute_history(),
-        tracking_seconds=180,
-        settings_key="M15|H1|normal|10|trailing|180|minute-candle-v1",
+        tracking_seconds=900,
+        settings_key="global|15|minute-supertrend-v1",
         now=now,
-        quote_time="2026-10-13T12:00:00Z",
+        quote_time=now.isoformat(),
         display_precision=5,
     )
-    minute_candles = [
-        *_minute_history(),
-        {
-            "date": "2026-10-13T12:01:00Z",
-            "high": "1.1005",
-            "low": "1.0990",
-        },
-    ]
 
-    tracking, triggered = advance_global_signal_entry_tracking(
+    rejected, triggered = advance_global_signal_entry_tracking(
         tracking,
         side="LONG",
         signal_time="2026-10-13T11:45:00Z",
-        bid="1.1001",
+        bid="1.1000",
         ask="1.1002",
         pip_size=None,
-        minute_candles=minute_candles,
-        tracking_seconds=180,
-        settings_key="M15|H1|normal|10|trailing|180|minute-candle-v1",
-        now=now + timedelta(minutes=2),
-        quote_time="2026-10-13T12:02:00Z",
+        minute_candles=_minute_history(),
+        tracking_seconds=1800,
+        settings_key="global|30|minute-supertrend-v1",
+        now=now + timedelta(minutes=1),
+        quote_time="2026-10-13T12:01:00Z",
         display_precision=5,
     )
 
     assert not triggered
-    assert tracking["bestPrice"] == "1.0990"
-    assert tracking["adaptiveDistance"] == "0.0004"
-    assert tracking["samples"][-1]["adaptiveDistance"] == "0.0004"
+    assert rejected["status"] == "cancelled"
+    assert rejected["cancelReason"] == "settings_changed"
 
 
 def test_global_signal_ema_band_does_not_use_an_uncompleted_daily_close_early() -> None:
@@ -685,133 +478,3 @@ def test_global_signal_ema_band_does_not_use_an_uncompleted_daily_close_early() 
     )
 
     assert positions == [50, 25]
-
-
-@pytest.mark.parametrize(
-    ("side", "last_close", "bid", "ask", "expected_trigger"),
-    [
-        ("LONG", "1.1006", "1.1007", "1.1008", True),
-        ("LONG", "1.1005", "1.1005", "1.1006", False),
-        ("SHORT", "1.0994", "1.0992", "1.0993", True),
-        ("SHORT", "1.0995", "1.0994", "1.0995", False),
-    ],
-)
-def test_sharp_move_uses_the_three_candle_threshold(
-    side: str,
-    last_close: str,
-    bid: str,
-    ask: str,
-    expected_trigger: bool,
-) -> None:
-    now = datetime(2026, 10, 13, 12, 3, tzinfo=UTC)
-    history = _minute_history()
-    recent = [
-        ("1.1000", "1.1002"),
-        ("1.1002", "1.1004"),
-        ("1.1004", last_close),
-    ]
-    for index, (opening, close) in enumerate(recent, start=20):
-        candle_open = datetime(2026, 10, 13, 12, 0, tzinfo=UTC) + timedelta(
-            minutes=index - 20
-        )
-        history.append({
-            "date": candle_open.isoformat(),
-            "open": opening,
-            "high": max(opening, close),
-            "low": min(opening, close),
-            "close": close,
-        })
-
-    tracking, triggered = advance_global_signal_entry_tracking(
-        None,
-        side=side,
-        signal_time="2026-10-13T11:45:00Z",
-        bid=bid,
-        ask=ask,
-        pip_size="0.0001",
-        minute_candles=history,
-        tracking_seconds=1,
-        settings_key="M15|H1|H4|normal|10|trailing|minute-candle-v3",
-        now=now,
-        quote_time=now.isoformat(),
-        display_precision=5,
-    )
-
-    assert triggered is expected_trigger
-    assert tracking["status"] == ("triggered" if expected_trigger else "tracking")
-    assert tracking.get("entryTrigger") == (
-        "sharp_momentum" if expected_trigger else None
-    )
-
-
-def test_trailing_entry_keeps_tracking_after_the_old_timeout() -> None:
-    now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
-    tracking, _ = advance_global_signal_entry_tracking(
-        None,
-        side="LONG",
-        signal_time="2026-10-13T11:45:00Z",
-        bid="1.1000",
-        ask="1.1002",
-        pip_size="0.0001",
-        minute_candles=_minute_history(),
-        tracking_seconds=180,
-        settings_key="M15|H1|normal|10|trailing|180|minute-candle-v1",
-        now=now,
-        quote_time="2026-10-13T12:00:00Z",
-        display_precision=5,
-    )
-
-    still_tracking, triggered = advance_global_signal_entry_tracking(
-        tracking,
-        side="LONG",
-        signal_time="2026-10-13T11:45:00Z",
-        bid="1.1000",
-        ask="1.1002",
-        pip_size=None,
-        minute_candles=_minute_history(),
-        tracking_seconds=180,
-        settings_key="M15|H1|normal|10|trailing|180|minute-candle-v1",
-        now=now + timedelta(days=2),
-        quote_time="2026-10-15T12:00:00Z",
-        display_precision=5,
-    )
-    assert not triggered
-    assert still_tracking["status"] == "tracking"
-    assert still_tracking["startedAt"] == tracking["startedAt"]
-    assert "expiresAt" not in still_tracking
-
-    cancelled, triggered = advance_global_signal_entry_tracking(
-        tracking,
-        side="LONG",
-        signal_time="2026-10-13T11:45:00Z",
-        bid="1.1000",
-        ask="1.1002",
-        pip_size=None,
-        minute_candles=_minute_history(),
-        tracking_seconds=180,
-        settings_key="M15|H1|normal|10|trailing|180|minute-candle-v1|changed",
-        now=now + timedelta(seconds=15),
-        quote_time="2026-10-13T12:00:15Z",
-        display_precision=5,
-    )
-    assert not triggered
-    assert cancelled["status"] == "cancelled"
-    assert cancelled["cancelReason"] == "settings_changed"
-
-    changed_filter, triggered = advance_global_signal_entry_tracking(
-        tracking,
-        side="LONG",
-        signal_time="2026-10-13T11:45:00Z",
-        bid="1.1000",
-        ask="1.1002",
-        pip_size=None,
-        minute_candles=_minute_history(),
-        tracking_seconds=180,
-        settings_key="M30|H1|normal|10|trailing|180|minute-candle-v1",
-        now=now + timedelta(seconds=15),
-        quote_time="2026-10-13T12:00:15Z",
-        display_precision=5,
-    )
-    assert not triggered
-    assert changed_filter["status"] == "cancelled"
-    assert changed_filter["cancelReason"] == "settings_changed"

@@ -63,7 +63,7 @@ export type SupertrendAnalysis = {
     endTime: string
   }>
 }
-export type PortfolioRiskConfig = { maxOpenTrades: number; maxDrawdownPercent: number; dailyLossLimitPercent: number; maxMarginUsagePercent: number; maxAccountExposurePercent: number; entryPriceSource: 'market' | 'order_book' | 'order_book_level'; orderBookLevel: number; trailingActivationOffsetPips: string; trailingGapPips: string; trailingTimeCycleMinutes: number; trailingParameterMode: 'manual' | 'automatic'; trailingProfitBufferPips: string; trailingTimeCycleHours: number | string; globalStopLossEnabled: boolean; globalStopLossMode: 'off' | 'fixed_pips' | 'daily_volatility'; globalStopLossPips: string; highRiskFilterEnabled: boolean; maxAggregateStopRiskPercent: string; cancelCorrelatedOrdersOnFill: boolean; stopped: boolean; stopReason: string | null; emailSummaryEnabled: boolean }
+export type PortfolioRiskConfig = { maxOpenTrades: number; maxDrawdownPercent: number; dailyLossLimitPercent: number; maxMarginUsagePercent: number; maxAccountExposurePercent: number; entryPriceSource: 'market' | 'order_book' | 'order_book_level'; orderBookLevel: number; inverseTrailingEntryEnabled: boolean; inverseTrailingEntryWaitMinutes: number; trailingActivationOffsetPips: string; trailingGapPips: string; trailingTimeCycleMinutes: number; trailingParameterMode: 'manual' | 'automatic'; trailingProfitBufferPips: string; trailingTimeCycleHours: number | string; globalStopLossEnabled: boolean; globalStopLossMode: 'off' | 'fixed_pips' | 'daily_volatility'; globalStopLossPips: string; highRiskFilterEnabled: boolean; maxAggregateStopRiskPercent: string; cancelCorrelatedOrdersOnFill: boolean; stopped: boolean; stopReason: string | null; emailSummaryEnabled: boolean }
 export type PortfolioRiskSummary = RiskSummary & { config: PortfolioRiskConfig }
 export type AggregateStopRiskSummary = {
   riskAmount: string | null
@@ -727,19 +727,26 @@ export type GlobalSignalEntryTracking = {
   displayPrecision: number
   trackingSeconds?: number
   adaptiveDistance?: string
-  entryTrigger?: 'sharp_momentum' | 'confirmed_pullback'
+  currentSupertrend?: string | null
+  supertrendSide?: 'LONG' | 'SHORT' | 'NEUTRAL'
+  supertrendAtrPeriod?: number
+  supertrendMultiplier?: number
+  entryTrigger?: 'sharp_momentum' | 'confirmed_pullback' | 'supertrend_1m'
+  entryOrderStatus?: string
   algorithmVersion?: string
   replacementRequested?: boolean
   replacementCount?: number
   fallbackEntryAttempted?: boolean
   cancelReason?: string
-  minuteHistory?: Array<{ time: string; high: string; low: string }>
+  minuteHistory?: Array<{ time: string; high: string; low: string; close?: string; supertrend?: string; side?: string }>
   samples: Array<{
     time: string
     price: string
     bestPrice: string
     triggerPrice: string
     adaptiveDistance?: string
+    supertrend?: string
+    supertrendSide?: string
   }>
 }
 

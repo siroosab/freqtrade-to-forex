@@ -1685,6 +1685,51 @@ def test_portfolio_trailing_time_cycle_defaults_saves_and_persists(tmp_path, mon
     assert restored.json()["trailingGapPips"] == "3"
 
 
+def test_inverse_trailing_entry_is_account_wide_and_has_a_fifteen_minute_default(
+    tmp_path,
+    monkeypatch,
+):
+    portfolio_risk_path = tmp_path / "portfolio-risk-inverse-entry.json"
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(portfolio_risk_path))
+
+    with TestClient(create_app(tmp_path / "inverse-entry-config.sqlite")) as client:
+        headers = _auth_headers(client)
+        default = client.get("/api/v1/account/risk/portfolio/config")
+        saved = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            headers=headers,
+            json={
+                "inverseTrailingEntryEnabled": False,
+                "inverseTrailingEntryWaitMinutes": 30,
+            },
+        )
+        invalid_enabled = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            headers=headers,
+            json={"inverseTrailingEntryEnabled": "true"},
+        )
+        invalid_wait = client.post(
+            "/api/v1/account/risk/portfolio/config",
+            headers=headers,
+            json={"inverseTrailingEntryWaitMinutes": 0},
+        )
+
+    with TestClient(create_app(tmp_path / "inverse-entry-config-restarted.sqlite")) as restarted:
+        restored = restarted.get("/api/v1/account/risk/portfolio/config")
+
+    assert default.status_code == 200
+    assert default.json()["inverseTrailingEntryEnabled"] is True
+    assert default.json()["inverseTrailingEntryWaitMinutes"] == 15
+    assert saved.status_code == 200
+    assert saved.json()["inverseTrailingEntryEnabled"] is False
+    assert saved.json()["inverseTrailingEntryWaitMinutes"] == 30
+    assert invalid_enabled.status_code == 400
+    assert invalid_wait.status_code == 400
+    assert restored.status_code == 200
+    assert restored.json()["inverseTrailingEntryEnabled"] is False
+    assert restored.json()["inverseTrailingEntryWaitMinutes"] == 30
+
+
 def test_legacy_portfolio_trailing_settings_migrate_to_cycle_minutes(tmp_path, monkeypatch):
     risk_path = tmp_path / "legacy-portfolio-risk.json"
     risk_path.write_text(

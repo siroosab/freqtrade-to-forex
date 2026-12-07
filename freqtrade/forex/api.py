@@ -2167,6 +2167,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 }]
             if not instruments:
                 return []
+            inverse_entry_enabled = portfolio_settings["inverseTrailingEntryEnabled"]
+            inverse_entry_wait = portfolio_settings["inverseTrailingEntryWaitMinutes"]
+            if not isinstance(inverse_entry_enabled, bool) or (
+                isinstance(inverse_entry_wait, bool)
+                or not isinstance(inverse_entry_wait, int)
+            ):
+                raise HTTPException(
+                    status_code=500,
+                    detail="Saved account-wide inverse trailing entry settings are invalid",
+                )
             executor = OandaAutoStrategyExecutor(
                 client,
                 settings,
@@ -2182,6 +2192,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 pre_close_protection_enabled=state.get("preCloseProtectionEnabled") is True,
                 entry_price_source=str(portfolio_settings["entryPriceSource"]),
                 order_book_level=int(portfolio_settings["orderBookLevel"]),
+                inverse_trailing_entry_enabled=inverse_entry_enabled,
+                inverse_trailing_entry_wait_minutes=inverse_entry_wait,
             )
             results = await executor.run_cycle()
             if portfolio_settings["cancelCorrelatedOrdersOnFill"]:
@@ -3896,6 +3908,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "maxAccountExposurePercent": 80.0,
             "entryPriceSource": "order_book",
             "orderBookLevel": 1,
+            "inverseTrailingEntryEnabled": True,
+            "inverseTrailingEntryWaitMinutes": 15,
             "stopped": False,
             "stopReason": None,
             "emailSummaryEnabled": True,
@@ -4093,6 +4107,34 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 status_code=500,
                 detail="Saved account-wide entry price source is invalid",
             )
+        if not isinstance(merged["inverseTrailingEntryEnabled"], bool):
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide inverse trailing entry setting is invalid",
+            )
+        try:
+            inverse_entry_wait_minutes = Decimal(
+                str(merged["inverseTrailingEntryWaitMinutes"])
+            )
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide inverse entry wait must be a whole number of minutes",
+            ) from exc
+        if (
+            not inverse_entry_wait_minutes.is_finite()
+            or inverse_entry_wait_minutes
+            != inverse_entry_wait_minutes.to_integral_value()
+            or inverse_entry_wait_minutes < 1
+            or inverse_entry_wait_minutes > 60
+        ):
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide inverse entry wait must be between 1 and 60 minutes",
+            )
+        merged["inverseTrailingEntryWaitMinutes"] = int(
+            inverse_entry_wait_minutes
+        )
         try:
             order_book_level = Decimal(str(merged["orderBookLevel"]))
         except (InvalidOperation, TypeError, ValueError) as exc:
@@ -4330,6 +4372,36 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     detail="entryPriceSource must be 'market', 'order_book', or 'order_book_level'",
                 )
             candidate["entryPriceSource"] = source
+        if "inverseTrailingEntryEnabled" in payload:
+            if not isinstance(payload["inverseTrailingEntryEnabled"], bool):
+                raise HTTPException(
+                    status_code=400,
+                    detail="inverseTrailingEntryEnabled must be a boolean",
+                )
+            candidate["inverseTrailingEntryEnabled"] = payload[
+                "inverseTrailingEntryEnabled"
+            ]
+        if "inverseTrailingEntryWaitMinutes" in payload:
+            try:
+                wait_minutes = Decimal(
+                    str(payload["inverseTrailingEntryWaitMinutes"])
+                )
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="inverseTrailingEntryWaitMinutes must be a whole number from 1 to 60",
+                ) from exc
+            if (
+                not wait_minutes.is_finite()
+                or wait_minutes != wait_minutes.to_integral_value()
+                or wait_minutes < 1
+                or wait_minutes > 60
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="inverseTrailingEntryWaitMinutes must be between 1 and 60",
+                )
+            candidate["inverseTrailingEntryWaitMinutes"] = int(wait_minutes)
         if "orderBookLevel" in payload:
             try:
                 level = Decimal(str(payload["orderBookLevel"]))
