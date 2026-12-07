@@ -149,6 +149,9 @@ export type TrailingManagementStatus = {
     | 'loss_waiting_reversal'
     | 'loss_limit_exceeded'
     | 'loss_reversal_pending'
+    | 'virtual_stop_waiting'
+    | 'virtual_stop_trailing_pending'
+    | 'virtual_stop_trailing_active'
     | 'peak_profit_trailing_active'
     | 'peak_profit_already_protected'
     | 'peak_profit_closed'
@@ -180,10 +183,15 @@ export type TrailingManagementStatus = {
   maximumLossPips?: string
   trailingActive?: boolean
   stopLossPrice?: string | null
+  virtualStopPrice?: string | null
+  virtualStopActivated?: boolean
+  virtualStopDynamic?: boolean
+  virtualStopRefreshed?: boolean
+  emergencyStopPrice?: string | null
   updatedAt?: string
   error?: string
 }
-export type BrokerTrade = { id: string; symbol: string; side: 'BUY' | 'SELL'; units: string; entryPrice: string; currentPrice: string | null; exitPrice: string | null; stopLoss: string | null; stopLossType?: 'fixed' | 'trailing' | 'none'; stopLossExtended?: boolean; trailingStopDistance?: string | null; trailingManagement?: TrailingManagementStatus; trailingProfile?: { mode: 'automatic' | 'manual'; status: 'ready' | 'pending' | 'unavailable'; cycleMinutes: number | null; activationOffsetPips: string | null; initialGapPips: string | null }; takeProfit: string | null; pnl: string; financing?: string | null; trailingRecovery?: TrailingRecoveryStatus; openedAt: string | null; closedAt: string | null; status: 'open' | 'closed'; manual: boolean; source: string; clientOrderId: string | null; entrySignalSource?: string | null; entrySignalTimeframe?: string | null; fastTradeActive?: boolean; fastTradeDueAt?: string | null }
+export type BrokerTrade = { id: string; symbol: string; side: 'BUY' | 'SELL'; units: string; entryPrice: string; currentPrice: string | null; exitPrice: string | null; stopLoss: string | null; stopLossType?: 'fixed' | 'trailing' | 'none'; stopLossExtended?: boolean; virtualStopPrice?: string; virtualStopActivated?: boolean; virtualStopDynamic?: boolean; virtualStopRefreshed?: boolean; emergencyStopPrice?: string | null; trailingStopDistance?: string | null; trailingManagement?: TrailingManagementStatus; trailingProfile?: { mode: 'automatic' | 'manual'; status: 'ready' | 'pending' | 'unavailable'; cycleMinutes: number | null; activationOffsetPips: string | null; initialGapPips: string | null }; takeProfit: string | null; pnl: string; financing?: string | null; trailingRecovery?: TrailingRecoveryStatus; openedAt: string | null; closedAt: string | null; status: 'open' | 'closed'; manual: boolean; source: string; clientOrderId: string | null; entrySignalSource?: string | null; entrySignalTimeframe?: string | null; fastTradeActive?: boolean; fastTradeDueAt?: string | null }
 export type TradePriceHistory = {
   pair: string
   granularity: string
@@ -1351,7 +1359,7 @@ export async function startTrailingRecovery(tradeId: string) {
 
 export async function modifyManualPosition(
   tradeId: string,
-  prices: { stopLoss: string; takeProfit: string; trailingStopLossDistance?: string | null },
+  prices: { stopLoss: string; takeProfit: string },
 ) {
   const response = await fetch(buildApiUrl(`/api/v1/positions/${encodeURIComponent(tradeId)}/modify`), {
     method: 'POST',
@@ -1359,7 +1367,6 @@ export async function modifyManualPosition(
     body: JSON.stringify({
       stopLoss: prices.stopLoss || null,
       takeProfit: prices.takeProfit || null,
-      trailingStopLossDistance: prices.trailingStopLossDistance || null,
     }),
   })
   if (!response.ok) {
@@ -1386,7 +1393,7 @@ async function brokerAction<T>(path: string, payload: Record<string, string | nu
 
 export function applyBrokerRiskProtection(
   tradeId: string,
-  payload: Partial<{ stopLoss: string; takeProfit: string; trailingStopLossDistance: string }>,
+  payload: Partial<{ stopLoss: string; takeProfit: string }>,
 ) {
   return brokerAction<{ status: string; tradeId: string; transactionId?: string }>(
     `/api/v1/positions/${encodeURIComponent(tradeId)}/risk-protection`,

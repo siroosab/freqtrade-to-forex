@@ -407,8 +407,8 @@ def test_legacy_global_stop_loss_distance_of_50_pips_is_preserved(
             "1.1000",
             "1.1002",
             "50",
-            "1.09520",
-            "1.10500",
+            "1.08520",
+            "1.11500",
             "1.09800",
         ),
         (
@@ -418,8 +418,8 @@ def test_legacy_global_stop_loss_distance_of_50_pips_is_preserved(
             "20.53894",
             "20.53904",
             "200",
-            "18.539",
-            "22.539",
+            "14.538",
+            "26.540",
             "20.500",
         ),
     ],
@@ -538,7 +538,8 @@ def test_global_stop_loss_is_attached_to_new_manual_market_orders(
     assert per_trade.status_code == 200, per_trade.text
     assert submitted_orders[0]["stop_loss_price"] == buy_stop
     assert submitted_orders[1]["stop_loss_price"] == sell_stop
-    assert submitted_orders[2]["stop_loss_price"] == manual_stop
+    expected_manual_emergency = "1.09360" if instrument == "EUR_USD" else "20.421"
+    assert submitted_orders[2]["stop_loss_price"] == expected_manual_emergency
 
 
 def test_average_order_cleanup_guides_when_oanda_is_not_configured(
@@ -665,6 +666,10 @@ class FakeOandaClient:
                 "timeInForce": "GTC",
                 "price": kwargs["take_profit_price"],
             }
+        if kwargs.get("trade_client_extensions") is not None:
+            replacement_order["tradeClientExtensions"] = kwargs[
+                "trade_client_extensions"
+            ]
         self.pending_orders = [
             replacement_order if str(order.get("id")) == order_id else order
             for order in self.pending_orders
@@ -1485,7 +1490,8 @@ async def test_auto_executor_blocks_entry_at_the_order_submission_boundary(
 
     async def protected_order_size(*args, **kwargs):
         del args, kwargs
-        return Decimal("1.09"), None, 100
+        metadata = (await client.get_instruments(("EUR_USD",)))[0]
+        return Decimal("1.09"), None, 100, Decimal("1.1"), metadata
 
     monkeypatch.setattr("freqtrade.forex.auto_execution.datetime", FrozenDateTime)
     monkeypatch.setattr(executor, "_protected_order_size", protected_order_size)
@@ -1700,12 +1706,16 @@ async def test_approved_long_and_short_signals_submit_signed_protected_oanda_ord
     assert results[0]["signalPrice"] == str(_candles(direction)[-1].close)
     assert datetime.fromisoformat(str(results[0]["generatedAt"])).tzinfo is not None
     assert client.orders[0][0] == ("EUR_USD", expected_units)
-    assert client.orders[0][1]["stop_loss_price"] == ("1.0992" if direction == "long" else "1.1010")
+    assert client.orders[0][1]["stop_loss_price"] == (
+        "1.09720" if direction == "long" else "1.10300"
+    )
     assert client.orders[0][1]["take_profit_price"] == (
         "1.1022" if direction == "long" else "1.0980"
     )
     assert client.orders[0][1]["trade_client_extensions"]["tag"] == "auto"
-    assert client.orders[0][1]["trade_client_extensions"]["comment"] == "entry-signal:strategy:M5"
+    assert client.orders[0][1]["trade_client_extensions"]["comment"].startswith(
+        "entry-signal:strategy:M5|vsl1:"
+    )
     assert results[0]["signalSource"] == "strategy"
     assert results[0]["signalTimeframe"] == "M5"
 
@@ -1742,7 +1752,7 @@ async def test_order_book_row_sets_entry_risk_price_for_automatic_orders(
 
     assert results[0]["status"] == "filled"
     assert client.orders[0][1]["price"] == "1.09980"
-    assert client.orders[0][1]["stop_loss_price"] == "1.0988"
+    assert client.orders[0][1]["stop_loss_price"] == "1.09680"
     assert client.orders[0][1]["take_profit_price"] == "1.1018"
 
 
@@ -1833,7 +1843,9 @@ async def test_order_book_entry_reprices_every_ten_minutes_then_uses_market(
     assert initial[0]["status"] == "entry_pending"
     assert initial[0]["row"] == 3
     assert client.orders[0][1]["price"] == "1.09960"
-    assert client.orders[0][1]["trade_client_extensions"]["comment"] == "entry-signal:strategy:M5"
+    assert client.orders[0][1]["trade_client_extensions"]["comment"].startswith(
+        "entry-signal:strategy:M5|vsl1:"
+    )
     assert retries["EUR_USD"]["entrySignalComment"] == "entry-signal:strategy:M5"
 
     current_time += timedelta(minutes=10)
@@ -1857,7 +1869,9 @@ async def test_order_book_entry_reprices_every_ten_minutes_then_uses_market(
     final = await executor.run_cycle()
     assert final[0]["status"] == "filled"
     assert final[0]["finalMarketOrder"] is True
-    assert client.orders[-1][1]["trade_client_extensions"]["comment"] == "entry-signal:strategy:M5"
+    assert client.orders[-1][1]["trade_client_extensions"]["comment"].startswith(
+        "entry-signal:strategy:M5|vsl1:"
+    )
     assert client.cancelled_order_ids == ["row-order-replacement-1-replacement-2"]
     assert len(client.orders) == 2
     assert retries == {}
@@ -1989,8 +2003,8 @@ async def test_setup_risk_fraction_sizes_orders_while_panel_stop_overrides_strat
     results = await executor.run_cycle()
 
     assert results[0]["status"] == "filled"
-    assert client.orders[0][0] == ("EUR_USD", 1000)
-    assert client.orders[0][1]["stop_loss_price"] == "1.0992"
+    assert client.orders[0][0] == ("EUR_USD", 333)
+    assert client.orders[0][1]["stop_loss_price"] == "1.09720"
 
 
 @pytest.mark.asyncio
@@ -2141,7 +2155,7 @@ async def test_automatic_order_prices_protection_from_side_book_vwap(
     result = await executor.run_cycle()
 
     assert result[0]["status"] == "filled"
-    assert client.orders[0][1]["stop_loss_price"] == "1.0998"
+    assert client.orders[0][1]["stop_loss_price"] == "1.09780"
     assert client.orders[0][1]["take_profit_price"] == "1.1028"
 
 
@@ -2176,7 +2190,7 @@ async def test_short_order_protection_uses_bid_book_vwap(
     result = await executor.run_cycle()
 
     assert result[0]["status"] == "filled"
-    assert client.orders[0][1]["stop_loss_price"] == "1.1004"
+    assert client.orders[0][1]["stop_loss_price"] == "1.10240"
     assert client.orders[0][1]["take_profit_price"] == "1.0974"
 
 
@@ -2424,7 +2438,7 @@ async def test_automatic_order_uses_gbp_margin_cap_and_panel_stop_over_strategy_
 
     assert results[0]["status"] == "filled"
     assert client.orders[0][0] == ("EUR_USD", 56)
-    assert client.orders[0][1]["stop_loss_price"] == "1.0992"
+    assert client.orders[0][1]["stop_loss_price"] == "1.09720"
     assert client.orders[0][1]["trailing_stop_loss_distance"] is None
 
 
@@ -2578,7 +2592,7 @@ async def test_approved_optimized_stop_distance_overrides_risk_config(
     results = await executor.run_cycle()
 
     assert results[0]["status"] == "filled"
-    assert Decimal(client.orders[0][1]["stop_loss_price"]) == Decimal("1.0997")
+    assert Decimal(client.orders[0][1]["stop_loss_price"]) == Decimal("1.0987")
 
 
 @pytest.mark.asyncio
@@ -2859,7 +2873,7 @@ async def test_approved_trailing_stop_flag_controls_oanda_order_protection(
     results = await executor.run_cycle()
 
     assert results[0]["status"] == "filled"
-    assert Decimal(client.orders[0][1]["stop_loss_price"]) == Decimal("1.0997")
+    assert Decimal(client.orders[0][1]["stop_loss_price"]) == Decimal("1.0987")
     assert client.orders[0][1]["trailing_stop_loss_distance"] is None
 
 

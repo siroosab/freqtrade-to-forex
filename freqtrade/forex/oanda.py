@@ -774,12 +774,19 @@ class OandaClient:
         units: int | None = None,
         stop_loss_price: str | None = None,
         take_profit_price: str | None = None,
+        trade_client_extensions: dict[str, str] | None = None,
     ) -> OandaOrderActionResult:
         if not order_id:
             raise ValueError("order_id is required")
         if all(
             value is None
-            for value in (price, units, stop_loss_price, take_profit_price)
+            for value in (
+                price,
+                units,
+                stop_loss_price,
+                take_profit_price,
+                trade_client_extensions,
+            )
         ):
             raise ValueError("at least one order field is required")
         order = {
@@ -816,6 +823,8 @@ class OandaClient:
             order["stopLossOnFill"] = {"timeInForce": "GTC", "price": stop_loss_price}
         if take_profit_price is not None:
             order["takeProfitOnFill"] = {"timeInForce": "GTC", "price": take_profit_price}
+        if trade_client_extensions is not None:
+            order["tradeClientExtensions"] = dict(trade_client_extensions)
         payload = await self._request(
             "PUT", f"/v3/accounts/{self.account_id}/orders/{order_id}", json={"order": order}
         )

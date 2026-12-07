@@ -19,9 +19,17 @@ from freqtrade.forex.api import (
     format_hyperopt_report,
 )
 from freqtrade.forex.models import OandaInstrument
+from freqtrade.forex.trailing_manager import virtual_stop_order_comment
 
 
 client = TestClient(app)
+
+
+def _mock_aggregate_risk_assessment(monkeypatch):
+    async def allow_candidate(*_args, **_kwargs):
+        return SimpleNamespace(blocked=False, reason=None)
+
+    monkeypatch.setattr(forex_api, "calculate_live_aggregate_stop_risk", allow_candidate)
 
 
 def test_trade_history_selects_granularity_and_returns_real_candle_extremes(
@@ -801,6 +809,10 @@ def test_market_status_uses_oanda_tradeability_for_market_state(
             assert instruments == ("EUR_USD",)
             return [FakePrice()]
 
+        async def get_instruments(self, instruments):
+            assert instruments == ("EUR_USD",)
+            return [SimpleNamespace(display_precision=5)]
+
     environment = type("Env", (), {"value": "practice"})()
     settings = type(
         "Settings",
@@ -1342,6 +1354,7 @@ def test_broker_positions_exposes_each_trade_trailing_profile(
 
 def test_risk_protection_is_applied_to_the_open_oanda_trade(monkeypatch):
     modifications = []
+    existing_stop = None
 
     class FakeClient:
         def __init__(self, token, account_id, environment):
@@ -1354,7 +1367,17 @@ def test_risk_protection_is_applied_to_the_open_oanda_trade(monkeypatch):
             return None
 
         async def get_open_trades(self):
-            return [{"id": "risk-trade-1", "instrument": "EUR_USD"}]
+            return [{
+                "id": "risk-trade-1",
+                "instrument": "EUR_USD",
+                "currentUnits": "1000",
+                "price": "1.1000",
+                **({"stopLossOrder": existing_stop} if existing_stop else {}),
+            }]
+
+        async def get_instruments(self, instruments):
+            assert instruments == ("EUR_USD",)
+            return [SimpleNamespace(display_precision=5)]
 
         async def modify_trade_orders(self, trade_id, **orders):
             modifications.append((trade_id, orders))
@@ -1379,7 +1402,7 @@ def test_risk_protection_is_applied_to_the_open_oanda_trade(monkeypatch):
         (
             "risk-trade-1",
             {
-                "stop_loss_price": "1.0800",
+                "stop_loss_price": "1.04000",
                 "take_profit_price": "1.1200",
             },
         )
@@ -1393,6 +1416,16 @@ def test_risk_protection_is_applied_to_the_open_oanda_trade(monkeypatch):
 
     assert partial_response.status_code == 200, partial_response.text
     assert modifications[-1] == ("risk-trade-1", {"take_profit_price": "1.1250"})
+
+    existing_stop = {"price": "1.0500"}
+    unchanged_response = client.post(
+        "/api/v1/positions/risk-trade-1/risk-protection",
+        headers=_auth_headers(client),
+        json={"stopLoss": "1.0800", "takeProfit": "1.1300"},
+    )
+
+    assert unchanged_response.status_code == 200, unchanged_response.text
+    assert modifications[-1] == ("risk-trade-1", {"take_profit_price": "1.1300"})
 
 
 def test_average_entry_creates_adverse_limit_order_linked_to_parent_trade(monkeypatch):
@@ -1432,6 +1465,10 @@ def test_average_entry_creates_adverse_limit_order_linked_to_parent_trade(monkey
             assert instruments == ("EUR_USD",)
             return [FakePrice()]
 
+        async def get_instruments(self, instruments):
+            assert instruments == ("EUR_USD",)
+            return [SimpleNamespace(display_precision=5)]
+
         async def create_limit_order(self, *args, **kwargs):
             order_calls.append((args, kwargs))
             return FakeOrderResult()
@@ -1453,10 +1490,12 @@ def test_average_entry_creates_adverse_limit_order_linked_to_parent_trade(monkey
     assert response.json()["orderId"] == "average-order-1"
     args, kwargs = order_calls[0]
     assert args[:3] == ("EUR_USD", 1500, "1.0800")
-    assert kwargs["stop_loss_price"] == "1.0700"
+    assert kwargs["stop_loss_price"] == "1.05000"
     assert kwargs["take_profit_price"] == "1.1200"
     assert kwargs["client_order_id"].startswith("risk-average-for-parent-trade-1-")
-    assert kwargs["trade_client_extensions"]["comment"] == "average-for:parent-trade-1"
+    assert kwargs["trade_client_extensions"]["comment"].startswith(
+        "average-for:parent-trade-1|vsl1:1.0700:s"
+    )
 
 
 def test_average_entry_rejects_trade_not_currently_at_a_loss(monkeypatch):
@@ -1488,6 +1527,10 @@ def test_average_entry_rejects_trade_not_currently_at_a_loss(monkeypatch):
 
         async def get_prices(self, instruments):
             return [FakePrice()]
+
+        async def get_instruments(self, instruments):
+            assert instruments == ("EUR_USD",)
+            return [SimpleNamespace(display_precision=5)]
 
     environment = type("Env", (), {"value": "practice"})()
     settings = type(
@@ -3690,6 +3733,8 @@ def test_order_submit_requires_operator_role_and_csrf_token(monkeypatch):
 
 
 def test_live_order_surfaces_shared_preflight_validation_error(monkeypatch):
+    _mock_aggregate_risk_assessment(monkeypatch)
+
     class FakeClient:
         def __init__(self, token, account_id, environment):
             pass
@@ -3699,6 +3744,34 @@ def test_live_order_surfaces_shared_preflight_validation_error(monkeypatch):
 
         async def __aexit__(self, exc_type, exc, traceback):
             return None
+
+        async def get_account_summary(self):
+            return SimpleNamespace(nav=Decimal("10000"), currency="USD")
+
+        async def get_instruments(self, instruments):
+            return [
+                OandaInstrument(
+                    name=instruments[0],
+                    display_name=instruments[0].replace("_", "/"),
+                    pip_location=-2,
+                    display_precision=2,
+                    trade_units_precision=0,
+                    minimum_trade_size=Decimal("1"),
+                )
+            ]
+
+        async def get_prices(self, instruments):
+            return [
+                SimpleNamespace(
+                    instrument=instruments[0],
+                    bid=Decimal("3450.00"),
+                    ask=Decimal("3450.10"),
+                    tradeable=True,
+                    price_for_side=lambda side: (
+                        Decimal("3450.10") if side == "long" else Decimal("3450.00")
+                    ),
+                )
+            ]
 
         async def create_market_order(self, *args, **kwargs):
             raise ValueError("take-profit price exceeds 2 decimal places")
@@ -4755,6 +4828,174 @@ def test_global_stop_loss_extends_once_when_supertrend_filter_is_neutral(
     assert saved_trade_state["globalStopLossExtendedPips"] == "65"
 
 
+def test_daily_virtual_stop_refreshes_once_before_trailing_activation(
+    monkeypatch,
+    tmp_path,
+):
+    opened_at = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    marker = virtual_stop_order_comment(
+        "Manual dashboard ticket",
+        Decimal("1.0950"),
+        refresh_daily_volatility=True,
+    )
+    trade = {
+        "id": "daily-virtual-stop",
+        "instrument": "EUR_USD",
+        "currentUnits": "1000",
+        "price": "1.1000",
+        "unrealizedPL": "-50",
+        "openTime": opened_at,
+        "stopLossOrder": {"price": "1.08500"},
+        "tradeClientExtensions": {"comment": marker},
+    }
+    quotes_seen = 0
+    daily_refreshes = 0
+    modifications = []
+
+    class FakeClient:
+        def __init__(self, token, account_id, environment):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def get_open_trades(self):
+            return [trade]
+
+        async def get_prices(self, instruments):
+            nonlocal quotes_seen
+            quotes_seen += 1
+            bid = Decimal("1.0940") if quotes_seen == 1 else Decimal("1.0925")
+            return [
+                SimpleNamespace(
+                    instrument=instruments[0],
+                    time=opened_at,
+                    bid=bid,
+                    ask=bid + Decimal("0.0002"),
+                    spread=Decimal("0.0002"),
+                    tradeable=True,
+                )
+            ]
+
+        async def get_instruments(self, instruments):
+            return [
+                OandaInstrument.from_payload(
+                    {
+                        "name": instruments[0],
+                        "pipLocation": -4,
+                        "displayPrecision": 5,
+                        "tradeUnitsPrecision": 0,
+                        "minimumTradeSize": "1",
+                        "minimumTrailingStopDistance": "0.0002",
+                    }
+                )
+            ]
+
+        async def get_candles(
+            self,
+            instrument,
+            granularity,
+            *,
+            count=None,
+            from_time=None,
+            to_time=None,
+            price="M",
+        ):
+            nonlocal daily_refreshes
+            if granularity == "D":
+                daily_refreshes += 1
+                return [
+                    SimpleNamespace(
+                        time=(datetime.now(UTC) - timedelta(days=count - index)).isoformat(),
+                        complete=True,
+                        open=Decimal("1.1000"),
+                        high=Decimal("1.1010"),
+                        low=Decimal("1.0940"),
+                        close=Decimal("1.1000"),
+                        volume=1,
+                    )
+                    for index in range(count)
+                ]
+            candle_count = count if count is not None else 30
+            return [
+                SimpleNamespace(
+                    time=(
+                        datetime.now(UTC)
+                        - timedelta(minutes=5 * (candle_count - index))
+                    ).isoformat(),
+                    complete=True,
+                    open=Decimal("1.0930"),
+                    high=Decimal("1.0940"),
+                    low=Decimal("1.0920"),
+                    close=Decimal("1.0925"),
+                    volume=1,
+                )
+                for index in range(candle_count)
+            ]
+
+        async def modify_trade_orders(
+            self,
+            trade_id,
+            *,
+            stop_loss_price=None,
+            take_profit_price=None,
+            trailing_stop_loss_distance=None,
+            instrument=None,
+        ):
+            modifications.append(
+                (trade_id, stop_loss_price, trailing_stop_loss_distance, instrument)
+            )
+            return {"lastTransactionID": "daily-virtual-stop-trailing"}
+
+    portfolio_path = tmp_path / "portfolio-risk.json"
+    risk_path = tmp_path / "risk-config.json"
+    portfolio_path.write_text(
+        json.dumps({
+            "globalStopLossMode": "daily_volatility",
+            "highRiskFilterEnabled": False,
+        }),
+        encoding="utf-8",
+    )
+    risk_path.write_text(
+        json.dumps({"EUR/USD": {"pair": "EUR/USD", "side": "LONG"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(portfolio_path))
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
+    monkeypatch.setattr(forex_api, "OandaClient", FakeClient)
+    monkeypatch.setattr(forex_api, "OPEN_TRADE_TRAILING_INTERVAL_SECONDS", 0.02)
+    monkeypatch.setattr(
+        forex_api,
+        "OandaSettings",
+        SimpleNamespace(from_environment=lambda: SimpleNamespace(
+            token="token",
+            account_id="account",
+            environment=SimpleNamespace(value="practice"),
+        )),
+    )
+
+    trailing_app = create_app(tmp_path / "daily-virtual-stop.sqlite")
+    with TestClient(trailing_app):
+        deadline = time.monotonic() + 3
+        while not modifications and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    saved_state = json.loads(
+        (tmp_path / "trailing-direction-state.json").read_text(encoding="utf-8")
+    )["trades"]["daily-virtual-stop"]
+    assert daily_refreshes == 1
+    assert Decimal(saved_state["virtualStopPrice"]) == Decimal("1.09280")
+    assert saved_state["virtualStopRefreshed"] is True
+    assert saved_state["virtualStopActivated"] is True
+    assert len(modifications) == 1
+    assert modifications[0][0] == "daily-virtual-stop"
+    assert modifications[0][1] is None
+    assert modifications[0][2] is not None
+
+
 def test_non_auto_trailing_does_not_use_supertrend_filter_or_change_allowed_side(
     monkeypatch,
     tmp_path,
@@ -4984,10 +5225,16 @@ def test_modify_endpoint_updates_manual_trade_protection_only(monkeypatch):
                 {
                     "id": "manual-1",
                     "instrument": "EUR_USD",
+                    "currentUnits": "1000",
+                    "price": "1.1000",
                     "tradeClientExtensions": {"id": "manual-ui-1"},
                 },
                 {"id": "strategy-1", "clientExtensions": {"id": "strategy-entry-1"}},
             ]
+
+        async def get_instruments(self, instruments):
+            assert instruments == ("EUR_USD",)
+            return [SimpleNamespace(display_precision=5)]
 
         async def modify_trade_orders(
             self,
@@ -5057,15 +5304,15 @@ def test_modify_endpoint_updates_manual_trade_protection_only(monkeypatch):
 
     assert manual.status_code == 200, manual.text
     assert manual.json()["transactionId"] == "modify-tx"
-    assert trailing.status_code == 200, trailing.text
+    assert trailing.status_code == 400
+    assert "account-wide Trailing profile" in trailing.json()["detail"]
     assert conflict.status_code == 400
-    assert "cannot be set simultaneously" in conflict.json()["detail"]
+    assert "account-wide Trailing profile" in conflict.json()["detail"]
     assert invalid_distance.status_code == 400
     assert unauthorized.status_code == 401
     assert strategy.status_code == 403
     assert modified == [
-        ("manual-1", "1.0900", "1.1100", None, None),
-        ("manual-1", None, "1.1100", "0.0015", "EUR_USD"),
+        ("manual-1", "1.07000", "1.1100", None, None),
     ]
     live_settings = type(
         "Settings",
@@ -5082,12 +5329,12 @@ def test_modify_endpoint_updates_manual_trade_protection_only(monkeypatch):
     )
     live_environment = client.post(
         "/api/v1/positions/manual-1/modify",
-        json={"trailingStopLossDistance": "0.0015"},
+        json={"stopLoss": "1.0900"},
         headers=headers,
     )
     assert live_environment.status_code == 403
     assert "Practice environment" in live_environment.json()["detail"]
-    assert len(modified) == 2
+    assert len(modified) == 1
 
 
 def test_pending_orders_support_manual_modification_and_broker_cancellation(monkeypatch):
@@ -5189,6 +5436,7 @@ def test_pending_orders_support_manual_modification_and_broker_cancellation(monk
 
 
 def test_limit_order_endpoint_creates_manual_practice_order(monkeypatch):
+    _mock_aggregate_risk_assessment(monkeypatch)
     submitted = []
 
     class FakeClient:
@@ -5201,6 +5449,9 @@ def test_limit_order_endpoint_creates_manual_practice_order(monkeypatch):
         async def __aexit__(self, exc_type, exc, traceback):
             return None
 
+        async def get_account_summary(self):
+            return SimpleNamespace(nav=Decimal("10000"), currency="USD")
+
         async def create_limit_order(self, instrument, units, price, **kwargs):
             submitted.append((instrument, units, price, kwargs))
             return type(
@@ -5208,6 +5459,10 @@ def test_limit_order_endpoint_creates_manual_practice_order(monkeypatch):
                 (),
                 {"order_id": "limit-1", "transaction_id": "limit-tx", "fill_price": None},
             )()
+
+        async def get_instruments(self, instruments):
+            assert instruments == ("EUR_USD",)
+            return [SimpleNamespace(display_precision=5)]
 
     monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
     settings = type(
@@ -5406,6 +5661,8 @@ def test_operation_preflight_validation_accepts_valid_session_and_rejects_invali
 
 
 def test_practice_order_submit_uses_real_oanda_gateway(monkeypatch):
+    _mock_aggregate_risk_assessment(monkeypatch)
+
     class FakeResult:
         order_id = "practice-order-123"
         transaction_id = "practice-tx-123"
@@ -5423,6 +5680,9 @@ def test_practice_order_submit_uses_real_oanda_gateway(monkeypatch):
 
         async def __aexit__(self, exc_type, exc, tb):
             return None
+
+        async def get_account_summary(self):
+            return SimpleNamespace(nav=Decimal("10000"), currency="USD")
 
         async def get_instruments(self, instruments):
             return [
@@ -5465,14 +5725,14 @@ def test_practice_order_submit_uses_real_oanda_gateway(monkeypatch):
         ):
             assert instrument == "EUR_USD"
             assert units == 1200
-            assert stop_loss_price == "1.0850"
+            assert stop_loss_price == "1.06480"
             assert take_profit_price == "1.1100"
             assert client_order_id == "manual-ui-test-1"
-            assert trade_client_extensions == {
-                "id": "manual-ui-test-1",
-                "tag": "manual",
-                "comment": "Manual dashboard ticket",
-            }
+            assert trade_client_extensions["id"] == "manual-ui-test-1"
+            assert trade_client_extensions["tag"] == "manual"
+            assert trade_client_extensions["comment"].startswith(
+                "Manual dashboard ticket|vsl1:"
+            )
             return FakeResult()
 
     monkeypatch.setattr("freqtrade.forex.api.OandaClient", FakeClient)
@@ -5522,6 +5782,8 @@ def test_practice_order_submit_uses_real_oanda_gateway(monkeypatch):
 
 
 def test_market_order_exposes_oanda_cancel_reason(monkeypatch):
+    _mock_aggregate_risk_assessment(monkeypatch)
+
     class FakeResult:
         order_id = "practice-order-cancelled"
         transaction_id = "practice-tx-cancelled"
@@ -5540,6 +5802,22 @@ def test_market_order_exposes_oanda_cancel_reason(monkeypatch):
 
         async def __aexit__(self, exc_type, exc, tb):
             return None
+
+        async def get_account_summary(self):
+            return SimpleNamespace(nav=Decimal("10000"), currency="USD")
+
+        async def get_prices(self, instruments):
+            return [
+                SimpleNamespace(
+                    instrument=instruments[0],
+                    bid=Decimal("1.1000"),
+                    ask=Decimal("1.1002"),
+                    tradeable=True,
+                    price_for_side=lambda side: (
+                        Decimal("1.1002") if side == "long" else Decimal("1.1000")
+                    ),
+                )
+            ]
 
         async def get_instruments(self, instruments):
             return [

@@ -2027,6 +2027,13 @@ button:disabled {
   background: var(--terminal-negative);
 }
 
+.trade-price-guide.virtual-stop,
+.trade-chart-legend i.virtual-stop {
+  stroke: var(--terminal-warning);
+  background: var(--terminal-warning);
+  stroke-dasharray: 2 3;
+}
+
 .trade-price-guide.target,
 .trade-chart-legend i.target {
   stroke: var(--terminal-positive);

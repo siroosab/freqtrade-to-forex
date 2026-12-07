@@ -2,7 +2,6 @@ import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/rea
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getRiskConfig, getSetupStatus, getTradePriceHistory, getSupertrendAnalysis, modifyManualPosition, modifyPendingOrder, setAutoExecution, setFastTrade, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade, type GlobalSignalEntryTracking, type TradePriceHistory } from '../api/mockApi'
 import type { AccountPerformancePoint } from '../types'
-import { convertTrailingStopPipsToDistance, validateTrailingStopInput } from '../utils/trailingStopLoss'
 import { useForexSocket } from '../hooks/useForexSocket'
 import { useUiStore } from '../store/useUiStore'
 
@@ -315,12 +314,14 @@ function TradePriceChart({
   const currentPrice = trade.status === 'open' ? trade.currentPrice : trade.exitPrice
   const current = currentPrice ? Number(currentPrice) : Number.NaN
   const stop = trade.stopLoss ? Number(trade.stopLoss) : null
+  const virtualStop = trade.virtualStopPrice ? Number(trade.virtualStopPrice) : null
   const target = trade.takeProfit ? Number(trade.takeProfit) : null
   const plottedEntry = Number.isFinite(entry) ? entry : candles[0].closeValue
   const levels = [
     ...candles.flatMap((candle) => [candle.highValue, candle.lowValue]),
     plottedEntry,
     ...(Number.isFinite(current) ? [current] : []),
+    ...(virtualStop !== null && Number.isFinite(virtualStop) ? [virtualStop] : []),
   ]
   const minimum = Math.min(...levels)
   const maximum = Math.max(...levels)
@@ -357,7 +358,8 @@ function TradePriceChart({
   const priceLevels = [
     { name: 'Entry', value: entry, className: 'entry' },
     { name: trade.status === 'open' ? 'Current' : 'Exit', value: current, className: 'current' },
-    { name: 'Stop', value: stop, className: 'stop' },
+    { name: 'Broker stop', value: stop, className: 'stop' },
+    { name: 'Bot trigger', value: virtualStop, className: 'virtual-stop' },
     { name: 'Target', value: target, className: 'target' },
   ]
   const distanceTo = (level: number | null) => (
@@ -401,6 +403,7 @@ function TradePriceChart({
         <span><i className="entry" />Entry</span>
         <span><i className="current" />{trade.status === 'open' ? 'Current' : 'Exit'}</span>
         {trade.stopLoss && <span><i className="stop" />Stop</span>}
+        {trade.virtualStopPrice && <span><i className="virtual-stop" />Bot trigger</span>}
         {trade.takeProfit && <span><i className="target" />Target</span>}
       </div>
       <dl className="trade-chart-stats">
@@ -414,7 +417,10 @@ function TradePriceChart({
         <div><dt>Low</dt><dd>{formatTradePrice(low, reference)}</dd></div>
         <div><dt>Favorable move</dt><dd className={favorable >= 0 ? 'positive' : 'negative'}>{formatTradePrice(Math.abs(favorable), reference)}</dd></div>
         <div><dt>Adverse move</dt><dd className={adverse >= 0 ? 'negative' : 'positive'}>{formatTradePrice(Math.abs(adverse), reference)}</dd></div>
-        <div><dt>To stop</dt><dd>{stopDistanceTo === null ? '—' : formatTradePrice(stopDistanceTo, reference)}</dd></div>
+        <div><dt>To broker stop</dt><dd>{stopDistanceTo === null ? '—' : formatTradePrice(stopDistanceTo, reference)}</dd></div>
+        {virtualStop !== null && Number.isFinite(virtualStop) && (
+          <div><dt>Bot trigger</dt><dd>{formatTradePrice(Math.abs(current - virtualStop), reference)}</dd></div>
+        )}
         <div><dt>To target</dt><dd>{targetDistanceTo === null ? '—' : formatTradePrice(targetDistanceTo, reference)}</dd></div>
       </dl>
     </div>
@@ -530,7 +536,8 @@ function TradeDetailsPanel({
       </div>
       {trade.status === 'open' && (
         <div className="trade-detail-levels">
-          <span>Stop <strong>{trade.stopLoss ?? 'Not set'}</strong>{stopDistance !== null && <small>Δ {formatTradePrice(stopDistance, trade.currentPrice ?? trade.entryPrice)}</small>}</span>
+          {trade.virtualStopPrice && <span>Bot trigger <strong>{trade.virtualStopPrice}</strong><small>{trade.virtualStopActivated ? 'Reached' : 'Waiting'}</small></span>}
+          <span>Broker stop <strong>{trade.stopLoss ?? 'Not set'}</strong>{stopDistance !== null && <small>Δ {formatTradePrice(stopDistance, trade.currentPrice ?? trade.entryPrice)}</small>}</span>
           <span>Target <strong>{trade.takeProfit ?? 'Not set'}</strong>{targetDistance !== null && <small>Δ {formatTradePrice(targetDistance, trade.currentPrice ?? trade.entryPrice)}</small>}</span>
           {trade.stopLossType === 'trailing' && trade.trailingStopDistance && <span>Trailing gap <strong>{trade.trailingStopDistance}</strong></span>}
         </div>
@@ -849,6 +856,12 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
     : 'Pair Supertrend filter'
 
   switch (management.reasonCode) {
+    case 'virtual_stop_waiting':
+      return `Bot stop trigger is waiting at ${management.virtualStopPrice ?? position.virtualStopPrice ?? 'its configured price'}; the emergency broker stop remains in place.${management.emergencyStopPrice ? ` Emergency stop: ${management.emergencyStopPrice}.` : ''}`
+    case 'virtual_stop_trailing_pending':
+      return `Bot stop trigger was reached at ${management.virtualStopPrice ?? position.virtualStopPrice ?? 'its configured price'}; account-wide broker trailing is not active yet, so the emergency stop remains.${management.emergencyStopPrice ? ` Emergency stop: ${management.emergencyStopPrice}.` : ''}`
+    case 'virtual_stop_trailing_active':
+      return `Bot stop trigger was reached at ${management.virtualStopPrice ?? position.virtualStopPrice ?? 'its configured price'}; account-wide broker trailing is active with a ${gap} gap.${stopText}`
     case 'profit_trailing_active':
       return `🛡️ Profit buffer reached (${profit} / ${activationOffset}). Broker trailing is active with a ${gap} gap; still open until price reaches its stop.${stopText}`
     case 'profit_trailing_pending':
@@ -949,7 +962,6 @@ export function DashboardPage() {
   const [cancelPendingError, setCancelPendingError] = useState<string | null>(null)
   const [modifyStopLoss, setModifyStopLoss] = useState('')
   const [modifyTakeProfit, setModifyTakeProfit] = useState('')
-  const [modifyTrailingStopPips, setModifyTrailingStopPips] = useState('')
   const [modifyPendingPrice, setModifyPendingPrice] = useState('')
   const [modifyPendingUnits, setModifyPendingUnits] = useState('')
   const [isModifying, setIsModifying] = useState(false)
@@ -1179,21 +1191,14 @@ export function DashboardPage() {
     : Number.NaN
   const activeEntryPrice = orderType === 'limit' ? Number(limitPrice) : entryPrice
   const pipSize = Number(brokerQuote?.pipSize ?? (instrument.endsWith('/JPY') ? 0.01 : 0.0001))
-  const modifyPipSize = Number(modifyPositionQuoteQuery.data?.pipSize)
   const modifyPricePrecision = modifyPositionQuoteQuery.data?.displayPrecision ?? pricePrecision
   const modifyProtectionValidation = modifyPositionTarget
-    ? validateTrailingStopInput(
-        modifyStopLoss,
-        modifyTrailingStopPips,
-        modifyPipSize,
-        modifyPricePrecision,
-      )
+    && [modifyStopLoss, modifyTakeProfit].some((value) => (
+      value.trim() !== ''
+      && (!Number.isFinite(Number(value)) || Number(value) <= 0)
+    ))
+    ? 'Enter a positive price for the bot trigger and take profit.'
     : null
-  const modifyTrailingStopLossDistance = convertTrailingStopPipsToDistance(
-    modifyTrailingStopPips,
-    modifyPipSize,
-    modifyPricePrecision,
-  )
   const protectionPrice = (distance: number, kind: 'stop' | 'target') => {
     if (protectionMode === 'price') {
       return Number.isFinite(distance) && distance > 0 ? distance.toFixed(pricePrecision) : ''
@@ -1360,7 +1365,6 @@ export function DashboardPage() {
           {
             stopLoss: modifyStopLoss,
             takeProfit: modifyTakeProfit,
-            trailingStopLossDistance: modifyTrailingStopLossDistance,
           },
         )
         await queryClient.invalidateQueries({ queryKey: ['broker-positions'] })
@@ -1984,14 +1988,33 @@ export function DashboardPage() {
                         <div className="position-protection">
                           <span className={`position-stop-badge ${position.stopLossType === 'trailing' ? 'trailing' : position.stopLossType === 'none' || (!position.stopLossType && !position.stopLoss) ? 'unprotected' : 'fixed'}`}>
                             {position.stopLossType === 'trailing'
-                              ? 'Trailing SL · Active'
+                              ? 'Broker trailing · Active'
                               : position.stopLossType === 'none' || (!position.stopLossType && !position.stopLoss)
                                 ? 'No stop'
                                 : position.stopLossExtended
                                   ? 'Fixed SL · Updated (+15 pips)'
-                                  : 'Fixed SL'}
+                                  : position.emergencyStopPrice
+                                    ? 'Emergency broker stop'
+                                    : 'Broker fixed stop'}
                           </span>
                           <strong>{position.stopLoss ?? '—'}</strong>
+                          {position.virtualStopPrice && (
+                            <small className={`trailing-management-note ${position.virtualStopActivated ? 'positive' : ''}`}>
+                              {position.virtualStopActivated
+                                ? position.stopLossType === 'trailing'
+                                  ? `Bot trigger reached at ${position.virtualStopPrice} · broker trailing active`
+                                  : `Bot trigger reached at ${position.virtualStopPrice} · broker trailing activation pending`
+                                : `Bot trigger waiting at ${position.virtualStopPrice}`}
+                              {position.virtualStopDynamic
+                                ? position.virtualStopRefreshed
+                                  ? ' · daily-volatility trigger refreshed'
+                                  : ' · daily-volatility refresh pending'
+                                : ''}
+                              {position.emergencyStopPrice
+                                ? ` · emergency stop ${position.emergencyStopPrice}`
+                                : ''}
+                            </small>
+                          )}
                           {position.stopLossType === 'trailing' && position.trailingStopDistance && (
                             <small>Gap {position.trailingStopDistance}</small>
                           )}
@@ -2050,7 +2073,7 @@ export function DashboardPage() {
                           </button>
                         {positionView === 'open' && (position.manual || position.source === 'auto') && userRole !== 'viewer' ? (
                           <>
-                            {position.manual && <button className="modify-position-button" type="button" onClick={() => { setModifyError(null); setModifyStopLoss(position.stopLoss ?? ''); setModifyTakeProfit(position.takeProfit ?? ''); setModifyTrailingStopPips(''); setModifyPositionTarget(position) }}>Modify</button>}
+                            {position.manual && <button className="modify-position-button" type="button" onClick={() => { setModifyError(null); setModifyStopLoss(position.virtualStopPrice ?? ''); setModifyTakeProfit(position.takeProfit ?? ''); setModifyPositionTarget(position) }}>Modify</button>}
                             <button className="close-position-button" type="button" onClick={() => { setCloseError(null); setCloseFollowEnabled(true); setCloseTarget(position) }}>Close</button>
                           </>
                         ) : positionView === 'closed' ? <span className="muted-cell">Closed</span> : '—'}
@@ -2680,9 +2703,9 @@ export function DashboardPage() {
                 <small className="calculated-price">1 pip = {pipSize.toFixed(pricePrecision)} {instrument.split('/')[1] ?? ''}</small>
               </label>
               <label>
-                <span>Stop loss {protectionMode === 'pips' ? '(pips)' : protectionMode === 'percent' ? '(%)' : '(price)'}</span>
+                <span>Bot stop trigger {protectionMode === 'pips' ? '(pips)' : protectionMode === 'percent' ? '(%)' : '(price)'}</span>
                 <input type="number" min="0" step={protectionMode === 'price' ? 10 ** -pricePrecision : protectionMode === 'pips' ? '1' : '0.01'} value={stopLossDistance} onChange={(event) => setStopLossDistance(Number(event.target.value) || 0)} />
-                <small className="calculated-price">Broker stop: {stopLossPrice || '—'}</small>
+                <small className="calculated-price">Bot trigger: {stopLossPrice || '—'} · Emergency broker stop is placed 3× farther away</small>
               </label>
               <label>
                 <span>Take profit {protectionMode === 'pips' ? '(pips)' : protectionMode === 'percent' ? '(%)' : '(price)'}</span>
@@ -2861,10 +2884,9 @@ export function DashboardPage() {
             {modifyPositionTarget ? (
               <>
                 <h3>Modify {modifyPositionTarget.symbol} protection</h3>
-                <label className="modal-field"><span>Stop loss price</span><input type="number" min="0" step={10 ** -modifyPricePrecision} value={modifyStopLoss} onChange={(event) => setModifyStopLoss(event.target.value)} /></label>
-                <label className="modal-field"><span>Trailing stop loss (pips)</span><input type="number" min="0.1" step="0.1" value={modifyTrailingStopPips} onChange={(event) => setModifyTrailingStopPips(event.target.value)} /><small className="calculated-price">OANDA distance: {modifyTrailingStopLossDistance ?? '—'} {modifyPositionQuoteQuery.data?.quoteCurrency ?? ''} ({modifyPipSize > 0 ? `1 pip = ${modifyPipSize}` : 'waiting for live instrument pip size'})</small></label>
+                <label className="modal-field"><span>Bot stop trigger price</span><input type="number" min="0" step={10 ** -modifyPricePrecision} value={modifyStopLoss} onChange={(event) => setModifyStopLoss(event.target.value)} /></label>
                 <label className="modal-field"><span>Take profit price</span><input type="number" min="0" step={10 ** -modifyPricePrecision} value={modifyTakeProfit} onChange={(event) => setModifyTakeProfit(event.target.value)} /></label>
-                <p>A trailing stop replaces any fixed stop loss. Other blank values leave that protection unchanged. Changes are sent to OANDA, not stored locally.</p>
+                <p>The bot monitors this trigger; reaching it starts the account-wide broker trailing profile. Existing broker stops are left unchanged. Take-profit changes are sent to OANDA.</p>
               </>
             ) : modifyPendingTarget ? (
               <>
@@ -2877,7 +2899,7 @@ export function DashboardPage() {
             {(modifyError || modifyProtectionValidation) && <p className="inline-error">{modifyError ?? modifyProtectionValidation}</p>}
             <div className="modal-actions">
               <button className="secondary-action" disabled={isModifying} onClick={() => { setModifyPositionTarget(null); setModifyPendingTarget(null) }}>Cancel</button>
-              <button className="primary-action" disabled={isModifying || Boolean(modifyProtectionValidation)} onClick={handleModificationSubmit}>{isModifying ? 'Updating…' : 'Apply broker changes'}</button>
+              <button className="primary-action" disabled={isModifying || Boolean(modifyProtectionValidation)} onClick={handleModificationSubmit}>{isModifying ? 'Saving…' : 'Save trigger and target'}</button>
             </div>
           </div>
         </div>

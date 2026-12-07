@@ -45,6 +45,10 @@ from freqtrade.forex.strategy_execution import (
     strategy_required_informative_timeframes,
 )
 from freqtrade.forex.strategy_loop import Signal
+from freqtrade.forex.trailing_manager import (
+    emergency_stop_price,
+    virtual_stop_order_comment,
+)
 from freqtrade.forex.supertrend_filter import (
     SupertrendAnalysis,
     analyze_supertrend_filter,
@@ -1750,7 +1754,7 @@ class OandaAutoStrategyExecutor:
                 entry_signal_comment=entry_signal_comment,
             )
         try:
-            stop_price, take_profit, units = await self._protected_order_size(
+            stop_price, take_profit, units, entry_price, metadata = await self._protected_order_size(
                 pair,
                 side,
                 risk,
@@ -1783,19 +1787,32 @@ class OandaAutoStrategyExecutor:
             }
         signed_units = units if side == "long" else -units
         client_order_id = _client_order_id(instrument, candle_time, side)
+        broker_stop = emergency_stop_price(
+            entry_price,
+            stop_price,
+            "BUY" if side == "long" else "SELL",
+            metadata.display_precision,
+        )
+        broker_comment = virtual_stop_order_comment(
+            entry_signal_comment,
+            stop_price,
+            refresh_daily_volatility=(
+                risk.get("stopLossSource") == "portfolio-daily-volatility"
+            ),
+        )
         self._mark_processed(instrument, candle_time)
         try:
             result = await self.client.create_market_order(
                 instrument,
                 signed_units,
-                stop_loss_price=str(stop_price),
+                stop_loss_price=str(broker_stop),
                 trailing_stop_loss_distance=None,
                 take_profit_price=str(take_profit) if take_profit is not None else None,
                 client_order_id=client_order_id,
                 trade_client_extensions={
                     "id": client_order_id,
                     "tag": _AUTO_TRADE_TAG,
-                    "comment": entry_signal_comment,
+                    "comment": broker_comment,
                 },
             )
         except OandaMarketNotTradeableError as exc:
@@ -1880,7 +1897,7 @@ class OandaAutoStrategyExecutor:
                 self.order_book_level,
                 metadata_values[0].pip_size,
             )
-            stop_price, take_profit, units = await self._protected_order_size(
+            stop_price, take_profit, units, _entry_price, _metadata = await self._protected_order_size(
                 pair,
                 side,
                 risk,
@@ -1906,18 +1923,31 @@ class OandaAutoStrategyExecutor:
             client_order_id = (
                 f"{_client_order_id(instrument, candle_time, side)}-R{self.order_book_level}"
             )
+            broker_stop = emergency_stop_price(
+                limit_price,
+                stop_price,
+                "BUY" if side == "long" else "SELL",
+                metadata_values[0].display_precision,
+            )
+            broker_comment = virtual_stop_order_comment(
+                entry_signal_comment,
+                stop_price,
+                refresh_daily_volatility=(
+                    risk.get("stopLossSource") == "portfolio-daily-volatility"
+                ),
+            )
             self._mark_processed(instrument, candle_time)
             result = await self.client.create_limit_order(
                 instrument,
                 signed_units,
                 _format_order_price(limit_price, metadata_values[0]),
-                stop_loss_price=str(stop_price),
+                stop_loss_price=str(broker_stop),
                 take_profit_price=str(take_profit) if take_profit is not None else None,
                 client_order_id=client_order_id,
                 trade_client_extensions={
                     "id": client_order_id,
                     "tag": _AUTO_TRADE_TAG,
-                    "comment": entry_signal_comment,
+                    "comment": broker_comment,
                 },
             )
         except OandaMarketNotTradeableError as exc:
@@ -2163,7 +2193,7 @@ class OandaAutoStrategyExecutor:
                 next_row,
                 metadata.pip_size,
             )
-            stop_price, take_profit, units = await self._protected_order_size(
+            stop_price, take_profit, units, _entry_price, _metadata = await self._protected_order_size(
                 pair,
                 str(side),
                 risk,
@@ -2173,13 +2203,37 @@ class OandaAutoStrategyExecutor:
                 include_depth_cap=_has_order_depth_capacity(price, str(side)),
                 exclude_pending_order_id=order_id,
             )
+            broker_stop = emergency_stop_price(
+                limit_price,
+                stop_price,
+                "BUY" if side == "long" else "SELL",
+                metadata.display_precision,
+            )
+            broker_comment = virtual_stop_order_comment(
+                str(retry.get("entrySignalComment", "entry-signal:unknown:unknown")),
+                stop_price,
+                refresh_daily_volatility=(
+                    risk.get("stopLossSource") == "portfolio-daily-volatility"
+                ),
+            )
+            existing_extensions = existing_order.get("tradeClientExtensions") or {}
+            trade_client_extensions = {
+                "id": str(
+                    existing_extensions.get("id")
+                    or retry.get("clientOrderId")
+                    or order_id
+                ),
+                "tag": str(existing_extensions.get("tag") or _AUTO_TRADE_TAG),
+                "comment": broker_comment,
+            }
             result = await self.client.modify_order(
                 order_id,
                 existing_order=existing_order,
                 price=_format_order_price(limit_price, metadata),
                 units=units if side == "long" else -units,
-                stop_loss_price=str(stop_price),
+                stop_loss_price=str(broker_stop),
                 take_profit_price=str(take_profit) if take_profit is not None else None,
+                trade_client_extensions=trade_client_extensions,
             )
         except (AutoExecutionError, RiskFilterRejected) as exc:
             if isinstance(exc, RiskFilterRejected):
@@ -2261,7 +2315,7 @@ class OandaAutoStrategyExecutor:
                         "the final market order was skipped."
                     ),
                 }
-            stop_price, take_profit, units = await self._protected_order_size(
+            stop_price, take_profit, units, _entry_price, _metadata = await self._protected_order_size(
                 pair,
                 str(side),
                 risk,
@@ -2272,18 +2326,38 @@ class OandaAutoStrategyExecutor:
             )
             signed_units = units if side == "long" else -units
             market_order_id = f"{retry['clientOrderId']}-M"
+            metadata_values = await self.client.get_instruments((instrument,))
+            if not metadata_values:
+                raise AutoExecutionError(
+                    f"OANDA instrument metadata is unavailable for {pair}"
+                )
+            entry_price = price.price_for_side(str(side))
+            broker_stop = emergency_stop_price(
+                entry_price,
+                stop_price,
+                "BUY" if side == "long" else "SELL",
+                metadata_values[0].display_precision,
+            )
+            original_comment = str(
+                retry.get("entrySignalComment", "entry-signal:unknown:unknown")
+            )
             result = await self.client.create_market_order(
                 instrument,
                 signed_units,
-                stop_loss_price=str(stop_price),
+                stop_loss_price=str(broker_stop),
                 trailing_stop_loss_distance=None,
                 take_profit_price=str(take_profit) if take_profit is not None else None,
                 client_order_id=market_order_id,
                 trade_client_extensions={
                     "id": market_order_id,
                     "tag": _AUTO_TRADE_TAG,
-                    "comment": str(
-                        retry.get("entrySignalComment", "entry-signal:unknown:unknown")
+                    "comment": virtual_stop_order_comment(
+                        original_comment,
+                        stop_price,
+                        refresh_daily_volatility=(
+                            risk.get("stopLossSource")
+                            == "portfolio-daily-volatility"
+                        ),
                     ),
                 },
             )
@@ -2499,7 +2573,7 @@ class OandaAutoStrategyExecutor:
         entry_price_override: Decimal | None = None,
         include_depth_cap: bool = True,
         exclude_pending_order_id: str | None = None,
-    ) -> tuple[Decimal, Decimal | None, int]:
+    ) -> tuple[Decimal, Decimal | None, int, Decimal, OandaInstrument]:
         instrument_metadata = await self.client.get_instruments((price.instrument,))
         if not instrument_metadata:
             raise AutoExecutionError(f"OANDA instrument metadata is unavailable for {pair}")
@@ -2584,6 +2658,12 @@ class OandaAutoStrategyExecutor:
             else None
         )
         stop_price = await stop_for_entry(entry_price)
+        emergency_price = emergency_stop_price(
+            entry_price,
+            stop_price,
+            "BUY" if side == "long" else "SELL",
+            metadata.display_precision,
+        )
         take_profit = _protection_price(
             risk.get("takeProfit"),
             str(risk.get("takeProfitMode", "price")),
@@ -2602,7 +2682,7 @@ class OandaAutoStrategyExecutor:
             account_equity=account.nav,
             risk_fraction=risk_fraction,
             entry_price=entry_price,
-            stop_price=stop_price,
+            stop_price=emergency_price,
             instrument=metadata,
             quote_to_account_rate=conversion.account_loss,
         )
@@ -2645,6 +2725,12 @@ class OandaAutoStrategyExecutor:
             if depth_levels:
                 entry_price = _depth_execution_price(price, side, units)
                 stop_price = await stop_for_entry(entry_price)
+                emergency_price = emergency_stop_price(
+                    entry_price,
+                    stop_price,
+                    "BUY" if side == "long" else "SELL",
+                    metadata.display_precision,
+                )
                 take_profit = _protection_price(
                     risk.get("takeProfit"),
                     str(risk.get("takeProfitMode", "price")),
@@ -2657,7 +2743,7 @@ class OandaAutoStrategyExecutor:
                     account_equity=account.nav,
                     risk_fraction=risk_fraction,
                     entry_price=entry_price,
-                    stop_price=stop_price,
+                    stop_price=emergency_price,
                     instrument=metadata,
                     quote_to_account_rate=conversion.account_loss,
                 )
@@ -2701,7 +2787,7 @@ class OandaAutoStrategyExecutor:
                         side="BUY" if side == "long" else "SELL",
                         units=units,
                         entry_price=entry_price,
-                        stop_price=stop_price,
+                        stop_price=emergency_price,
                         exclude_pending_order_id=exclude_pending_order_id,
                     ),
                 )
@@ -2714,7 +2800,7 @@ class OandaAutoStrategyExecutor:
                     assessment.reason
                     or f"Aggregate stop risk exceeds the configured NAV limit for {pair}."
                 )
-        return stop_price, take_profit, units
+        return stop_price, take_profit, units, entry_price, metadata
 
     async def _close_on_strategy_exit(
         self,

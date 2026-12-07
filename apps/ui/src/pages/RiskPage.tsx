@@ -30,7 +30,6 @@ import {
   type StrategyReview,
 } from '../api/mockApi'
 import { useUiStore } from '../store/useUiStore'
-import { convertTrailingStopPipsToDistance } from '../utils/trailingStopLoss'
 
 type ProtectionMode = 'price' | 'percent' | 'pips'
 type ProtectedValue = 'stopLoss' | 'takeProfit' | 'averageEntry'
@@ -303,10 +302,10 @@ export function RiskPage() {
   const protectionMutation = useMutation({
     mutationFn: ({ tradeId, payload }: {
       tradeId: string
-      payload: Partial<{ stopLoss: string; takeProfit: string; trailingStopLossDistance: string }>
+      payload: Partial<{ stopLoss: string; takeProfit: string }>
     }) => applyBrokerRiskProtection(tradeId, payload),
     onSuccess: async () => {
-      setExecutionFeedback({ message: 'Protection update sent to OANDA.', error: false, kind: 'protection' })
+      setExecutionFeedback({ message: 'Bot stop trigger and broker target settings updated.', error: false, kind: 'protection' })
       await queryClient.invalidateQueries({ queryKey: ['broker-positions'] })
     },
     onError: (error) => setExecutionFeedback({
@@ -338,7 +337,6 @@ export function RiskPage() {
   const [riskMapExpanded, setRiskMapExpanded] = useState(false)
   const [selectedTradeId, setSelectedTradeId] = useState('')
   const [averageUnitsByTrade, setAverageUnitsByTrade] = useState<Record<string, string>>({})
-  const [trailingStopPips, setTrailingStopPips] = useState('')
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null)
   const [executionFeedback, setExecutionFeedback] = useState<{
     message: string
@@ -536,7 +534,6 @@ export function RiskPage() {
   const stopValues = displayedValues(stopPrice, protectionReference, pipSize, precision)
   const takeProfitValues = displayedValues(takeProfitPrice, protectionReference, pipSize, precision)
   const averageValues = displayedValues(averagePrice, averageReference, pipSize, precision)
-  const trailingDistance = convertTrailingStopPipsToDistance(trailingStopPips, pipSize, precision)
   const latestPrice = quote ? (Number(quote.bid) + Number(quote.ask)) / 2 : Number.NaN
   const pairProfitLoss = trades.reduce((total, trade) => total + Number(trade.pnl || 0), 0)
   const accountCurrency = positionsQuery.data?.accountCurrency ?? quote?.accountCurrency ?? ''
@@ -563,9 +560,9 @@ export function RiskPage() {
     let rejection: string | null = null
     if (valueKind === 'stopLoss' && entry > 0) {
       rejection = side === 'BUY' && price >= entry
-        ? '🛑 Stop loss must be below the BUY entry price.'
+        ? 'Bot stop trigger must be below the BUY entry price.'
         : side === 'SELL' && price <= entry
-          ? '🛑 Stop loss must be above the SELL entry price.'
+          ? 'Bot stop trigger must be above the SELL entry price.'
           : null
     }
     if (valueKind === 'takeProfit' && entry > 0) {
@@ -590,11 +587,11 @@ export function RiskPage() {
         [modeKey]: 'price',
       },
     }))
-    setSaveFeedback(`✅ ${valueKind === 'stopLoss' ? 'Stop loss' : valueKind === 'takeProfit' ? 'Take profit' : 'Average entry'} set exactly to ${price.toFixed(precision)}`)
+    setSaveFeedback(`✅ ${valueKind === 'stopLoss' ? 'Bot stop trigger' : valueKind === 'takeProfit' ? 'Take profit' : 'Average entry'} set exactly to ${price.toFixed(precision)}`)
   }
 
   const priceGuides = chartQuery.data ? [
-    { id: 'stopLoss', label: '🛑 STOP', value: stopPrice ? Number(stopPrice) : entryReference > 0 ? entryReference * 0.995 : latestPrice, color: '#fb7185' },
+    { id: 'stopLoss', label: 'BOT TRIGGER', value: stopPrice ? Number(stopPrice) : entryReference > 0 ? entryReference * 0.995 : latestPrice, color: '#fb7185' },
     { id: 'takeProfit', label: '🎯 TARGET', value: takeProfitPrice ? Number(takeProfitPrice) : entryReference > 0 ? entryReference * 1.01 : latestPrice, color: '#34d399' },
     { id: 'averageEntry', label: '⚖️ AVERAGE', value: averagePrice ? Number(averagePrice) : latestPrice, color: '#60a5fa' },
   ].filter((guide) => Number.isFinite(guide.value) && guide.value > 0) : []
@@ -887,7 +884,7 @@ export function RiskPage() {
                 <span className="portfolio-risk-global-stop-mark" aria-hidden="true">⌖</span>
                 <div>
                   <h4 id="account-global-stop-heading">Global stop loss</h4>
-                  <p>Choose one account-wide stop policy for every pair.</p>
+                  <p>Choose the bot trigger distance for every pair. Broker trailing starts only after that trigger is reached.</p>
                 </div>
               </div>
               <label className="portfolio-risk-global-stop-mode" htmlFor="account-global-stop-mode">
@@ -934,10 +931,10 @@ export function RiskPage() {
               </label>}
               <p className="portfolio-risk-global-stop-note">
                 {portfolioConfig.globalStopLossMode === 'daily_volatility'
-                  ? 'Applied to every new manual and automatic entry, overriding pair and Hyperopt stops. Existing positions are not modified. Automatic position sizing continues to use the configured riskFraction; manual units remain operator-selected. The fixed-stop 15-pip extension is not applied.'
+                  ? 'Sets a bot-managed trigger for every new manual and automatic entry, overriding pair and Hyperopt stops. At the trigger, the daily calculation is refreshed once before account-wide broker trailing starts. New entries also receive a broker emergency stop at three times the trigger distance; existing broker stops are unchanged.'
                   : portfolioConfig.globalStopLossMode === 'fixed_pips'
-                    ? 'A fixed distance is attached to new entries across every pair. The existing one-time 15-pip extension can apply when its Supertrend conditions are met.'
-                    : 'No account-wide stop is applied. New entries use their pair risk setting or approved Hyperopt stop.'}
+                    ? 'A fixed distance becomes the bot-managed trigger for new entries across every pair. New entries receive a broker emergency stop at three times that distance; account-wide broker trailing starts only after the trigger is reached.'
+                    : 'No account-wide trigger is applied. New entries use their pair risk setting or approved Hyperopt stop, with a broker emergency stop at three times that trigger distance.'}
               </p>
               {portfolioConfig.globalStopLossMode === 'fixed_pips' && quote?.pipSize && <p className="risk-pip-readout">
                 {selectedPair}: OANDA metadata says 1 pip = {quote.pipSize}
@@ -957,9 +954,9 @@ export function RiskPage() {
               >
                 <div className="risk-stop-preview-header">
                   <div>
-                    <h4 id="risk-stop-preview-heading">Daily volatility stop &amp; size preview</h4>
+                    <h4 id="risk-stop-preview-heading">Daily volatility trigger &amp; size preview</h4>
                     <p>{portfolioConfig.globalStopLossMode === 'daily_volatility'
-                      ? 'Active account-wide for new entries; existing positions are unchanged.'
+                        ? 'Used for new entries and refreshed once when the trigger is reached, just before broker trailing starts. Existing broker stops are unchanged.'
                       : 'Suggestion only — it does not place or modify an order.'}</p>
                   </div>
                   <label>
@@ -1336,7 +1333,7 @@ export function RiskPage() {
         {!availablePairs.length && <p className="risk-helper">No trading pairs are configured. Add at least one pair in Setup to view risk controls.</p>}
         <p className="risk-helper">🎯 Choose a level, then drag its colored horizontal guide across the chart to set the exact price. Use Arrow Up/Down when the guide is keyboard-focused.</p>
         {saveFeedback && <p className="risk-helper" role="status">{saveFeedback}</p>}
-        <div className="chart-controls risk-click-controls"><button type="button" className={`risk-guide-stop${selection === 'stopLoss' ? ' selected' : ''}`} onClick={() => setSelection('stopLoss')}>🛑 Set stop loss</button><button type="button" className={`risk-guide-target${selection === 'takeProfit' ? ' selected' : ''}`} onClick={() => setSelection('takeProfit')}>🎯 Set take profit</button><button type="button" className={`risk-guide-average${selection === 'averageEntry' ? ' selected' : ''}`} onClick={() => setSelection('averageEntry')}>⚖️ Set average entry</button></div>
+        <div className="chart-controls risk-click-controls"><button type="button" className={`risk-guide-stop${selection === 'stopLoss' ? ' selected' : ''}`} onClick={() => setSelection('stopLoss')}>🛑 Set bot stop trigger</button><button type="button" className={`risk-guide-target${selection === 'takeProfit' ? ' selected' : ''}`} onClick={() => setSelection('takeProfit')}>🎯 Set take profit</button><button type="button" className={`risk-guide-average${selection === 'averageEntry' ? ' selected' : ''}`} onClick={() => setSelection('averageEntry')}>⚖️ Set average entry</button></div>
         {chartQuery.isLoading && <p>Loading OANDA chart…</p>}
         {chartQuery.isError && <p role="alert">{chartQuery.error instanceof Error ? chartQuery.error.message : 'Risk chart data unavailable from OANDA.'}</p>}
         {form && supertrendQuery.isLoading && <p className="risk-helper" role="status">Loading completed candles for Supertrend…</p>}
@@ -1806,10 +1803,10 @@ export function RiskPage() {
 
               <div className="panel risk-child-panel risk-child-panel--protection">
           <div className="panel-header compact">
-              <div><p className="eyebrow">🔐 POST-TRADE · LIVE PROTECTION</p><h3>Apply protections on OANDA</h3></div>
+              <div><p className="eyebrow">POST-TRADE · BOT TRIGGER</p><h3>Set stop trigger and target</h3></div>
               <span className="pill neutral">{selectedTrade ? `${selectedTrade.side} · ${selectedTrade.id}` : 'No open trade'}</span>
           </div>
-          <p className="risk-helper">Only protection fields with values are sent to the selected open trade. Blank fields are left unchanged.</p>
+          <p className="risk-helper">The stop price is a bot-managed trigger, not a broker fixed stop. When the adverse price reaches it, the account-wide trailing profile starts at the broker. Any existing broker stop is left unchanged; take profit is still sent to OANDA.</p>
           {setupQuery.isError && <p className="risk-helper" role="alert">Could not load the configured strategy for Hyperopt comparison: {setupQuery.error instanceof Error ? setupQuery.error.message : 'setup unavailable'}</p>}
           {hyperoptReviewQuery.isError && <p className="risk-helper" role="alert">Could not load approved Hyperopt values: {hyperoptReviewQuery.error instanceof Error ? hyperoptReviewQuery.error.message : 'review unavailable'}</p>}
           {revision && !revisionMatches && <p className="risk-helper">The approved Hyperopt result does not match the currently configured strategy and timeframe for {selectedPair}.</p>}
@@ -1822,9 +1819,10 @@ export function RiskPage() {
           {form && <>
             <div className="settings-grid">
               <label className="field-block">
-                <span>Stop loss</span>
+                <span>Bot stop trigger</span>
                 <div className="value-mode"><input value={form.stopLoss ?? ''} placeholder="Chart or value" onChange={(event) => update('stopLoss', event.target.value || null)} />{modeOptions(form.stopLossMode, (value) => update('stopLossMode', value))}</div>
                 {renderValues(stopValues)}
+                <small className="risk-field-help">On a new trade, a broker emergency stop is placed three times farther from entry. The bot switches to account-wide trailing only when this trigger is reached.</small>
                 {form.stopLossSource === 'approved-hyperopt' && (
                   <small className="risk-field-help">
                     Using the approved Hyperopt stop loss by default. Changing this value and saving creates a per-pair Risk controls override.
@@ -1842,42 +1840,27 @@ export function RiskPage() {
                   ? 'With a fixed take profit, the OANDA target handles exits; strategy-exit signals and Hyperopt ROI are ignored. Opposite entry signals can still reverse a position.'
                   : 'Without a fixed take profit, automatic strategy-exit signals and Hyperopt ROI exits remain active.'}</small>
               </label>
-              <label className="field-block">
-                <span>Trailing stop loss (pips)</span>
-                <input type="number" min="0.1" step="0.1" value={trailingStopPips} onChange={(event) => setTrailingStopPips(event.target.value)} />
-                <small className="calculated-price">Price distance: {trailingDistance ?? '—'} {quote?.quoteCurrency ?? ''} · 1 pip = {quote?.pipSize ?? '—'}</small>
-                <small className="risk-hyperopt-reference">Approved Hyperopt trailing stop: {approvedHyperopt?.trailingStopLoss === true ? 'enabled' : approvedHyperopt?.trailingStopLoss === false ? 'disabled' : 'not specified'}{approvedHyperopt?.stopLoss ? ` · distance: ${approvedHyperopt.stopLoss.value} ${approvedHyperopt.stopLoss.unit ?? approvedHyperopt.stopLoss.mode}` : ''}</small>
-              </label>
             </div>
             <div className="risk-action-row">
               <button type="button" onClick={() => {
                 if (!selectedTrade) return
-                if (trailingStopPips.trim() && stopLossConfigured) {
-                  setExecutionFeedback({ message: 'Choose either a fixed stop-loss price or trailing stop, not both.', error: true, kind: 'protection' })
-                  return
-                }
-                if (trailingStopPips.trim() && !trailingDistance) {
-                  setExecutionFeedback({ message: 'Enter a valid trailing-stop pip distance and wait for the live instrument pip size.', error: true, kind: 'protection' })
-                  return
-                }
                 if (stopLossInvalid || takeProfitInvalid) {
                   setExecutionFeedback({ message: 'Enter valid stop-loss and take-profit values in the selected units.', error: true, kind: 'protection' })
                   return
                 }
-                if (!stopPrice && !takeProfitPrice && !trailingDistance) {
-                  setExecutionFeedback({ message: 'Set a stop loss, take profit, or trailing stop before applying.', error: true, kind: 'protection' })
+                if (!stopPrice && !takeProfitPrice) {
+                  setExecutionFeedback({ message: 'Set a stop trigger or take profit before applying.', error: true, kind: 'protection' })
                   return
                 }
                 setExecutionFeedback(null)
                 protectionMutation.mutate({
                   tradeId: selectedTrade.id,
                   payload: {
-                    ...(!trailingDistance && stopPrice ? { stopLoss: stopPrice } : {}),
+                    ...(stopPrice ? { stopLoss: stopPrice } : {}),
                     ...(takeProfitPrice ? { takeProfit: takeProfitPrice } : {}),
-                    ...(trailingDistance ? { trailingStopLossDistance: trailingDistance } : {}),
                   },
                 })
-              }} className="risk-action-button" disabled={!selectedTrade || !quote?.tradeable || protectionMutation.isPending}>{protectionMutation.isPending ? '⏳ Updating OANDA…' : '🔐 Apply protections on OANDA'}</button>
+              }} className="risk-action-button" disabled={!selectedTrade || !quote?.tradeable || protectionMutation.isPending}>{protectionMutation.isPending ? 'Saving…' : 'Save trigger and target'}</button>
             </div>
             {protectionActionDisabledMessage && <p className="risk-action-prerequisite" role="status">{protectionActionDisabledMessage}</p>}
           </>}

@@ -10,6 +10,7 @@ from freqtrade.forex.trailing_manager import (
     analyze_swing_structure,
     automatic_trailing_parameters,
     best_favorable_price,
+    emergency_stop_price,
     favorable_profit_pips,
     global_stop_loss_extension_price,
     near_peak_profit_protection,
@@ -17,6 +18,9 @@ from freqtrade.forex.trailing_manager import (
     trailing_direction_action,
     trailing_profile,
     trailing_time_multiplier,
+    virtual_stop_from_trade_comment,
+    virtual_stop_order_comment,
+    virtual_stop_triggered,
 )
 
 
@@ -51,6 +55,61 @@ def _swing_candles(direction: str) -> pd.DataFrame:
         "high": highs,
         "low": lows,
     })
+
+
+@pytest.mark.parametrize(
+    ("side", "trigger", "expected"),
+    [
+        ("BUY", "1.0950", Decimal("1.08500")),
+        ("SELL", "1.1050", Decimal("1.11500")),
+    ],
+)
+def test_emergency_stop_is_three_times_beyond_virtual_trigger(
+    side: str,
+    trigger: str,
+    expected: Decimal,
+) -> None:
+    assert emergency_stop_price(
+        Decimal("1.1000"),
+        Decimal(trigger),
+        side,
+        5,
+    ) == expected
+
+
+@pytest.mark.parametrize(
+    ("side", "bid", "ask", "expected"),
+    [
+        ("BUY", "1.0950", "1.0952", True),
+        ("BUY", "1.0951", "1.0953", False),
+        ("SELL", "1.1048", "1.1050", True),
+        ("SELL", "1.1047", "1.1049", False),
+    ],
+)
+def test_virtual_stop_uses_executable_exit_side(
+    side: str,
+    bid: str,
+    ask: str,
+    expected: bool,
+) -> None:
+    assert virtual_stop_triggered(
+        side,
+        Decimal(bid),
+        Decimal(ask),
+        Decimal("1.0950" if side == "BUY" else "1.1050"),
+    ) is expected
+
+
+def test_virtual_stop_marker_round_trips_price_and_daily_refresh_flag() -> None:
+    comment = virtual_stop_order_comment(
+        "entry-signal:global:M5",
+        Decimal("1.09500"),
+        refresh_daily_volatility=True,
+    )
+
+    assert virtual_stop_from_trade_comment({
+        "tradeClientExtensions": {"comment": comment},
+    }) == (Decimal("1.09500"), True)
 
 
 @pytest.mark.parametrize(

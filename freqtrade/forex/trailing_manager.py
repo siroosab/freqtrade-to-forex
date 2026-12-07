@@ -18,6 +18,9 @@ import pandas as pd
 
 from freqtrade.forex.models import OandaCandle, OandaInstrument, OandaPrice
 
+VIRTUAL_STOP_COMMENT_MARKER = "|vsl1:"
+EMERGENCY_STOP_MULTIPLIER = Decimal(3)
+
 
 @dataclass(frozen=True)
 class TrailingProfile:
@@ -58,6 +61,97 @@ class SwingStructureAnalysis:
     daily_direction: str | None
     hourly_direction: str | None
     approved_side: str | None
+
+
+def emergency_stop_price(
+    entry_price: Decimal,
+    trigger_price: Decimal,
+    side: str,
+    display_precision: int,
+) -> Decimal:
+    if (
+        not entry_price.is_finite()
+        or entry_price <= 0
+        or not trigger_price.is_finite()
+        or trigger_price <= 0
+        or isinstance(display_precision, bool)
+        or not isinstance(display_precision, int)
+        or display_precision < 0
+        or side not in {"BUY", "SELL"}
+    ):
+        raise ValueError("Virtual stop prices or instrument precision are invalid")
+    if (side == "BUY" and trigger_price >= entry_price) or (
+        side == "SELL" and trigger_price <= entry_price
+    ):
+        raise ValueError("Virtual stop trigger must be beyond entry in the adverse direction")
+    distance = abs(entry_price - trigger_price) * EMERGENCY_STOP_MULTIPLIER
+    emergency = entry_price - distance if side == "BUY" else entry_price + distance
+    if emergency <= 0:
+        raise ValueError("Emergency stop price must be positive")
+    precision_step = Decimal(1).scaleb(-display_precision)
+    emergency = emergency.quantize(
+        precision_step,
+        rounding=ROUND_FLOOR if side == "BUY" else ROUND_CEILING,
+    )
+    if (side == "BUY" and emergency >= trigger_price) or (
+        side == "SELL" and emergency <= trigger_price
+    ):
+        raise ValueError("Emergency stop must remain beyond the virtual stop trigger")
+    return emergency
+
+
+def virtual_stop_order_comment(
+    comment: str,
+    trigger_price: Decimal,
+    *,
+    refresh_daily_volatility: bool,
+) -> str:
+    suffix = (
+        f"{VIRTUAL_STOP_COMMENT_MARKER}{format(trigger_price, 'f')}:"
+        f"{'d' if refresh_daily_volatility else 's'}"
+    )
+    return f"{comment[: max(0, 100 - len(suffix))]}{suffix}"
+
+
+def virtual_stop_from_trade_comment(
+    trade: dict[str, Any],
+) -> tuple[Decimal, bool] | None:
+    extensions = trade.get("tradeClientExtensions") or trade.get("clientExtensions") or {}
+    if not isinstance(extensions, dict):
+        return None
+    comment = extensions.get("comment")
+    if not isinstance(comment, str) or VIRTUAL_STOP_COMMENT_MARKER not in comment:
+        return None
+    marker = comment.rsplit(VIRTUAL_STOP_COMMENT_MARKER, 1)[1].split("|", 1)[0]
+    parts = marker.split(":")
+    if len(parts) != 2 or parts[1] not in {"d", "s"}:
+        raise ValueError("Broker virtual-stop marker is invalid")
+    try:
+        trigger_price = Decimal(parts[0])
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError("Broker virtual-stop marker is invalid") from exc
+    if not trigger_price.is_finite() or trigger_price <= 0:
+        raise ValueError("Broker virtual-stop marker is invalid")
+    return trigger_price, parts[1] == "d"
+
+
+def virtual_stop_triggered(
+    side: str,
+    bid: Decimal,
+    ask: Decimal,
+    stop_price: Decimal,
+) -> bool:
+    if (
+        side not in {"BUY", "SELL"}
+        or not bid.is_finite()
+        or not ask.is_finite()
+        or not stop_price.is_finite()
+        or bid <= 0
+        or ask < bid
+        or stop_price <= 0
+    ):
+        raise ValueError("Virtual stop trigger received invalid side or prices")
+    return bid <= stop_price if side == "BUY" else ask >= stop_price
 
 
 def global_stop_loss_extension_price(
