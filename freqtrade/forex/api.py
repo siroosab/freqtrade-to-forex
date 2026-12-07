@@ -1915,7 +1915,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "instrument",
                         "signalTime",
                         "startedAt",
-                        "expiresAt",
                         "quoteTime",
                         "currentPrice",
                         "bestPrice",
@@ -1924,8 +1923,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "settingsKey",
                     )
                 )
-                or isinstance(value.get("trackingSeconds"), bool)
-                or not isinstance(value.get("trackingSeconds"), int)
+                or (
+                    "expiresAt" in value
+                    and not isinstance(value.get("expiresAt"), str)
+                )
+                or (
+                    "trackingSeconds" in value
+                    and (
+                        isinstance(value.get("trackingSeconds"), bool)
+                        or not isinstance(value.get("trackingSeconds"), int)
+                    )
+                )
                 or isinstance(value.get("displayPrecision"), bool)
                 or not isinstance(value.get("displayPrecision"), int)
             ):

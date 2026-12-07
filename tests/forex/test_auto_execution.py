@@ -3396,17 +3396,17 @@ def test_auto_execution_status_exposes_and_stop_clears_global_entry_tracking(
         "signalTime": "2026-10-13T11:45:00Z",
         "status": "tracking",
         "startedAt": "2026-10-13T12:00:00Z",
-        "expiresAt": "2026-10-13T12:03:00Z",
         "quoteTime": "2026-10-13T12:00:00Z",
         "currentPrice": "1.1002",
         "bestPrice": "1.1002",
+        "bestPriceTime": "2026-10-13T12:00:00Z",
         "triggerPrice": "1.1012",
         "adaptiveDistance": "0.0010",
         "pipSize": "0.0001",
-        "settingsKey": "M15|H1|normal|10|trailing|180|minute-candle-v1",
-        "trackingSeconds": 180,
+        "settingsKey": "M15|H1|normal|10|trailing|minute-candle-v3",
         "displayPrecision": 5,
-        "algorithmVersion": "minute-candle-v1",
+        "algorithmVersion": "minute-candle-v3",
+        "entryTrigger": "confirmed_pullback",
         "minuteHistory": [{"time": "2026-10-13T11:59:00Z", "high": "1.1", "low": "1.0"}],
         "samples": [{
             "time": "2026-10-13T12:00:00Z",
@@ -3418,9 +3418,14 @@ def test_auto_execution_status_exposes_and_stop_clears_global_entry_tracking(
     }
     previous_tracker = {
         **tracker,
+        "expiresAt": "2026-10-13T12:03:00Z",
+        "trackingSeconds": 180,
         "status": "expired",
+        "settingsKey": "M15|H1|normal|10|trailing|180|minute-candle-v2",
+        "algorithmVersion": "minute-candle-v2",
         "fallbackEntryAttempted": True,
     }
+    previous_tracker.pop("entryTrigger")
     state_path.write_text(
         json.dumps({
             "enabled": False,
