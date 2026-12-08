@@ -41,6 +41,20 @@ export type RiskConfig = {
   maxAdds: string
   source: string
 }
+export type GlobalSignalApplyInput = Pick<RiskConfig,
+  | 'globalSignalEnabled'
+  | 'globalSignalPrimaryTimeframe'
+  | 'globalSignalAuxiliaryTimeframe'
+  | 'globalSignalLongThresholdPercent'
+  | 'globalSignalShortThresholdPercent'
+  | 'globalSignalExitMode'
+  | 'globalSignalMinZoneCandles'
+> & { pair: string }
+export type GlobalSignalApplyResult = {
+  pairCount: number
+  pairs: string[]
+  settings: Omit<GlobalSignalApplyInput, 'pair'>
+}
 export type SupertrendAnalysis = {
   pair: string
   timeframe: string
@@ -1550,6 +1564,21 @@ export async function saveRiskConfig(config: RiskConfig): Promise<RiskConfig> {
   const response = await fetch(buildApiUrl('/api/v1/account/risk/config'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config) })
   if (!response.ok) throw new Error('Risk config rejected')
   return response.json() as Promise<RiskConfig>
+}
+
+export async function applyGlobalSignalToAllPairs(
+  config: GlobalSignalApplyInput,
+): Promise<GlobalSignalApplyResult> {
+  const response = await fetch(buildApiUrl('/api/v1/account/risk/config/apply-global-signal'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(config),
+  })
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({})) as { detail?: string }
+    throw new Error(body.detail ?? 'Global Signal settings could not be applied to all pairs.')
+  }
+  return response.json() as Promise<GlobalSignalApplyResult>
 }
 
 export async function getSettings(): Promise<AppSettings> {

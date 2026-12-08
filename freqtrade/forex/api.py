@@ -5218,6 +5218,156 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         )
         return dict(candidate)
 
+    @app.post("/api/v1/account/risk/config/apply-global-signal")
+    async def apply_global_signal_to_all_pairs(
+        payload: dict,
+        user_role: str | None = Header(default=None, alias="X-User-Role"),
+        csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+        session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    ) -> dict:
+        validate_write_access(user_role, csrf_token, session_token)
+
+        global_signal_fields = (
+            "globalSignalEnabled",
+            "globalSignalPrimaryTimeframe",
+            "globalSignalAuxiliaryTimeframe",
+            "globalSignalLongThresholdPercent",
+            "globalSignalShortThresholdPercent",
+            "globalSignalExitMode",
+            "globalSignalMinZoneCandles",
+        )
+        if not isinstance(payload.get("pair"), str) or any(
+            field not in payload for field in global_signal_fields
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="A source pair and complete Global Signal settings are required",
+            )
+        source_pair = normalize_pair(payload["pair"].strip())
+        if re.fullmatch(r"[A-Z0-9]{2,6}/[A-Z0-9]{2,6}", source_pair) is None:
+            raise HTTPException(status_code=400, detail="Source pair is invalid")
+        global_signal_input = {
+            field: payload[field] for field in global_signal_fields
+        }
+        try:
+            validated_global_signal = validate_global_signal_settings({
+                **GLOBAL_SIGNAL_DEFAULTS,
+                **global_signal_input,
+            })
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        settings_to_apply = {
+            "globalSignalEnabled": validated_global_signal["enabled"],
+            "globalSignalPrimaryTimeframe": validated_global_signal[
+                "primary_timeframe"
+            ],
+            "globalSignalAuxiliaryTimeframe": validated_global_signal[
+                "auxiliary_timeframe"
+            ],
+            "globalSignalLongThresholdPercent": validated_global_signal[
+                "long_threshold_percent"
+            ],
+            "globalSignalShortThresholdPercent": validated_global_signal[
+                "short_threshold_percent"
+            ],
+            "globalSignalExitMode": validated_global_signal["exit_mode"],
+            "globalSignalMinZoneCandles": validated_global_signal[
+                "min_zone_candles"
+            ],
+        }
+
+        risk_config_for_pair(source_pair)
+        setup = load_forex_config(
+            Path(os.environ.get("OANDA_CONFIG_PATH", "user_data/config.json"))
+        )
+        configured_instruments = os.environ.get("OANDA_INSTRUMENTS")
+        exchange_config = setup.get("exchange", {})
+        if not isinstance(exchange_config, dict):
+            exchange_config = {}
+        raw_pairs: object = (
+            configured_instruments.split(",")
+            if configured_instruments
+            else exchange_config.get("pair_whitelist", ())
+        )
+        if isinstance(raw_pairs, (list, tuple, set)):
+            configured_pairs = [
+                normalize_pair(str(raw_pair).strip())
+                for raw_pair in raw_pairs
+                if str(raw_pair).strip()
+                and re.fullmatch(
+                    r"[A-Z0-9]{2,6}/[A-Z0-9]{2,6}",
+                    normalize_pair(str(raw_pair).strip()),
+                )
+            ]
+        elif isinstance(raw_pairs, str):
+            configured_pairs = [
+                normalize_pair(raw_pair.strip())
+                for raw_pair in raw_pairs.split(",")
+                if raw_pair.strip()
+                and re.fullmatch(
+                    r"[A-Z0-9]{2,6}/[A-Z0-9]{2,6}",
+                    normalize_pair(raw_pair.strip()),
+                )
+            ]
+        else:
+            configured_pairs = []
+
+        if configured_pairs:
+            if source_pair not in configured_pairs:
+                raise HTTPException(
+                    status_code=400,
+                    detail="The source pair is not part of the configured instrument list",
+                )
+            target_pairs = list(dict.fromkeys(configured_pairs))
+        else:
+            target_pairs = list(RISK_CONFIG_BY_PAIR)
+            if source_pair not in target_pairs:
+                raise HTTPException(
+                    status_code=400,
+                    detail="No configured instrument list is available for this source pair",
+                )
+
+        updated_configs: dict[str, dict[str, object]] = {}
+        for target_pair in target_pairs:
+            candidate = dict(risk_config_for_pair(target_pair))
+            candidate.update(settings_to_apply)
+            candidate["pair"] = target_pair
+            updated_configs[target_pair] = candidate
+
+        persisted_configs = {**RISK_CONFIG_BY_PAIR, **updated_configs}
+        try:
+            risk_config_state_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary_path = risk_config_state_path.with_suffix(".tmp")
+            temporary_path.write_text(
+                json.dumps(persisted_configs, indent=2, default=str) + "\n",
+                encoding="utf-8",
+            )
+            temporary_path.replace(risk_config_state_path)
+        except OSError as exc:
+            logger.exception("Could not persist Global Signal settings for all pairs")
+            raise HTTPException(
+                status_code=500,
+                detail=f"Global Signal settings could not be saved: {exc}",
+            ) from exc
+
+        RISK_CONFIG_BY_PAIR.update(updated_configs)
+        record_audit_event(
+            "risk.global_signal.apply_all",
+            details={
+                "sourcePair": source_pair,
+                "affectedPairs": target_pairs,
+                "settings": settings_to_apply,
+            },
+            username=user_role,
+            role=user_role,
+            allowed=True,
+        )
+        return {
+            "pairCount": len(updated_configs),
+            "pairs": target_pairs,
+            "settings": settings_to_apply,
+        }
+
     @app.get("/api/v1/audit/logs")
     async def audit_logs() -> list[dict]:
         return [

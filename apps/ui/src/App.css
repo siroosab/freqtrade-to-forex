@@ -1305,6 +1305,16 @@
   margin-top: 18px;
 }
 
+.global-signal-action-row {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.global-signal-action-row > button {
+  flex: 1 1 220px;
+  width: auto;
+}
+
 .risk-action-prerequisite {
   margin: 10px 0 0;
   padding: 10px 12px;

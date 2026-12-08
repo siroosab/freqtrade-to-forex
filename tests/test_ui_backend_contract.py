@@ -1870,6 +1870,108 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
     assert restored_eur.json()["supertrendTimeframe"] == "H4"
 
 
+def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_settings(
+    tmp_path,
+    monkeypatch,
+):
+    risk_path = tmp_path / "risk-config.json"
+    setup_path = tmp_path / "config.json"
+    risk_path.write_text(
+        json.dumps({
+            "EUR/USD": {
+                "pair": "EUR/USD",
+                "maxExposure": "25",
+                "maxExposureMode": "margin_percent",
+                "stopLoss": "1.2",
+                "volumeUsagePercent": 12,
+            },
+            "GBP/USD": {
+                "pair": "GBP/USD",
+                "maxExposure": "5000",
+                "maxExposureMode": "units",
+                "stopLoss": "2.5",
+                "volumeUsagePercent": 8,
+            },
+            "AUD/USD": {
+                "pair": "AUD/USD",
+                "maxExposure": "40",
+                "maxExposureMode": "margin_gbp",
+                "stopLoss": "0.9",
+                "volumeUsagePercent": 20,
+            },
+        }),
+        encoding="utf-8",
+    )
+    setup_path.write_text(
+        json.dumps({"exchange": {"pair_whitelist": ["EUR_USD", "GBP_USD", "AUD_USD"]}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
+    monkeypatch.setenv("OANDA_CONFIG_PATH", str(setup_path))
+    monkeypatch.delenv("OANDA_INSTRUMENTS", raising=False)
+
+    global_signal_settings = {
+        "globalSignalEnabled": True,
+        "globalSignalPrimaryTimeframe": "M30",
+        "globalSignalAuxiliaryTimeframe": "H4",
+        "globalSignalLongThresholdPercent": 62.5,
+        "globalSignalShortThresholdPercent": 37.5,
+        "globalSignalExitMode": "signal",
+        "globalSignalMinZoneCandles": 22,
+    }
+
+    with TestClient(create_app(tmp_path / "global-signal-bulk.sqlite")) as client:
+        headers = _auth_headers(client)
+        applied = client.post(
+            "/api/v1/account/risk/config/apply-global-signal",
+            headers=headers,
+            json={
+                "pair": "EUR/USD",
+                **global_signal_settings,
+                "maxExposure": "1",
+                "volumeUsagePercent": 0,
+            },
+        )
+        invalid = client.post(
+            "/api/v1/account/risk/config/apply-global-signal",
+            headers=headers,
+            json={
+                "pair": "EUR/USD",
+                **global_signal_settings,
+                "globalSignalLongThresholdPercent": 35,
+            },
+        )
+        viewer_attempt = client.post(
+            "/api/v1/account/risk/config/apply-global-signal",
+            headers=_auth_headers(client, role="viewer"),
+            json={"pair": "EUR/USD", **global_signal_settings},
+        )
+
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["pairCount"] == 3
+    assert set(applied.json()["pairs"]) == {"EUR/USD", "GBP/USD", "AUD/USD"}
+    assert applied.json()["settings"] == global_signal_settings
+    assert invalid.status_code == 400
+    assert viewer_attempt.status_code == 403
+
+    persisted = json.loads(risk_path.read_text(encoding="utf-8"))
+    expected_pair_settings = {
+        "EUR/USD": ("25", "margin_percent", "1.2", 12),
+        "GBP/USD": ("5000", "units", "2.5", 8),
+        "AUD/USD": ("40", "margin_gbp", "0.9", 20),
+    }
+    for pair, (exposure, exposure_mode, stop_loss, volume_usage) in expected_pair_settings.items():
+        config = persisted[pair]
+        assert {
+            key: config[key]
+            for key in global_signal_settings
+        } == global_signal_settings
+        assert config["maxExposure"] == exposure
+        assert config["maxExposureMode"] == exposure_mode
+        assert config["stopLoss"] == stop_loss
+        assert config["volumeUsagePercent"] == volume_usage
+
+
 def test_account_trailing_mode_persists_global_automatic_periods(
     tmp_path,
     monkeypatch,

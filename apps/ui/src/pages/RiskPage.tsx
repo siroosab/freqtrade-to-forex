@@ -22,6 +22,7 @@ import {
   getSetupStatus,
   type PortfolioRiskConfig,
   type AggregateStopRiskSummary,
+  applyGlobalSignalToAllPairs,
   saveRiskConfig,
   getStrategyReview,
   type LiveQuote,
@@ -298,6 +299,32 @@ export function RiskPage() {
         queryKey: ['risk-chart', savedConfig.pair],
       })
     },
+  })
+  const [applyAllFeedback, setApplyAllFeedback] = useState<{
+    message: string
+    error: boolean
+  } | null>(null)
+  const applyGlobalSignalMutation = useMutation({
+    mutationFn: applyGlobalSignalToAllPairs,
+    onSuccess: async (result) => {
+      setFormDrafts((current) => Object.fromEntries(
+        Object.entries(current).map(([draftPair, draft]) => [
+          draftPair,
+          { ...draft, ...result.settings },
+        ]),
+      ))
+      setApplyAllFeedback({
+        message: `✅ Applied these Global Signal settings to ${result.pairCount} configured ${result.pairCount === 1 ? 'pair' : 'pairs'}.`,
+        error: false,
+      })
+      await queryClient.invalidateQueries({ queryKey: ['risk-config'] })
+    },
+    onError: (error) => setApplyAllFeedback({
+      message: error instanceof Error
+        ? error.message
+        : 'Global Signal settings could not be applied to all pairs.',
+      error: true,
+    }),
   })
   const protectionMutation = useMutation({
     mutationFn: ({ tradeId, payload }: {
@@ -692,6 +719,21 @@ export function RiskPage() {
       onError: (error) => setSaveFeedback(
         error instanceof Error ? error.message : 'Risk policy was rejected by the backend.',
       ),
+    })
+  }
+
+  const applyGlobalSignalPolicyToAllPairs = () => {
+    if (!form) return
+    setApplyAllFeedback(null)
+    applyGlobalSignalMutation.mutate({
+      pair: selectedPair,
+      globalSignalEnabled: form.globalSignalEnabled,
+      globalSignalPrimaryTimeframe: form.globalSignalPrimaryTimeframe,
+      globalSignalAuxiliaryTimeframe: form.globalSignalAuxiliaryTimeframe,
+      globalSignalLongThresholdPercent: form.globalSignalLongThresholdPercent,
+      globalSignalShortThresholdPercent: form.globalSignalShortThresholdPercent,
+      globalSignalExitMode: form.globalSignalExitMode,
+      globalSignalMinZoneCandles: form.globalSignalMinZoneCandles,
     })
   }
 
@@ -1530,16 +1572,48 @@ export function RiskPage() {
           </small>
           {globalSignalSettingsUnsaved && (
             <small className="supertrend-unsaved" role="status">
-              Global Signal changes are not active yet. Save the Risk policy to apply them.
+              Global Signal changes are not active yet. Save the Risk policy or apply them to all pairs.
             </small>
           )}
           {saveFeedback && <p className="risk-save-feedback" role="status">{saveFeedback}</p>}
-          <div className="risk-action-row">
+          {applyAllFeedback && (
+            <p
+              className={applyAllFeedback.error ? 'risk-trade-status--error' : 'risk-save-feedback'}
+              role={applyAllFeedback.error ? 'alert' : 'status'}
+            >
+              {applyAllFeedback.message}
+            </p>
+          )}
+          <small className="global-signal-save-note">
+            🌐 Copies only these Global Signal settings to configured pairs. Pair exposure, volume usage, and other risk settings stay unchanged.
+          </small>
+          <div className="risk-action-row global-signal-action-row">
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={applyGlobalSignalPolicyToAllPairs}
+              disabled={
+                !form
+                || !selectedPair
+                || applyGlobalSignalMutation.isPending
+                || saveMutation.isPending
+                || !globalSignalSettingsValid
+              }
+            >
+              {applyGlobalSignalMutation.isPending
+                ? '⏳ Applying…'
+                : '🌐 Apply Global Signal to all pairs'}
+            </button>
             <button
               type="button"
               className="risk-action-button"
               onClick={saveRiskPolicy}
-              disabled={!form || saveMutation.isPending || !globalSignalSettingsValid}
+              disabled={
+                !form
+                || saveMutation.isPending
+                || applyGlobalSignalMutation.isPending
+                || !globalSignalSettingsValid
+              }
             >
               {saveMutation.isPending ? '⏳ Saving…' : '💾 Save risk policy'}
             </button>
