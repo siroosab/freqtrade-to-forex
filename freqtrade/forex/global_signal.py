@@ -35,9 +35,10 @@ GLOBAL_SIGNAL_MIN_ENTRY_TRACKING_SECONDS = 15
 GLOBAL_SIGNAL_MAX_ENTRY_TRACKING_SECONDS = 3600
 INVERSE_ENTRY_SUPERTREND_ATR_PERIOD = 10
 INVERSE_ENTRY_SUPERTREND_MULTIPLIER = 3.2
+INVERSE_ENTRY_SUPERTREND_REQUIRED_CANDLES = 10
 INVERSE_ENTRY_SUPERTREND_MINIMUM_HISTORY_CANDLES = 200
 INVERSE_ENTRY_SUPERTREND_HISTORY_SIZE = 20
-INVERSE_ENTRY_TRACKING_ALGORITHM = "minute-supertrend-v1"
+INVERSE_ENTRY_TRACKING_ALGORITHM = "minute-supertrend-v2"
 
 
 class GlobalSignalSettings(TypedDict):
@@ -644,10 +645,34 @@ def advance_global_signal_entry_tracking(
         else None
     )
     supertrend_side = minute_history[-1]["side"] if minute_history else "NEUTRAL"
+    confirmed_candles = 0
+    expected_direction = 1 if side == "LONG" else -1
+    for candle in reversed(list(candles.itertuples(index=False))):
+        try:
+            close = Decimal(str(candle.close))
+            high = Decimal(str(candle.high))
+            low = Decimal(str(candle.low))
+            supertrend = Decimal(str(candle.supertrend))
+            direction = int(candle.st_dir)
+        except (AttributeError, InvalidOperation, TypeError, ValueError):
+            break
+        if (
+            not all(value.is_finite() and value > 0 for value in (close, high, low, supertrend))
+            or high < low
+            or not low <= close <= high
+            or direction != expected_direction
+        ):
+            break
+        confirmed_candles += 1
+        if confirmed_candles >= INVERSE_ENTRY_SUPERTREND_REQUIRED_CANDLES:
+            confirmed_candles = INVERSE_ENTRY_SUPERTREND_REQUIRED_CANDLES
+            break
+    remaining_candles = (
+        INVERSE_ENTRY_SUPERTREND_REQUIRED_CANDLES - confirmed_candles
+    )
     expires_at = started_at + timedelta(seconds=tracking_seconds)
     triggered = (
-        current_supertrend is not None
-        and supertrend_side == side
+        remaining_candles == 0
         and now.astimezone(UTC) <= expires_at
     )
     expired = not triggered and now.astimezone(UTC) >= expires_at
@@ -684,6 +709,9 @@ def advance_global_signal_entry_tracking(
         "supertrendSide": supertrend_side,
         "supertrendAtrPeriod": INVERSE_ENTRY_SUPERTREND_ATR_PERIOD,
         "supertrendMultiplier": INVERSE_ENTRY_SUPERTREND_MULTIPLIER,
+        "supertrendCandlesRequired": INVERSE_ENTRY_SUPERTREND_REQUIRED_CANDLES,
+        "supertrendCandlesConfirmed": confirmed_candles,
+        "supertrendCandlesRemaining": remaining_candles,
         "pipSize": format(tracker_pip_size, "f"),
         "displayPrecision": display_precision,
         "algorithmVersion": INVERSE_ENTRY_TRACKING_ALGORITHM,

@@ -2510,7 +2510,7 @@ class OandaAutoStrategyExecutor:
                     str(settings["min_zone_candles"]),
                     settings["entry_mode"],
                     str(settings["entry_tracking_seconds"]),
-                    "minute-supertrend-v1",
+                    INVERSE_ENTRY_TRACKING_ALGORITHM,
                 )),
                 now=datetime.now(UTC),
                 quote_time=price.time,

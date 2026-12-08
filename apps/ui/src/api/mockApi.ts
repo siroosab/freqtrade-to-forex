@@ -739,6 +739,9 @@ export type GlobalSignalEntryTracking = {
   supertrendSide?: 'LONG' | 'SHORT' | 'NEUTRAL'
   supertrendAtrPeriod?: number
   supertrendMultiplier?: number
+  supertrendCandlesRequired?: number
+  supertrendCandlesConfirmed?: number
+  supertrendCandlesRemaining?: number
   entryTrigger?: 'sharp_momentum' | 'confirmed_pullback' | 'supertrend_1m'
   entryOrderStatus?: string
   algorithmVersion?: string

@@ -563,7 +563,7 @@ function GlobalSignalEntryChart({
       priceValue: Number(sample.price),
       supertrendValue: sample.supertrend
         ? Number(sample.supertrend)
-        : tracker.algorithmVersion === 'minute-supertrend-v1'
+        : tracker.algorithmVersion?.startsWith('minute-supertrend-v')
           ? Number.NaN
           : Number(sample.triggerPrice),
     }))
@@ -645,12 +645,46 @@ function GlobalSignalEntryChart({
     .map(({ sample, index }, pathIndex) => `${pathIndex === 0 ? 'M' : 'L'} ${x(index)} ${y(sample[key])}`)
     .join(' ')
   const trackerStatus = tracker.status === 'tracking'
-    ? 'Waiting for confirmation'
+    ? 'Waiting'
     : tracker.status === 'triggered'
       ? 'Completed'
       : tracker.status === 'expired'
         ? 'Wait ended'
         : 'Rejected'
+  const statusEmoji = tracker.status === 'tracking'
+    ? '👀'
+    : tracker.status === 'triggered'
+      ? '✅'
+      : tracker.status === 'expired'
+        ? '⏱️'
+        : '❌'
+  const requiredCandles = tracker.supertrendCandlesRequired ?? 10
+  const historicalConfirmedCandles = (() => {
+    let confirmed = 0
+    for (const candle of [...(tracker.minuteHistory ?? [])].reverse()) {
+      if (
+        candle.side !== tracker.side
+        || !candle.supertrend
+        || !Number.isFinite(Number(candle.supertrend))
+      ) {
+        break
+      }
+      confirmed += 1
+      if (confirmed >= requiredCandles) break
+    }
+    return confirmed
+  })()
+  const confirmedCandles = Math.max(
+    0,
+    Math.min(
+      requiredCandles,
+      tracker.supertrendCandlesConfirmed ?? historicalConfirmedCandles,
+    ),
+  )
+  const remainingCandles = Math.max(
+    0,
+    tracker.supertrendCandlesRemaining ?? requiredCandles - confirmedCandles,
+  )
   const formatPrice = (value: number) => value.toFixed(precision)
   const formatTime = (value: string) => {
     const timestamp = Date.parse(value)
@@ -691,6 +725,12 @@ function GlobalSignalEntryChart({
         <div>
           <strong>{tracker.pair}</strong>
           <span className={`entry-tracking-side entry-tracking-side--${tracker.side.toLowerCase()}`}>
+            <span
+              className={`entry-tracking-status-emoji${tracker.status === 'tracking' ? ' entry-tracking-status-emoji--blinking' : ''}`}
+              aria-hidden="true"
+            >
+              {statusEmoji}
+            </span>
             {tracker.side} entry · {trackerStatus}
           </span>
         </div>
@@ -698,13 +738,36 @@ function GlobalSignalEntryChart({
       </header>
       <div className="entry-tracking-chart-heading">
         <span>1-minute close and Supertrend</span>
-        <strong>{tracker.status === 'tracking' ? `${remainingLabel} left` : trackerStatus}</strong>
+        <strong>
+          🕯️ {confirmedCandles}/{requiredCandles} valid
+          {remainingCandles > 0 ? ` · ${remainingCandles} left` : ''}
+        </strong>
+      </div>
+      <div
+        className={`entry-tracking-candle-progress entry-tracking-candle-progress--${tracker.status}`}
+        role="meter"
+        aria-valuemin={0}
+        aria-valuemax={requiredCandles}
+        aria-valuenow={confirmedCandles}
+        aria-valuetext={`${confirmedCandles} of ${requiredCandles} valid one-minute candles; ${remainingCandles} remaining`}
+        aria-label="One-minute Supertrend confirmation"
+      >
+        <div aria-hidden="true">
+          {Array.from({ length: requiredCandles }, (_, index) => (
+            <i key={index} className={index < confirmedCandles ? 'is-confirmed' : ''} />
+          ))}
+        </div>
+        <strong>
+          {remainingCandles > 0
+            ? `${remainingCandles} candle${remainingCandles === 1 ? '' : 's'} remaining`
+            : `${requiredCandles}/${requiredCandles} confirmed`}
+        </strong>
       </div>
       <svg
         className="entry-tracking-chart"
         viewBox="0 0 520 156"
         role="img"
-        aria-label={`${tracker.pair} ${tracker.side} entry ${trackerStatus}. Current quote ${formatPrice(Number(tracker.currentPrice))}; one-minute Supertrend ${tracker.currentSupertrend ? formatPrice(Number(tracker.currentSupertrend)) : 'unavailable'}; direction ${trendLabel}.`}
+        aria-label={`${tracker.pair} ${tracker.side} entry ${trackerStatus}. ${confirmedCandles} of ${requiredCandles} valid one-minute Supertrend candles confirmed; ${remainingCandles} remaining. Current quote ${formatPrice(Number(tracker.currentPrice))}; one-minute Supertrend ${tracker.currentSupertrend ? formatPrice(Number(tracker.currentSupertrend)) : 'unavailable'}; direction ${trendLabel}.`}
       >
         <title>{`${tracker.pair} ${tracker.side} one-minute Supertrend entry confirmation`}</title>
         {[top, (top + bottom) / 2, bottom].map((lineY) => (
@@ -756,12 +819,12 @@ function GlobalSignalEntryChart({
       </div>
       <p className="entry-tracking-caption">
         {tracker.status === 'tracking'
-          ? `Waiting for a completed 1-minute Supertrend to agree with ${tracker.side}.`
+          ? `👀 Waiting for ${remainingCandles} more consecutive, valid 1-minute Supertrend candle${remainingCandles === 1 ? '' : 's'} to agree with ${tracker.side}.`
           : tracker.status === 'triggered'
-            ? `The 1-minute Supertrend confirmed the signal. ${orderStatus ?? 'Entry order submitted'}.`
+            ? `✅ Ten consecutive 1-minute Supertrend candles confirmed the signal. ${orderStatus ?? 'Entry order submitted'}.`
             : tracker.status === 'expired'
-              ? 'The confirmation window ended without an aligned 1-minute Supertrend. No order was placed.'
-              : `Rejected: ${rejectionReason}`}
+              ? `⏱️ The confirmation window ended with ${remainingCandles} candle${remainingCandles === 1 ? '' : 's'} still needed. No order was placed.`
+              : `❌ Rejected: ${rejectionReason}`}
       </p>
     </article>
   )
@@ -2122,11 +2185,11 @@ export function DashboardPage() {
                     <p className="eyebrow">Global Signal</p>
                     <h4>Inverse trailing entry history</h4>
                   </div>
-                  <span>
-                    {activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'tracking').length} waiting ·{' '}
-                    {activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'expired').length} wait ended ·{' '}
-                    {activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'triggered').length} completed ·{' '}
-                    {activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'cancelled').length} rejected
+                  <span className="entry-tracking-summary">
+                    <span><i aria-hidden="true">👀</i> {activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'tracking').length} waiting</span>
+                    <span><i aria-hidden="true">⏱️</i> {activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'expired').length} wait ended</span>
+                    <span><i aria-hidden="true">✅</i> {activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'triggered').length} completed</span>
+                    <span><i aria-hidden="true">❌</i> {activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'cancelled').length} rejected</span>
                   </span>
                 </div>
                 {activeGlobalEntryTrackers.length > 0

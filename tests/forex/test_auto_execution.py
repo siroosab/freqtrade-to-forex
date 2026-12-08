@@ -1883,7 +1883,7 @@ async def test_order_book_entry_reprices_every_ten_minutes_then_uses_market(
     [
         (
             {"type": "ORDER_CANCEL", "orderID": "missing-order"},
-            "minute-supertrend-v1",
+            "minute-supertrend-v2",
             True,
         ),
         (
@@ -1893,10 +1893,10 @@ async def test_order_book_entry_reprices_every_ten_minutes_then_uses_market(
         ),
         (
             {"type": "ORDER_FILL", "orderID": "missing-order"},
-            "minute-supertrend-v1",
+            "minute-supertrend-v2",
             False,
         ),
-        (None, "minute-supertrend-v1", False),
+        (None, "minute-supertrend-v2", False),
     ],
 )
 async def test_missing_global_signal_pending_order_replacement_requires_confirmed_cancel(

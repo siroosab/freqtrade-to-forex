@@ -2185,6 +2185,22 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+.entry-tracking-section-heading > .entry-tracking-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px 12px;
+}
+
+.entry-tracking-summary span {
+  white-space: nowrap;
+}
+
+.entry-tracking-summary i {
+  font-style: normal;
+}
+
 .entry-tracking-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2279,35 +2295,66 @@ button:disabled {
   font-weight: 650;
 }
 
-.entry-tracking-card--tracking .entry-tracking-side::before,
-.entry-tracking-card--triggered .entry-tracking-side::before,
-.entry-tracking-card--expired .entry-tracking-side::before {
+.entry-tracking-status-emoji {
   display: inline-block;
-  width: 7px;
-  height: 7px;
-  margin-right: 6px;
-  border-radius: 50%;
-  background: currentColor;
-  content: '';
-  vertical-align: 1px;
+  margin-right: 4px;
+  font-size: 0.9rem;
+  vertical-align: -1px;
 }
 
-.entry-tracking-card--tracking .entry-tracking-side::before {
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--terminal-accent) 18%, transparent);
+.entry-tracking-status-emoji--blinking {
+  animation: entry-tracking-blink 1.15s steps(2, start) infinite;
 }
 
-.entry-tracking-card--triggered .entry-tracking-side::before {
-  border-radius: 1px;
+@keyframes entry-tracking-blink {
+  to {
+    opacity: 0.25;
+  }
 }
 
-.entry-tracking-card--expired .entry-tracking-side::before {
-  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+@media (prefers-reduced-motion: reduce) {
+  .entry-tracking-status-emoji--blinking {
+    animation: none;
+  }
 }
 
-.entry-tracking-card--cancelled .entry-tracking-side::before {
-  border-radius: 0;
-  background: var(--terminal-negative);
-  clip-path: polygon(15% 0, 85% 0, 100% 50%, 85% 100%, 15% 100%, 0 50%);
+.entry-tracking-candle-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.entry-tracking-candle-progress > div {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 4px;
+  min-width: 80px;
+}
+
+.entry-tracking-candle-progress i {
+  height: 6px;
+  border: 1px solid var(--terminal-line);
+  border-radius: 2px;
+  background: var(--terminal-raised);
+}
+
+.entry-tracking-candle-progress i.is-confirmed {
+  border-color: var(--terminal-accent);
+  background: var(--terminal-accent);
+}
+
+.entry-tracking-candle-progress--triggered i.is-confirmed {
+  border-color: var(--terminal-positive);
+  background: var(--terminal-positive);
+}
+
+.entry-tracking-candle-progress > strong {
+  color: var(--terminal-text);
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .entry-tracking-side--long {

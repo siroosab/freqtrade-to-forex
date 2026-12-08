@@ -332,7 +332,7 @@ def test_inverse_entry_waits_for_matching_completed_one_minute_supertrend(monkey
         pip_size="0.0001",
         minute_candles=_minute_history(),
         tracking_seconds=900,
-        settings_key="global|15|minute-supertrend-v1",
+        settings_key="global|15|minute-supertrend-v2",
         now=now,
         quote_time=now.isoformat(),
         display_precision=5,
@@ -341,6 +341,8 @@ def test_inverse_entry_waits_for_matching_completed_one_minute_supertrend(monkey
     assert not triggered
     assert tracking["status"] == "tracking"
     assert tracking["supertrendSide"] == "SHORT"
+    assert tracking["supertrendCandlesConfirmed"] == 0
+    assert tracking["supertrendCandlesRemaining"] == 10
     assert tracking["trackingSeconds"] == 900
     assert tracking["expiresAt"] == "2026-10-13T12:15:00+00:00"
     assert tracking["samples"][-1]["supertrend"] == "1.0995"
@@ -355,7 +357,7 @@ def test_inverse_entry_waits_for_matching_completed_one_minute_supertrend(monkey
         pip_size=None,
         minute_candles=_minute_history(),
         tracking_seconds=900,
-        settings_key="global|15|minute-supertrend-v1",
+        settings_key="global|15|minute-supertrend-v2",
         now=now + timedelta(minutes=1),
         quote_time="2026-10-13T12:01:00Z",
         display_precision=5,
@@ -365,6 +367,69 @@ def test_inverse_entry_waits_for_matching_completed_one_minute_supertrend(monkey
     assert tracking["status"] == "triggered"
     assert tracking["entryTrigger"] == "supertrend_1m"
     assert tracking["supertrendSide"] == "LONG"
+    assert tracking["supertrendCandlesConfirmed"] == 10
+    assert tracking["supertrendCandlesRemaining"] == 0
+
+
+def test_inverse_entry_counts_existing_valid_streak_and_waits_for_ten_candles(
+    monkeypatch,
+) -> None:
+    def set_supertrend(candles, atr_period, multiplier):
+        assert atr_period == 10
+        assert multiplier == 3.2
+        candles["supertrend"] = 1.0995
+        candles["st_dir"] = candles["close"].map(
+            lambda close: 1 if Decimal(str(close)) > Decimal("1.1000") else -1
+        )
+        return candles
+
+    monkeypatch.setattr("freqtrade.forex.global_signal.add_supertrend", set_supertrend)
+    now = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
+    candles = _minute_history()
+    for candle in candles[-9:]:
+        candle["close"] = "1.1001"
+
+    tracking, triggered = advance_global_signal_entry_tracking(
+        None,
+        side="LONG",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1000",
+        ask="1.1002",
+        pip_size="0.0001",
+        minute_candles=candles,
+        tracking_seconds=900,
+        settings_key="global|15|minute-supertrend-v2",
+        now=now,
+        quote_time=now.isoformat(),
+        display_precision=5,
+    )
+
+    assert not triggered
+    assert tracking["status"] == "tracking"
+    assert tracking["supertrendCandlesConfirmed"] == 9
+    assert tracking["supertrendCandlesRemaining"] == 1
+
+    for candle in candles[-10:]:
+        candle["close"] = "1.1001"
+    tracking, triggered = advance_global_signal_entry_tracking(
+        tracking,
+        side="LONG",
+        signal_time="2026-10-13T11:45:00Z",
+        bid="1.1000",
+        ask="1.1002",
+        pip_size=None,
+        minute_candles=candles,
+        tracking_seconds=900,
+        settings_key="global|15|minute-supertrend-v2",
+        now=now + timedelta(minutes=1),
+        quote_time="2026-10-13T12:01:00Z",
+        display_precision=5,
+    )
+
+    assert triggered
+    assert tracking["status"] == "triggered"
+    assert tracking["supertrendCandlesConfirmed"] == 10
+    assert tracking["supertrendCandlesRemaining"] == 0
 
 
 def test_inverse_entry_wait_ends_without_supertrend_confirmation(monkeypatch) -> None:
@@ -385,7 +450,7 @@ def test_inverse_entry_wait_ends_without_supertrend_confirmation(monkeypatch) ->
         pip_size="0.0001",
         minute_candles=_minute_history(),
         tracking_seconds=900,
-        settings_key="global|15|minute-supertrend-v1",
+        settings_key="global|15|minute-supertrend-v2",
         now=now,
         quote_time=now.isoformat(),
         display_precision=5,
@@ -401,7 +466,7 @@ def test_inverse_entry_wait_ends_without_supertrend_confirmation(monkeypatch) ->
         pip_size=None,
         minute_candles=_minute_history(),
         tracking_seconds=900,
-        settings_key="global|15|minute-supertrend-v1",
+        settings_key="global|15|minute-supertrend-v2",
         now=now + timedelta(minutes=15),
         quote_time="2026-10-13T12:15:00Z",
         display_precision=5,
@@ -430,7 +495,7 @@ def test_inverse_entry_settings_change_rejects_the_active_tracker(monkeypatch) -
         pip_size="0.0001",
         minute_candles=_minute_history(),
         tracking_seconds=900,
-        settings_key="global|15|minute-supertrend-v1",
+        settings_key="global|15|minute-supertrend-v2",
         now=now,
         quote_time=now.isoformat(),
         display_precision=5,
@@ -445,7 +510,7 @@ def test_inverse_entry_settings_change_rejects_the_active_tracker(monkeypatch) -
         pip_size=None,
         minute_candles=_minute_history(),
         tracking_seconds=1800,
-        settings_key="global|30|minute-supertrend-v1",
+        settings_key="global|30|minute-supertrend-v2",
         now=now + timedelta(minutes=1),
         quote_time="2026-10-13T12:01:00Z",
         display_precision=5,
