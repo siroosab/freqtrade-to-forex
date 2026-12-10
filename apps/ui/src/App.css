@@ -1097,13 +1097,14 @@
   gap: 10px;
 }
 
-.global-signal-threshold-control input[type="number"] {
+.global-signal-threshold-control input[type="range"] {
   width: 100%;
   min-width: 0;
+  accent-color: #22d3ee;
 }
 
 .global-signal-threshold-control output {
-  min-width: 2ch;
+  min-width: 4ch;
   color: #e2e8f0;
   font-variant-numeric: tabular-nums;
   font-weight: 700;

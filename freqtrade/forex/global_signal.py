@@ -19,22 +19,22 @@ from freqtrade.forex.supertrend_filter import (
 from freqtrade.timeframe import timeframe_to_seconds
 
 
-GLOBAL_SIGNAL_THRESHOLD_MODE = "ema-boundary-distance-v1"
 GLOBAL_SIGNAL_DEFAULTS = {
     "globalSignalEnabled": False,
     "globalSignalPrimaryTimeframe": "M15",
     "globalSignalAuxiliaryTimeframe": "H1",
-    "globalSignalLongThresholdPercent": 0.0,
-    "globalSignalShortThresholdPercent": 0.0,
+    "globalSignalLongThresholdPercent": 55.0,
+    "globalSignalShortThresholdPercent": 45.0,
     "globalSignalExitMode": "normal",
     "globalSignalMinZoneCandles": 15,
     "globalSignalEntryMode": "trailing",
     "globalSignalEntryTrackingSeconds": 900,
-    "globalSignalThresholdMode": GLOBAL_SIGNAL_THRESHOLD_MODE,
 }
 GLOBAL_SIGNAL_MIN_ZONE_CANDLES = 1000
 GLOBAL_SIGNAL_MIN_ENTRY_TRACKING_SECONDS = 15
 GLOBAL_SIGNAL_MAX_ENTRY_TRACKING_SECONDS = 3600
+GLOBAL_SIGNAL_LONG_POSITION_CEILING_PERCENT = 99.0
+GLOBAL_SIGNAL_SHORT_POSITION_FLOOR_PERCENT = 1.0
 INVERSE_ENTRY_SUPERTREND_ATR_PERIOD = 10
 INVERSE_ENTRY_SUPERTREND_MULTIPLIER = 3.2
 INVERSE_ENTRY_SUPERTREND_REQUIRED_CANDLES = 10
@@ -112,11 +112,11 @@ def validate_global_signal_settings(
     short_threshold_percent = _threshold_percent(
         config, "globalSignalShortThresholdPercent"
     )
-    if short_threshold_percent >= 100:
+    if long_threshold_percent <= short_threshold_percent:
         raise ValueError(
-            "globalSignalShortThresholdPercent must be less than 100 so the "
-            "price threshold stays positive"
+            "Global Signal long threshold must be greater than the short threshold"
         )
+
     exit_mode = config.get(
         "globalSignalExitMode", GLOBAL_SIGNAL_DEFAULTS["globalSignalExitMode"]
     )
@@ -240,12 +240,12 @@ def global_signal_ema_band_series(
     return bands
 
 
-def _ema_boundary_distances(
+def _ema_band_position(
     raw_close: object,
     raw_end_time: object,
     ema_values: Sequence[tuple[datetime, Decimal, Decimal]],
     daily_index: int,
-) -> tuple[tuple[float, float] | None, int]:
+) -> tuple[float | None, int]:
     try:
         close = Decimal(str(raw_close))
         end_time = _parse_utc_datetime(raw_end_time)
@@ -262,60 +262,61 @@ def _ema_boundary_distances(
     if daily_index < 6:
         return None, daily_index
     _, high_ema, low_ema = ema_values[daily_index]
-    if high_ema <= 0 or low_ema <= 0 or high_ema < low_ema:
+    width = high_ema - low_ema
+    if width <= 0:
         return None, daily_index
-    long_distance_percent = (close - high_ema) * Decimal(100) / high_ema
-    short_distance_percent = (low_ema - close) * Decimal(100) / low_ema
-    return (
-        float(long_distance_percent),
-        float(short_distance_percent),
-    ), daily_index
+    position = (close - low_ema) * Decimal(100) / width
+    return float(min(Decimal(100), max(Decimal(0), position))), daily_index
 
 
-def global_signal_ema_boundary_distances(
+def global_signal_ema_band_positions(
     primary_closes: Sequence[object],
     primary_end_times: Sequence[object],
     daily_candles: Sequence[Mapping[str, object]],
-) -> list[tuple[float, float] | None]:
-    """Return each close's percent distance above/below its completed D1 EMA boundary."""
+) -> list[float | None]:
+    """Return each completed primary close's position in the completed D1 EMA band."""
     if len(primary_closes) != len(primary_end_times):
         raise ValueError(
             "Global Signal primary closes and times must have equal lengths"
         )
 
     ema_values = _daily_ema_series(_daily_ema_inputs(daily_candles))
-    distances: list[tuple[float, float] | None] = []
+    positions: list[float | None] = []
     daily_index = -1
     for close, end_time in zip(primary_closes, primary_end_times, strict=True):
-        boundary_distances, daily_index = _ema_boundary_distances(
+        position, daily_index = _ema_band_position(
             close,
             end_time,
             ema_values,
             daily_index,
         )
-        distances.append(boundary_distances)
-    return distances
+        positions.append(position)
+    return positions
 
 
 def global_signal_ema_gate_points(
-    boundary_distances: Sequence[tuple[float, float] | None],
+    positions: Sequence[float | None],
     long_threshold_percent: float,
     short_threshold_percent: float,
 ) -> list[dict[str, str]]:
-    """Represent closes beyond the configured D1 EMA boundaries in the signal gate shape."""
+    """Represent EMA-band-qualified directions in the existing signal gate shape."""
     return [
         {
             "side": (
                 "LONG"
-                if distances is not None and distances[0] >= long_threshold_percent
+                if position is not None
+                and long_threshold_percent < position < GLOBAL_SIGNAL_LONG_POSITION_CEILING_PERCENT
                 else (
                     "SHORT"
-                    if distances is not None and distances[1] >= short_threshold_percent
+                    if position is not None
+                    and GLOBAL_SIGNAL_SHORT_POSITION_FLOOR_PERCENT
+                    < position
+                    < short_threshold_percent
                     else "NEUTRAL"
                 )
             )
         }
-        for distances in boundary_distances
+        for position in positions
     ]
 
 

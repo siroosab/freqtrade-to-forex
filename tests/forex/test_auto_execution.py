@@ -912,6 +912,10 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
     scenario,
 ) -> None:
     client = FakeOandaClient(_candles("long"))
+    client.daily_candles = [
+        replace(candle, high=Decimal("1.18"))
+        for candle in client.daily_candles
+    ]
     executor = _executor(client)
     minute_start = datetime(2026, 10, 13, 8, 0, tzinfo=UTC)
     minute_candles = [
@@ -1195,6 +1199,10 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
 @pytest.mark.asyncio
 async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None:
     client = FakeOandaClient(_candles("long"))
+    client.daily_candles = [
+        replace(candle, high=Decimal("1.18"))
+        for candle in client.daily_candles
+    ]
     executor = _executor(client)
     executor.inverse_trailing_entry_enabled = False
     executor.risk_configs["EUR/USD"].update({
@@ -3505,8 +3513,8 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "globalSignalEnabled": True,
                 "globalSignalPrimaryTimeframe": "M5",
                 "globalSignalAuxiliaryTimeframe": "H4",
-                "globalSignalLongThresholdPercent": 0.6,
-                "globalSignalShortThresholdPercent": 0.4,
+                "globalSignalLongThresholdPercent": 60,
+                "globalSignalShortThresholdPercent": 40,
                 "globalSignalExitMode": "signal",
                 "globalSignalMinZoneCandles": 10,
                 "globalSignalEntryMode": "trailing",
@@ -3532,7 +3540,8 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
             headers=headers,
             json={
                 "pair": "EUR/USD",
-                "globalSignalLongThresholdPercent": -1,
+                "globalSignalLongThresholdPercent": 40,
+                "globalSignalShortThresholdPercent": 50,
             },
         )
         invalid_tracking_duration = client.post(
@@ -3550,8 +3559,8 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
     assert default.json()["globalSignalMinZoneCandles"] == 15
     assert default.json()["globalSignalEntryMode"] == "trailing"
     assert default.json()["globalSignalEntryTrackingSeconds"] == 900
-    assert default.json()["globalSignalLongThresholdPercent"] == 0
-    assert default.json()["globalSignalShortThresholdPercent"] == 0
+    assert default.json()["globalSignalLongThresholdPercent"] == 55
+    assert default.json()["globalSignalShortThresholdPercent"] == 45
     assert "globalSignalRegimeTimeframe" not in default.json()
     assert "globalSignalEntryRetracementPips" not in default.json()
     assert saved.status_code == 200, saved.text
@@ -3559,8 +3568,8 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
     assert saved.json()["globalSignalEnabled"] is True
     assert saved.json()["globalSignalPrimaryTimeframe"] == "M5"
     assert saved.json()["globalSignalAuxiliaryTimeframe"] == "H4"
-    assert saved.json()["globalSignalLongThresholdPercent"] == 0.6
-    assert saved.json()["globalSignalShortThresholdPercent"] == 0.4
+    assert saved.json()["globalSignalLongThresholdPercent"] == 60
+    assert saved.json()["globalSignalShortThresholdPercent"] == 40
     assert saved.json()["globalSignalExitMode"] == "signal"
     assert saved.json()["globalSignalEntryMode"] == "trailing"
     assert saved.json()["globalSignalEntryTrackingSeconds"] == 240
@@ -3571,8 +3580,8 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
     assert invalid_tracking_duration.status_code == 400
     assert reloaded.json()["supertrendTimeframe"] == "H12"
     assert reloaded.json()["globalSignalEnabled"] is True
-    assert reloaded.json()["globalSignalLongThresholdPercent"] == 0.6
-    assert reloaded.json()["globalSignalShortThresholdPercent"] == 0.4
+    assert reloaded.json()["globalSignalLongThresholdPercent"] == 60
+    assert reloaded.json()["globalSignalShortThresholdPercent"] == 40
     assert reloaded.json()["globalSignalPrimaryTimeframe"] == "M5"
     assert reloaded.json()["globalSignalEntryMode"] == "trailing"
     assert reloaded.json()["globalSignalEntryTrackingSeconds"] == 240

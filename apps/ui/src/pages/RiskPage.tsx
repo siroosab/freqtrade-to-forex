@@ -144,43 +144,6 @@ function hyperoptParametersSummary(hyperopt: ApprovedHyperopt | null): string {
   return Object.entries(parameters).map(([name, value]) => `${name} = ${value}`).join(' · ')
 }
 
-function GlobalSignalPercentInput({
-  id,
-  value,
-  max,
-  onChange,
-}: {
-  id: string
-  value: number
-  max: number
-  onChange: (value: number) => void
-}) {
-  const [draft, setDraft] = useState(String(value))
-  return (
-    <input
-      id={id}
-      type="number"
-      min={0}
-      max={max}
-      step={0.01}
-      value={draft}
-      aria-valuetext={`${value}%`}
-      onChange={(event) => {
-        const next = event.target.value
-        setDraft(next)
-        if (next.trim() && Number.isFinite(Number(next))) {
-          onChange(Number(next))
-        }
-      }}
-      onBlur={() => {
-        if (!draft.trim() || !Number.isFinite(Number(draft))) {
-          setDraft(String(value))
-        }
-      }}
-    />
-  )
-}
-
 export function RiskPage() {
   const queryClient = useQueryClient()
   const { data, isLoading, isError, error } = useQuery({ queryKey: ['risk'], queryFn: getRiskSummary, refetchInterval: 10000 })
@@ -462,7 +425,8 @@ export function RiskPage() {
       && form.globalSignalLongThresholdPercent <= 100
       && Number.isFinite(form.globalSignalShortThresholdPercent)
       && form.globalSignalShortThresholdPercent >= 0
-      && form.globalSignalShortThresholdPercent < 100
+      && form.globalSignalShortThresholdPercent <= 100
+      && form.globalSignalLongThresholdPercent > form.globalSignalShortThresholdPercent
       && GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalAuxiliaryTimeframe]
         >= GLOBAL_SIGNAL_TIMEFRAME_RANK[form.globalSignalPrimaryTimeframe]
     )))
@@ -658,20 +622,14 @@ export function RiskPage() {
     { id: 'takeProfit', label: '🎯 TARGET', value: takeProfitPrice ? Number(takeProfitPrice) : entryReference > 0 ? entryReference * 1.01 : latestPrice, color: '#34d399' },
     { id: 'averageEntry', label: '⚖️ AVERAGE', value: averagePrice ? Number(averagePrice) : latestPrice, color: '#60a5fa' },
   ].filter((guide) => Number.isFinite(guide.value) && guide.value > 0) : []
-  const globalSignalThresholdPoints = (
-    direction: 'long' | 'short',
-    threshold: number,
-  ) => (
+  const globalSignalThresholdPoints = (threshold: number) => (
     globalSignalEmaBandQuery.data?.points.map((point) => {
       const high = point.emaHigh === null ? Number.NaN : Number(point.emaHigh)
       const low = point.emaLow === null ? Number.NaN : Number(point.emaLow)
-      const thresholdPrice = direction === 'long'
-        ? high * (1 + threshold / 100)
-        : low * (1 - threshold / 100)
       return {
         time: point.time,
-        value: Number.isFinite(thresholdPrice) && thresholdPrice > 0
-          ? thresholdPrice
+        value: Number.isFinite(high) && Number.isFinite(low) && high > low
+          ? low + (high - low) * threshold / 100
           : null,
       }
     }) ?? []
@@ -681,15 +639,15 @@ export function RiskPage() {
     ? [
       {
         id: 'global-signal-long-threshold',
-        label: `LONG ≥ EMA high + ${Number(form.globalSignalLongThresholdPercent).toLocaleString(undefined, { maximumFractionDigits: 2 })}%`,
+        label: `LONG > ${Number(form.globalSignalLongThresholdPercent).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`,
         color: '#34d399',
-        points: globalSignalThresholdPoints('long', form.globalSignalLongThresholdPercent),
+        points: globalSignalThresholdPoints(form.globalSignalLongThresholdPercent),
       },
       {
         id: 'global-signal-short-threshold',
-        label: `SHORT ≤ EMA low − ${Number(form.globalSignalShortThresholdPercent).toLocaleString(undefined, { maximumFractionDigits: 2 })}%`,
+        label: `SHORT < ${Number(form.globalSignalShortThresholdPercent).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`,
         color: '#fb7185',
-        points: globalSignalThresholdPoints('short', form.globalSignalShortThresholdPercent),
+        points: globalSignalThresholdPoints(form.globalSignalShortThresholdPercent),
       },
     ]
     : []
@@ -1513,38 +1471,44 @@ export function RiskPage() {
                 </select>
               </label>
               <label className="field-block">
-                <span>Long entry: close above EMA high by (%)</span>
+                <span>Long entry: close above (%)</span>
                 <div className="global-signal-threshold-control">
-                  <GlobalSignalPercentInput
-                    key={`${selectedPair}-long-${form.globalSignalLongThresholdPercent}`}
+                  <input
                     id="global-signal-long-threshold"
-                    value={form.globalSignalLongThresholdPercent}
+                    type="range"
+                    min={0}
                     max={100}
-                    onChange={(value) => update(
+                    step={0.1}
+                    value={form.globalSignalLongThresholdPercent}
+                    aria-valuetext={`${form.globalSignalLongThresholdPercent}%`}
+                    onChange={(event) => update(
                       'globalSignalLongThresholdPercent',
-                      value,
+                      Number(event.target.value),
                     )}
                   />
                   <output htmlFor="global-signal-long-threshold">
-                    %
+                    {Number(form.globalSignalLongThresholdPercent).toLocaleString(undefined, { maximumFractionDigits: 1 })}%
                   </output>
                 </div>
               </label>
               <label className="field-block">
-                <span>Short entry: close below EMA low by (%)</span>
+                <span>Short entry: close below (%)</span>
                 <div className="global-signal-threshold-control">
-                  <GlobalSignalPercentInput
-                    key={`${selectedPair}-short-${form.globalSignalShortThresholdPercent}`}
+                  <input
                     id="global-signal-short-threshold"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={0.1}
                     value={form.globalSignalShortThresholdPercent}
-                    max={99.99}
-                    onChange={(value) => update(
+                    aria-valuetext={`${form.globalSignalShortThresholdPercent}%`}
+                    onChange={(event) => update(
                       'globalSignalShortThresholdPercent',
-                      value,
+                      Number(event.target.value),
                     )}
                   />
                   <output htmlFor="global-signal-short-threshold">
-                    %
+                    {Number(form.globalSignalShortThresholdPercent).toLocaleString(undefined, { maximumFractionDigits: 1 })}%
                   </output>
                 </div>
               </label>
@@ -1579,9 +1543,7 @@ export function RiskPage() {
             <p className="global-signal-rule">
               A reversal is eligible only after the previous zone lasts for the minimum candle count.
               No entry is inferred just because the available history starts inside a zone.
-              {' '}Completed D1 candles define separate EMA(7) boundaries for highs and lows.
-              {' '}Long entries require the primary close to be at least EMA high × (1 + {form.globalSignalLongThresholdPercent}%); short entries require it to be at most EMA low × (1 − {form.globalSignalShortThresholdPercent}%).
-              {' '}Values inside the EMA band do not pass this filter. The chart shows both threshold prices for each candle.
+              {' '}Completed D1 candles define EMA(7) for highs and lows. The primary close position is (close − EMA low) ÷ (EMA high − EMA low) × 100, clamped to 0–100%. Long entries require a value above {form.globalSignalLongThresholdPercent}% and below 99%; short entries require a value below {form.globalSignalShortThresholdPercent}% and above 1%. Values between the thresholds or outside these fixed edge limits are filtered out.
               {form.globalSignalExitMode === 'signal'
                 ? ' Signal exits close only profitable positions; losing positions stay under current broker risk controls. '
                 : ' Normal strategy and ROI exits remain in control. '}
@@ -1590,7 +1552,7 @@ export function RiskPage() {
           </>}
           {!globalSignalSettingsValid && (
             <small className="risk-trade-status--error" role="alert">
-              Check the zone length (1–1000 candles), keep the long EMA-boundary distance between 0 and 100%, the short distance below 100%, and ensure the auxiliary timeframe is not lower than the primary timeframe.
+              Check the zone length (1–1000 candles), keep both thresholds between 0 and 100, set the long threshold above the short threshold, and ensure the auxiliary timeframe is not lower than the primary timeframe.
             </small>
           )}
           {globalSignalEmaBandQuery.isLoading && (
