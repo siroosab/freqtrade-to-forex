@@ -6,8 +6,8 @@ import pytest
 from freqtrade.forex.global_signal import (
     advance_global_signal_entry_tracking,
     global_signal_active_transition,
-    global_signal_ema_band_positions,
     global_signal_ema_band_series,
+    global_signal_ema_boundary_distances,
     global_signal_ema_gate_points,
     global_signal_history,
     global_signal_regime_allows_side,
@@ -167,15 +167,13 @@ def test_counter_regime_signal_exit_does_not_queue_a_new_entry() -> None:
             "equal to or higher",
         ),
         ({"globalSignalLongThresholdPercent": True}, "number between 0 and 100"),
-        ({"globalSignalLongThresholdPercent": 100.1}, "number between 0 and 100"),
-        ({"globalSignalShortThresholdPercent": float("nan")}, "number between 0 and 100"),
+        ({"globalSignalLongThresholdPercent": -0.1}, "number between 0 and 100"),
+        ({"globalSignalShortThresholdPercent": 100.1}, "number between 0 and 100"),
         (
-            {
-                "globalSignalLongThresholdPercent": 45,
-                "globalSignalShortThresholdPercent": 55,
-            },
-            "long threshold must be greater",
+            {"globalSignalShortThresholdPercent": 100},
+            "must be less than 100",
         ),
+        ({"globalSignalShortThresholdPercent": float("nan")}, "number between 0 and 100"),
         ({"globalSignalExitMode": "unknown"}, "must be normal or signal"),
         ({"globalSignalMinZoneCandles": True}, "integer between 1 and 1000"),
         ({"globalSignalMinZoneCandles": 1001}, "integer between 1 and 1000"),
@@ -194,8 +192,8 @@ def test_global_signal_settings_have_safe_defaults() -> None:
         "enabled": False,
         "primary_timeframe": "M15",
         "auxiliary_timeframe": "H1",
-        "long_threshold_percent": 55.0,
-        "short_threshold_percent": 45.0,
+        "long_threshold_percent": 0.0,
+        "short_threshold_percent": 0.0,
         "exit_mode": "normal",
         "min_zone_candles": 15,
         "entry_mode": "trailing",
@@ -221,7 +219,7 @@ def test_global_signal_supports_five_minute_primary_timeframe(
     assert settings["primary_timeframe"] == "M5"
 
 
-def test_global_signal_ema_band_position_uses_completed_daily_ema_and_clamps() -> None:
+def test_global_signal_ema_boundary_distances_match_actual_percent_outside_band() -> None:
     daily = [
         {
             "date": (datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
@@ -236,17 +234,34 @@ def test_global_signal_ema_band_position_uses_completed_daily_ema_and_clamps() -
         "low": 1,
         "complete": False,
     })
-    positions = global_signal_ema_band_positions(
-        [100, 101, 99, 120, 80],
-        ["2026-01-08T00:00:00Z"] * 5,
+    distances = global_signal_ema_boundary_distances(
+        [100, 101, 99, 120, 80, 110, 90],
+        ["2026-01-08T00:00:00Z"] * 7,
         daily,
     )
 
-    assert positions == [50, 55, 45, 100, 0]
+    assert [distance[0] for distance in distances] == pytest.approx(
+        [-100 / 11, -90 / 11, -10, 100 / 11, -300 / 11, 0, -200 / 11]
+    )
+    assert [distance[1] for distance in distances] == pytest.approx(
+        [-100 / 9, -110 / 9, -10, -100 / 3, 100 / 9, -200 / 9, 0]
+    )
     assert [
         point["side"]
-        for point in global_signal_ema_gate_points(positions, 55, 45)
-    ] == ["NEUTRAL", "NEUTRAL", "NEUTRAL", "LONG", "SHORT"]
+        for point in global_signal_ema_gate_points(distances, 0, 0)
+    ] == ["NEUTRAL", "NEUTRAL", "NEUTRAL", "LONG", "SHORT", "LONG", "SHORT"]
+    assert [
+        point["side"]
+        for point in global_signal_ema_gate_points(distances, 10, 12)
+    ] == [
+        "NEUTRAL",
+        "NEUTRAL",
+        "NEUTRAL",
+        "NEUTRAL",
+        "NEUTRAL",
+        "NEUTRAL",
+        "NEUTRAL",
+    ]
 
 
 def test_global_signal_ema_band_series_tracks_completed_band_at_each_close() -> None:
@@ -282,7 +297,7 @@ def test_global_signal_ema_band_series_tracks_completed_band_at_each_close() -> 
 
 def test_global_signal_ema_band_requires_seven_completed_daily_candles() -> None:
     with pytest.raises(ValueError, match="seven completed daily candles"):
-        global_signal_ema_band_positions(
+        global_signal_ema_boundary_distances(
             [100],
             ["2026-01-08T00:00:00Z"],
             [
@@ -536,10 +551,15 @@ def test_global_signal_ema_band_does_not_use_an_uncompleted_daily_close_early() 
         "low": 110,
     })
 
-    positions = global_signal_ema_band_positions(
+    distances = global_signal_ema_boundary_distances(
         [100, 100],
         ["2026-01-08T12:00:00Z", "2026-01-09T00:00:00Z"],
         daily,
     )
 
-    assert positions == [50, 25]
+    assert [distance[0] for distance in distances] == pytest.approx(
+        [-100 / 11, -1500 / 115]
+    )
+    assert [distance[1] for distance in distances] == pytest.approx(
+        [-100 / 9, -500 / 95]
+    )

@@ -1830,7 +1830,7 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
             headers=_auth_headers(client),
             json={
                 "pair": "EUR/USD",
-                "globalSignalLongThresholdPercent": 40,
+                "globalSignalLongThresholdPercent": -1,
                 "globalSignalShortThresholdPercent": 45,
             },
         )
@@ -1853,8 +1853,8 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
 
     assert default.json()["trailingProfitBufferPips"] == "2"
     assert default.json()["supertrendTimeframe"] == "H1"
-    assert default.json()["globalSignalLongThresholdPercent"] == 55
-    assert default.json()["globalSignalShortThresholdPercent"] == 45
+    assert default.json()["globalSignalLongThresholdPercent"] == 0
+    assert default.json()["globalSignalShortThresholdPercent"] == 0
     assert "smaFilterTimeframe" not in default.json()
     assert "smaFilterPeriod" not in default.json()
     assert eur.json()["trailingProfitBufferPips"] == "2"
@@ -1868,6 +1868,51 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
     assert restored_eur.json()["trailingProfitBufferPips"] == "4.25"
     assert restored_gbp.json()["trailingProfitBufferPips"] == "4.25"
     assert restored_eur.json()["supertrendTimeframe"] == "H4"
+
+
+def test_legacy_global_signal_thresholds_reset_to_boundary_distance_defaults(
+    tmp_path,
+    monkeypatch,
+):
+    risk_path = tmp_path / "risk-config.json"
+    risk_path.write_text(
+        json.dumps({
+            "EUR/USD": {
+                "pair": "EUR/USD",
+                "globalSignalEnabled": True,
+                "globalSignalLongThresholdPercent": 55,
+                "globalSignalShortThresholdPercent": 45,
+            }
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
+
+    with TestClient(create_app(tmp_path / "threshold-migration.sqlite")) as client:
+        legacy = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+        saved = client.post(
+            "/api/v1/account/risk/config",
+            headers=_auth_headers(client),
+            json={
+                "pair": "EUR/USD",
+                "globalSignalLongThresholdPercent": 0.25,
+                "globalSignalShortThresholdPercent": 0.15,
+            },
+        )
+
+    with TestClient(create_app(tmp_path / "threshold-migration-restarted.sqlite")) as client:
+        restored = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+
+    assert legacy.status_code == 200
+    assert legacy.json()["globalSignalLongThresholdPercent"] == 0
+    assert legacy.json()["globalSignalShortThresholdPercent"] == 0
+    assert legacy.json()["globalSignalThresholdMode"] == "ema-boundary-distance-v1"
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["globalSignalLongThresholdPercent"] == 0.25
+    assert saved.json()["globalSignalShortThresholdPercent"] == 0.15
+    assert restored.json()["globalSignalLongThresholdPercent"] == 0.25
+    assert restored.json()["globalSignalShortThresholdPercent"] == 0.15
+    assert restored.json()["globalSignalThresholdMode"] == "ema-boundary-distance-v1"
 
 
 def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_settings(
@@ -1914,8 +1959,8 @@ def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_setting
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M30",
         "globalSignalAuxiliaryTimeframe": "H4",
-        "globalSignalLongThresholdPercent": 62.5,
-        "globalSignalShortThresholdPercent": 37.5,
+        "globalSignalLongThresholdPercent": 0.25,
+        "globalSignalShortThresholdPercent": 0.15,
         "globalSignalExitMode": "signal",
         "globalSignalMinZoneCandles": 22,
     }
@@ -1938,7 +1983,7 @@ def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_setting
             json={
                 "pair": "EUR/USD",
                 **global_signal_settings,
-                "globalSignalLongThresholdPercent": 35,
+                "globalSignalLongThresholdPercent": 100.1,
             },
         )
         viewer_attempt = client.post(

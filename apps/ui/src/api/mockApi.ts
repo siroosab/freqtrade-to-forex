@@ -26,6 +26,7 @@ export type RiskConfig = {
   globalSignalShortThresholdPercent: number
   globalSignalExitMode: 'normal' | 'signal'
   globalSignalMinZoneCandles: number
+  globalSignalThresholdMode?: 'ema-boundary-distance-v1'
   globalSignalEntryMode: 'immediate' | 'trailing'
   globalSignalEntryTrackingSeconds: number
   stopLoss: string | null

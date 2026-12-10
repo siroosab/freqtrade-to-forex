@@ -64,8 +64,9 @@ from freqtrade.forex.email_notifications import (
 )
 from freqtrade.forex.global_signal import (
     GLOBAL_SIGNAL_DEFAULTS,
-    global_signal_ema_band_positions,
+    GLOBAL_SIGNAL_THRESHOLD_MODE,
     global_signal_ema_band_series,
+    global_signal_ema_boundary_distances,
     global_signal_ema_gate_points,
     global_signal_history,
     global_signal_transition_allowed_by_regime,
@@ -136,9 +137,9 @@ from freqtrade.forex.trailing_manager import (
     PeakProtectionDecision,
     automatic_trailing_parameters,
     best_favorable_price,
+    emergency_stop_price,
     favorable_profit_pips,
     global_stop_loss_extension_price,
-    emergency_stop_price,
     near_peak_profit_protection,
     position_protection_update,
     trailing_direction_action,
@@ -1518,6 +1519,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     def risk_config_for_pair(pair: str) -> dict[str, object]:
         nonlocal legacy_automatic_trailing_mode_found, risk_config_state_loaded
         if not risk_config_state_loaded:
+            threshold_settings_migrated = False
             if risk_config_state_path.exists():
                 try:
                     saved_configs = json.loads(risk_config_state_path.read_text(encoding="utf-8"))
@@ -1541,6 +1543,24 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         legacy_automatic_trailing_mode_found = True
                     saved_config.pop("trailingParameterMode", None)
                     saved_config.pop("trailingAutoEnabledAt", None)
+                    if (
+                        saved_config.get("globalSignalThresholdMode")
+                        != GLOBAL_SIGNAL_THRESHOLD_MODE
+                    ):
+                        threshold_settings_migrated = True
+                        saved_config["globalSignalLongThresholdPercent"] = (
+                            GLOBAL_SIGNAL_DEFAULTS[
+                                "globalSignalLongThresholdPercent"
+                            ]
+                        )
+                        saved_config["globalSignalShortThresholdPercent"] = (
+                            GLOBAL_SIGNAL_DEFAULTS[
+                                "globalSignalShortThresholdPercent"
+                            ]
+                        )
+                        saved_config["globalSignalThresholdMode"] = (
+                            GLOBAL_SIGNAL_THRESHOLD_MODE
+                        )
                     for key in tuple(saved_config):
                         if key.startswith("autoSide") or key in {
                             "smaFilterTimeframe",
@@ -1590,6 +1610,23 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     ):
                         saved_config["side"] = "BOTH"
                     RISK_CONFIG_BY_PAIR[normalized_saved_pair] = saved_config
+            if threshold_settings_migrated:
+                try:
+                    risk_config_state_path.parent.mkdir(parents=True, exist_ok=True)
+                    temporary_path = risk_config_state_path.with_suffix(".tmp")
+                    temporary_path.write_text(
+                        json.dumps(RISK_CONFIG_BY_PAIR, indent=2, default=str) + "\n",
+                        encoding="utf-8",
+                    )
+                    temporary_path.replace(risk_config_state_path)
+                except OSError as exc:
+                    logger.exception(
+                        "Could not persist migrated Global Signal threshold settings"
+                    )
+                    raise HTTPException(
+                        status_code=500,
+                        detail="Migrated Global Signal settings could not be saved",
+                    ) from exc
             risk_config_state_loaded = True
         normalized = pair.replace("_", "/").upper()
         defaults = {
@@ -1642,6 +1679,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "globalSignalEntryTrackingSeconds": global_signal[
                 "entry_tracking_seconds"
             ],
+            "globalSignalThresholdMode": GLOBAL_SIGNAL_THRESHOLD_MODE,
         })
         config.pop("globalSignalRegimeTimeframe", None)
         config.pop("globalSignalEntryRetracementPips", None)
@@ -5174,6 +5212,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 )
         candidate["pair"] = pair.replace("_", "/").upper()
         candidate["source"] = "operator-config"
+        candidate["globalSignalThresholdMode"] = GLOBAL_SIGNAL_THRESHOLD_MODE
         candidate.pop("units", None)
         candidate.pop("riskBudget", None)
         candidate.pop("riskBudgetMode", None)
@@ -5332,6 +5371,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             candidate = dict(risk_config_for_pair(target_pair))
             candidate.update(settings_to_apply)
             candidate["pair"] = target_pair
+            candidate["globalSignalThresholdMode"] = GLOBAL_SIGNAL_THRESHOLD_MODE
             updated_configs[target_pair] = candidate
 
         persisted_configs = {**RISK_CONFIG_BY_PAIR, **updated_configs}
@@ -6175,7 +6215,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             ),
                         )
                     try:
-                        ema_band_positions = global_signal_ema_band_positions(
+                        ema_boundary_distances = global_signal_ema_boundary_distances(
                             pd.to_numeric(
                                 global_primary["close"], errors="coerce"
                             ).to_numpy(dtype=float).tolist(),
@@ -6191,7 +6231,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             detail=f"Global Signal EMA band is unavailable: {exc}",
                         ) from exc
                     global_regime_points = global_signal_ema_gate_points(
-                        ema_band_positions,
+                        ema_boundary_distances,
                         global_signal_settings["long_threshold_percent"],
                         global_signal_settings["short_threshold_percent"],
                     )

@@ -12,12 +12,12 @@ import pandas as pd
 
 from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.global_signal import (
+    INVERSE_ENTRY_TRACKING_ALGORITHM,
     GlobalSignalSettings,
     GlobalSignalTransition,
-    INVERSE_ENTRY_TRACKING_ALGORITHM,
     advance_global_signal_entry_tracking,
     global_signal_active_transition,
-    global_signal_ema_band_positions,
+    global_signal_ema_boundary_distances,
     global_signal_ema_gate_points,
     global_signal_regime_allows_side,
     global_signal_transition_allowed_by_regime,
@@ -45,16 +45,16 @@ from freqtrade.forex.strategy_execution import (
     strategy_required_informative_timeframes,
 )
 from freqtrade.forex.strategy_loop import Signal
-from freqtrade.forex.trailing_manager import (
-    emergency_stop_price,
-    virtual_stop_order_comment,
-)
 from freqtrade.forex.supertrend_filter import (
     SupertrendAnalysis,
     analyze_supertrend_filter,
     required_supertrend_candle_count,
     supertrend_filter_settings,
     supertrend_granularity,
+)
+from freqtrade.forex.trailing_manager import (
+    emergency_stop_price,
+    virtual_stop_order_comment,
 )
 from freqtrade.timeframe import timeframe_to_seconds
 
@@ -719,7 +719,7 @@ class OandaAutoStrategyExecutor:
                 )
             points = global_analysis["points"]
             try:
-                ema_band_positions = global_signal_ema_band_positions(
+                ema_boundary_distances = global_signal_ema_boundary_distances(
                     entry_candles["close"].tolist(),
                     [point["endTime"] for point in points],
                     daily_candles.to_dict("records"),
@@ -729,7 +729,7 @@ class OandaAutoStrategyExecutor:
                     f"Global Signal EMA band is unavailable for {pair}: {exc}"
                 ) from exc
             global_ema_gate_points = global_signal_ema_gate_points(
-                ema_band_positions,
+                ema_boundary_distances,
                 global_settings["long_threshold_percent"],
                 global_settings["short_threshold_percent"],
             )
