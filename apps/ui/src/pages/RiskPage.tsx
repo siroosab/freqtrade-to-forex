@@ -1548,7 +1548,7 @@ export function RiskPage() {
             <p className="global-signal-rule">
               A reversal is eligible only after the previous zone lasts for the minimum candle count.
               No entry is inferred just because the available history starts inside a zone.
-              {' '}Completed D1 candles define EMA(7) for highs and lows. The primary close position is (close − EMA low) ÷ (EMA high − EMA low) × 100, clamped to 0–100%. Long entries require a value above {form.globalSignalLongThresholdPercent}% and below 99%; short entries require a value below {form.globalSignalShortThresholdPercent}% and above 1%. Values between the thresholds or outside these fixed edge limits are filtered out.
+              {' '}Completed D1 candles define EMA(7) for highs and lows. The primary close position is (close − EMA low) ÷ (EMA high − EMA low) × 100, clamped to −20–120% so prices outside the EMA band retain directional meaning. Long entries require a value above {form.globalSignalLongThresholdPercent}%; short entries require a value below {form.globalSignalShortThresholdPercent}%. No additional 1% / 99% edge restriction applies.
               {form.globalSignalExitMode === 'signal'
                 ? ' Signal exits close only profitable positions; losing positions stay under current broker risk controls. '
                 : ' Normal strategy and ROI exits remain in control. '}

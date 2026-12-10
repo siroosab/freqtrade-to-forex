@@ -242,29 +242,29 @@ def test_global_signal_ema_band_position_uses_completed_daily_ema_and_clamps() -
         daily,
     )
 
-    assert positions == [50, 55, 45, 100, 0]
+    assert positions == [50, 55, 45, 120, -20]
     assert [
         point["side"]
         for point in global_signal_ema_gate_points(positions, 55, 45)
-    ] == ["NEUTRAL", "NEUTRAL", "NEUTRAL", "NEUTRAL", "NEUTRAL"]
+    ] == ["NEUTRAL", "NEUTRAL", "NEUTRAL", "LONG", "SHORT"]
 
 
-def test_global_signal_ema_gate_enforces_fixed_inner_band_edges() -> None:
+def test_global_signal_ema_gate_accepts_signals_beyond_the_ema_band() -> None:
     gate_points = global_signal_ema_gate_points(
-        [1, 1.01, 44.9, 45, 55, 55.1, 98.99, 99],
+        [-20, 1, 44.9, 45, 55, 55.1, 99, 120],
         long_threshold_percent=55,
         short_threshold_percent=45,
     )
 
     assert [point["side"] for point in gate_points] == [
-        "NEUTRAL",
+        "SHORT",
         "SHORT",
         "SHORT",
         "NEUTRAL",
         "NEUTRAL",
         "LONG",
         "LONG",
-        "NEUTRAL",
+        "LONG",
     ]
 
 

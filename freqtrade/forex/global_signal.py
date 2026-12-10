@@ -33,8 +33,6 @@ GLOBAL_SIGNAL_DEFAULTS = {
 GLOBAL_SIGNAL_MIN_ZONE_CANDLES = 1000
 GLOBAL_SIGNAL_MIN_ENTRY_TRACKING_SECONDS = 15
 GLOBAL_SIGNAL_MAX_ENTRY_TRACKING_SECONDS = 3600
-GLOBAL_SIGNAL_LONG_POSITION_CEILING_PERCENT = 99.0
-GLOBAL_SIGNAL_SHORT_POSITION_FLOOR_PERCENT = 1.0
 INVERSE_ENTRY_SUPERTREND_ATR_PERIOD = 10
 INVERSE_ENTRY_SUPERTREND_MULTIPLIER = 3.2
 INVERSE_ENTRY_SUPERTREND_REQUIRED_CANDLES = 10
@@ -266,7 +264,7 @@ def _ema_band_position(
     if width <= 0:
         return None, daily_index
     position = (close - low_ema) * Decimal(100) / width
-    return float(min(Decimal(100), max(Decimal(0), position))), daily_index
+    return float(min(Decimal(120), max(Decimal(-20), position))), daily_index
 
 
 def global_signal_ema_band_positions(
@@ -304,14 +302,10 @@ def global_signal_ema_gate_points(
         {
             "side": (
                 "LONG"
-                if position is not None
-                and long_threshold_percent < position < GLOBAL_SIGNAL_LONG_POSITION_CEILING_PERCENT
+                if position is not None and position > long_threshold_percent
                 else (
                     "SHORT"
-                    if position is not None
-                    and GLOBAL_SIGNAL_SHORT_POSITION_FLOOR_PERCENT
-                    < position
-                    < short_threshold_percent
+                    if position is not None and position < short_threshold_percent
                     else "NEUTRAL"
                 )
             )
