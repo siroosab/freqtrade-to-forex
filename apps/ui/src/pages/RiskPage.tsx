@@ -1528,6 +1528,9 @@ export function RiskPage() {
                 >
                   <option value="normal">Normal strategy / ROI exit</option>
                   <option value="signal">Global reversal signal (profit only)</option>
+                  <option value="signal_trailing">
+                    Global reversal signal → account-wide trailing stop
+                  </option>
                 </select>
               </label>
               <label className="field-block">
@@ -1551,7 +1554,9 @@ export function RiskPage() {
               {' '}Completed D1 candles define EMA(7) for highs and lows. The primary close position is (close − EMA low) ÷ (EMA high − EMA low) × 100, clamped to −20–120% so prices outside the EMA band retain directional meaning. Long entries require a value above {form.globalSignalLongThresholdPercent}%; short entries require a value below {form.globalSignalShortThresholdPercent}%. No additional 1% / 99% edge restriction applies.
               {form.globalSignalExitMode === 'signal'
                 ? ' Signal exits close only profitable positions; losing positions stay under current broker risk controls. '
-                : ' Normal strategy and ROI exits remain in control. '}
+                : form.globalSignalExitMode === 'signal_trailing'
+                  ? ' A qualified reversal activates account-wide trailing protection regardless of current profit or loss; the position remains open until that trailing stop is reached. '
+                  : ' Normal strategy and ROI exits remain in control. '}
               {' '}Entry confirmation is controlled account-wide in Portfolio risk. When enabled, a completed 1-minute Supertrend direction must agree with the signal before an order is submitted.
             </p>
           </>}

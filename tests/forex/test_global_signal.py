@@ -146,18 +146,51 @@ def test_counter_regime_signal_exit_does_not_queue_a_new_entry() -> None:
         regime_points,
     )
 
+    assert [marker["signalType"] for marker in markers] == ["entry_long"]
+
+
+def test_signal_exit_and_profit_require_the_reversal_ema_gate() -> None:
+    points = _points("SHORT", "SHORT", "LONG", "LONG", "SHORT", "SHORT")
+    prices = [1.0, 1.0, 1.0, 1.0, 1.1, 1.2]
+
+    markers = global_signal_history(points, prices, 2, points)
+
     assert [marker["signalType"] for marker in markers] == [
         "entry_long",
         "exit_long",
+        "entry_short",
     ]
     assert markers[1]["index"] == 4
+    assert markers[1]["profitPercent"] == pytest.approx(10)
+
+
+def test_signal_trailing_exit_marks_activation_without_closing_or_profit() -> None:
+    points = _points("SHORT", "SHORT", "LONG", "LONG", "SHORT", "SHORT")
+
+    markers = global_signal_history(
+        points,
+        [1.0, 1.0, 1.0, 1.0, 0.9, 0.8],
+        2,
+        points,
+        exit_mode="signal_trailing",
+    )
+
+    assert [marker["signalType"] for marker in markers] == [
+        "entry_long",
+        "trailing_exit_long",
+    ]
+    assert markers[1]["index"] == 4
+    assert "profitPercent" not in markers[1]
 
 
 @pytest.mark.parametrize(
     ("override", "message"),
     [
         ({"globalSignalEnabled": 1}, "must be a boolean"),
-        ({"globalSignalExitMode": []}, "must be normal or signal"),
+        (
+            {"globalSignalExitMode": []},
+            "must be normal, signal, or signal_trailing",
+        ),
         ({"globalSignalPrimaryTimeframe": "invalid"}, "timeframe"),
         (
             {
@@ -176,7 +209,10 @@ def test_counter_regime_signal_exit_does_not_queue_a_new_entry() -> None:
             },
             "long threshold must be greater",
         ),
-        ({"globalSignalExitMode": "unknown"}, "must be normal or signal"),
+        (
+            {"globalSignalExitMode": "unknown"},
+            "must be normal, signal, or signal_trailing",
+        ),
         ({"globalSignalMinZoneCandles": True}, "integer between 1 and 1000"),
         ({"globalSignalMinZoneCandles": 1001}, "integer between 1 and 1000"),
         ({"globalSignalEntryMode": "unknown"}, "must be immediate or trailing"),

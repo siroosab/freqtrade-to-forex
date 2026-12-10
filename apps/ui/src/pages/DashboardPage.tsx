@@ -957,6 +957,10 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
       return `🔒 At the end of the configured trailing cycle, price was near its best favorable level, but the minimum broker trailing distance could not lock profit. A market close was sent while OANDA reported positive P/L.`
     case 'peak_profit_waiting_cycle':
       return `⏳ Near a profitable peak, but the minimum broker trailing distance cannot lock profit. The position remains open until the configured trailing cycle ends.`
+    case 'global_signal_reversal_trailing_active':
+      return `🔄 Global Signal reversal activated account-wide trailing protection (${gap}); the position remains open until its stop is reached.${stopText}`
+    case 'global_signal_reversal_trailing_pending':
+      return `⏳ Global Signal reversal was detected, but trailing protection is waiting to activate safely; existing protection remains in place.${stopText}`
     case 'market_unavailable':
       return '🌙 The broker reports that this market is not currently tradeable; stop management is waiting.'
     case 'market_data_unavailable':

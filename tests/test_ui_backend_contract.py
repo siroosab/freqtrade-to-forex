@@ -2357,7 +2357,19 @@ def test_websocket_market_channel_connects():
         assert "instruments" in message["data"]
 
 
-def test_global_signal_mode_replaces_chart_strategy_markers(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("exit_mode", "expected_signal_types"),
+    [
+        ("signal", ["entry_long", "entry_short", "entry_long"]),
+        ("signal_trailing", ["entry_long", "trailing_exit_long", "entry_long"]),
+    ],
+)
+def test_global_signal_exit_modes_render_threshold_qualified_chart_markers(
+    tmp_path,
+    monkeypatch,
+    exit_mode,
+    expected_signal_types,
+):
     from types import SimpleNamespace
 
     import freqtrade.forex.api as scoped_api
@@ -2369,7 +2381,7 @@ def test_global_signal_mode_replaces_chart_strategy_markers(tmp_path, monkeypatc
                 "globalSignalEnabled": True,
                 "globalSignalPrimaryTimeframe": "M5",
                 "globalSignalAuxiliaryTimeframe": "H1",
-                "globalSignalExitMode": "signal",
+                "globalSignalExitMode": exit_mode,
                 "globalSignalMinZoneCandles": 10,
             }
         }),
@@ -2388,10 +2400,8 @@ def test_global_signal_mode_replaces_chart_strategy_markers(tmp_path, monkeypatc
             high=Decimal("1.1"),
             low=Decimal("0.9"),
             close=Decimal(
-                "1.04"
-                if 20 <= index < 30
-                else "0.98"
-                if index % 20 < 10
+                "0.98"
+                if 20 <= index < 30 or index % 20 < 10
                 else "1.02"
             ),
             volume=100,
@@ -2523,14 +2533,15 @@ def test_global_signal_mode_replaces_chart_strategy_markers(tmp_path, monkeypatc
     assert chart["approvedTimeframe"] == "M5"
     assert chart["strategyClass"] == "TestStrategy"
     assert chart["strategyTimeframe"] == "M15"
-    assert [signal["signalType"] for signal in chart["signals"]] == [
-        "entry_long",
-        "exit_long",
-        "entry_long",
-    ]
+    assert [signal["signalType"] for signal in chart["signals"]] == expected_signal_types
     assert all(signal["signalSource"] == "global" for signal in chart["signals"])
     assert all(signal["sourceTimeframe"] == "M5" for signal in chart["signals"])
-    assert chart["signals"][1]["profitPercent"] > 0
+    if exit_mode == "signal":
+        assert chart["signals"][1]["blockedReason"] == "open_position"
+        assert all("profitPercent" not in signal for signal in chart["signals"])
+    else:
+        assert chart["signals"][1]["signalTime"] is not None
+        assert "profitPercent" not in chart["signals"][1]
     assert candle_requests[0][1:] == ("M15", 30)
     assert candle_requests[1][1:] == ("M15", 30)
     assert candle_requests[-3][1:] == ("M5", 102)
@@ -4645,8 +4656,8 @@ def test_near_peak_monitor_observes_cycle_gate_for_profitable_near_high_trades(
         ] != "peak_profit_trailing_active"
 
 
-@pytest.mark.parametrize("scenario", ["activate", "pause"])
-def test_account_trailing_monitor_responds_to_supertrend_direction_reversals(
+@pytest.mark.parametrize("scenario", ["activate", "pause", "global_signal"])
+def test_account_trailing_monitor_responds_to_direction_and_global_signal_triggers(
     monkeypatch,
     tmp_path,
     scenario,
@@ -4662,9 +4673,9 @@ def test_account_trailing_monitor_responds_to_supertrend_direction_reversals(
         "openTime": opened_at,
         "clientExtensions": {"id": "manual-ui-long"},
     }
-    if scenario == "activate":
+    if scenario in {"activate", "global_signal"}:
         trade["stopLossOrder"] = {"price": "1.0950"}
-    else:
+    elif scenario == "pause":
         trade["trailingStopLossOrder"] = {
             "distance": "0.0002",
             "trailingStopValue": "1.0988",
@@ -4792,10 +4803,23 @@ def test_account_trailing_monitor_responds_to_supertrend_direction_reversals(
                 "manual-long": {
                     "instrument": "EUR_USD",
                     "side": "LONG",
-                    "phase": "waiting" if scenario == "activate" else "trailing",
-                    "direction": "LONG" if scenario == "activate" else "SHORT",
-                    "fixedStopPrice": "1.0950" if scenario == "activate" else None,
+                    "phase": (
+                        "trailing" if scenario == "pause" else "waiting"
+                    ),
+                    "direction": (
+                        "SHORT" if scenario == "pause" else "LONG"
+                    ),
+                    "fixedStopPrice": (
+                        None if scenario == "pause" else "1.0950"
+                    ),
                     "startedAt": opened_at,
+                    "globalSignalExitTrailing": scenario == "global_signal",
+                    "globalSignalExitSignalSide": (
+                        "SHORT" if scenario == "global_signal" else None
+                    ),
+                    "globalSignalExitSignalTime": (
+                        opened_at if scenario == "global_signal" else None
+                    ),
                 }
             },
         }),
@@ -4822,7 +4846,7 @@ def test_account_trailing_monitor_responds_to_supertrend_direction_reversals(
 
     assert len(modifications) == 1, trailing_app.state.trailing_management_status
     assert modifications[0][0] == "manual-long"
-    if scenario == "activate":
+    if scenario in {"activate", "global_signal"}:
         assert modifications[0][1] is None
         assert modifications[0][2] is not None
     else:
@@ -4831,11 +4855,20 @@ def test_account_trailing_monitor_responds_to_supertrend_direction_reversals(
     assert json.loads(risk_path.read_text(encoding="utf-8"))["EUR/USD"]["side"] == "AUTO"
     saved_state = json.loads(direction_state_path.read_text(encoding="utf-8"))
     assert saved_state["trades"]["manual-long"]["phase"] == (
-        "trailing" if scenario == "activate" else "paused"
+        "paused" if scenario == "pause" else "trailing"
     )
-    assert saved_state["trades"]["manual-long"]["direction"] == (
-        "SHORT" if scenario == "activate" else "LONG"
-    )
+    if scenario == "global_signal":
+        assert (
+            trailing_app.state.trailing_management_status["manual-long"]["reasonCode"]
+            == "global_signal_reversal_trailing_active"
+        )
+        assert saved_state["trades"]["manual-long"][
+            "globalSignalExitTrailingNotified"
+        ] is True
+    else:
+        assert saved_state["trades"]["manual-long"]["direction"] == (
+            "SHORT" if scenario == "activate" else "LONG"
+        )
 
 
 def test_global_stop_loss_extends_once_when_supertrend_filter_is_neutral(

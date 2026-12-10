@@ -357,6 +357,8 @@ class OandaAutoStrategyExecutor:
         global_signal_entry_tracking: dict[str, dict[str, object]] | None = None,
         global_signal_entry_tracking_history: list[dict[str, object]] | None = None,
         entry_retries: dict[str, dict[str, object]] | None = None,
+        trailing_trade_states: dict[str, dict[str, object]] | None = None,
+        persist_trailing_trade_states: Callable[[], None] | None = None,
         checkpoint: Callable[[], None] | None = None,
         pre_close_protection_enabled: bool = False,
         entry_price_source: str = "order_book",
@@ -410,6 +412,10 @@ class OandaAutoStrategyExecutor:
             else []
         )
         self.entry_retries = entry_retries if entry_retries is not None else {}
+        self.trailing_trade_states = (
+            trailing_trade_states if trailing_trade_states is not None else {}
+        )
+        self.persist_trailing_trade_states = persist_trailing_trade_states
         self.checkpoint = checkpoint
         self.pre_close_protection_enabled = pre_close_protection_enabled
         self.entry_price_source = entry_price_source
@@ -1046,13 +1052,86 @@ class OandaAutoStrategyExecutor:
                     signal = Signal.FLAT
 
             if (
-                global_settings["exit_mode"] == "signal"
+                global_settings["exit_mode"] in {"signal", "signal_trailing"}
                 and active_global_transition is not None
                 and automated_trades
             ):
                 automated_side = _trade_side(automated_trades[0])
                 reversed_side = str(active_global_transition["side"]).lower()
-                if automated_side != reversed_side:
+                reversed_trades = [
+                    trade
+                    for trade in automated_trades
+                    if _trade_side(trade) != reversed_side
+                ]
+                reversal_allowed = (
+                    global_signal_transition_allowed_by_regime(
+                        active_global_transition,
+                        global_ema_gate_points,
+                    )
+                    and global_signal_regime_allows_side(
+                        global_ema_gate_points,
+                        str(active_global_transition["side"]),
+                    )
+                )
+                should_process_reversal = (
+                    bool(reversed_trades)
+                    if global_settings["exit_mode"] == "signal_trailing"
+                    else automated_side != reversed_side
+                )
+                if should_process_reversal and reversal_allowed:
+                    if global_settings["exit_mode"] == "signal_trailing":
+                        transition_index = int(active_global_transition["index"])
+                        reversal_time = str(
+                            global_analysis["points"][transition_index]["endTime"]
+                        )
+                        requested_trade_ids: list[str] = []
+                        newly_requested = False
+                        for trade in reversed_trades:
+                            trade_id = str(trade.get("id", "")).strip()
+                            if not trade_id:
+                                raise AutoExecutionError(
+                                    f"Automated Global Signal trade has no identifier for {pair}"
+                                )
+                            trade_state = self.trailing_trade_states.get(trade_id)
+                            if trade_state is None:
+                                trade_state = {}
+                                self.trailing_trade_states[trade_id] = trade_state
+                            if not isinstance(trade_state, dict):
+                                raise AutoExecutionError(
+                                    f"Trailing state is invalid for trade {trade_id}"
+                                )
+                            if trade_state.get("globalSignalExitTrailing") is not True:
+                                newly_requested = True
+                                trade_state.update({
+                                    "globalSignalExitTrailing": True,
+                                    "globalSignalExitSignalSide": str(
+                                        active_global_transition["side"]
+                                    ),
+                                    "globalSignalExitSignalTime": reversal_time,
+                                })
+                            requested_trade_ids.append(trade_id)
+                        if newly_requested and self.persist_trailing_trade_states:
+                            self.persist_trailing_trade_states()
+                        self._mark_global_processed(instrument, candle_time)
+                        return {
+                            "pair": pair,
+                            "timeframe": entry_timeframe,
+                            "signal": signal.value,
+                            "candleTime": candle_time,
+                            "status": (
+                                "trailing_exit_requested"
+                                if newly_requested
+                                else "trailing_exit_pending"
+                            ),
+                            "reason": (
+                                "Global Signal reversal requested the account-wide "
+                                "trailing stop; the position remains open until the "
+                                "trailing stop is reached."
+                            ),
+                            "reversalSide": active_global_transition["side"],
+                            "tradeIds": requested_trade_ids,
+                        }
+
                     try:
                         unrealized_pl = Decimal(
                             str(automated_trades[0].get("unrealizedPL", "0"))

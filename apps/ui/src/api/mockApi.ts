@@ -24,7 +24,7 @@ export type RiskConfig = {
   globalSignalAuxiliaryTimeframe: RiskConfig['supertrendTimeframe']
   globalSignalLongThresholdPercent: number
   globalSignalShortThresholdPercent: number
-  globalSignalExitMode: 'normal' | 'signal'
+  globalSignalExitMode: 'normal' | 'signal' | 'signal_trailing'
   globalSignalMinZoneCandles: number
   globalSignalEntryMode: 'immediate' | 'trailing'
   globalSignalEntryTrackingSeconds: number
@@ -171,6 +171,8 @@ export type TrailingManagementStatus = {
     | 'peak_profit_already_protected'
     | 'peak_profit_closed'
     | 'peak_profit_waiting_cycle'
+    | 'global_signal_reversal_trailing_active'
+    | 'global_signal_reversal_trailing_pending'
     | 'market_unavailable'
     | 'market_data_unavailable'
     | 'monitor_pending'

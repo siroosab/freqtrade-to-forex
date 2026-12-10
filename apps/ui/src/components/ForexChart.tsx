@@ -3,7 +3,13 @@ import { useMemo, useRef, useState } from 'react'
 const MAX_ZOOM_LEVEL = 9
 
 type ChartCandle = { time: string; open: number; high: number; low: number; close: number; volume?: number; complete?: boolean }
-type ChartSignalType = 'entry_long' | 'entry_short' | 'exit_long' | 'exit_short'
+type ChartSignalType =
+  | 'entry_long'
+  | 'entry_short'
+  | 'exit_long'
+  | 'exit_short'
+  | 'trailing_exit_long'
+  | 'trailing_exit_short'
 type ChartSignal = {
   time: string
   signalTime?: string
@@ -22,7 +28,12 @@ function matchesSupertrendDirection(
   enabled: boolean,
   directionByTime: Map<number, ChartSupertrendPoint['side']>,
 ): boolean {
-  if (!enabled || signal.signalType === 'exit_long' || signal.signalType === 'exit_short') {
+  if (
+    !enabled
+    || signal.signalType === 'exit_long'
+    || signal.signalType === 'exit_short'
+    || signal.signalType.startsWith('trailing_exit_')
+  ) {
     return true
   }
   const direction = directionByTime.get(Date.parse(signal.time))
@@ -257,8 +268,10 @@ export function ForexChart({
     })
     const visibleExitSignals = visibleSignals.filter((signal) => {
       return signal.signalType === 'exit_long'
+        || signal.signalType === 'trailing_exit_long'
         ? visible.exitLong
-        : signal.signalType === 'exit_short' && visible.exitShort
+        : (signal.signalType === 'exit_short'
+          || signal.signalType === 'trailing_exit_short') && visible.exitShort
     })
     const allPrices = [
       ...values,
@@ -554,17 +567,22 @@ export function ForexChart({
           })}
           {chart.signalMarkers.map((signal, index) => {
             const signalType = signal.signalType
-            const isExit = signalType === 'exit_long' || signalType === 'exit_short'
-            const isLong = signalType === 'entry_long' || signalType === 'exit_long'
+            const isTrailingExit = signalType.startsWith('trailing_exit_')
+            const isExit = isTrailingExit
+              || signalType === 'exit_long'
+              || signalType === 'exit_short'
+            const isLong = signalType === 'entry_long'
+              || signalType === 'exit_long'
+              || signalType === 'trailing_exit_long'
             const isBlocked = signal.blockedReason === 'open_position'
-            if (isExit ? !visible[signalType === 'exit_long' ? 'exitLong' : 'exitShort'] : !visible[signalType === 'entry_long' ? 'buy' : 'sell']) return null
+            if (isExit ? !visible[isLong ? 'exitLong' : 'exitShort'] : !visible[isLong ? 'buy' : 'sell']) return null
             const profitLabel = isExit
               && typeof signal.profitPercent === 'number'
               && Number.isFinite(signal.profitPercent)
               ? ` ${signal.profitPercent > 0 ? '+' : ''}${signal.profitPercent.toFixed(2)}%`
               : ''
             const label = isExit
-              ? `EXIT ${isLong ? 'LONG' : 'SHORT'}${profitLabel}`
+              ? `${isTrailingExit ? 'TRAIL' : 'EXIT'} ${isLong ? 'LONG' : 'SHORT'}${profitLabel}`
               : isBlocked
                 ? `WAIT ${isLong ? 'LONG' : 'SHORT'}`
                 : `${isLong ? 'BUY' : 'SELL'} ENTRY`
@@ -673,7 +691,9 @@ export function ForexChart({
               <span className={hoveredSignal.side === 'BUY' ? 'tooltip-buy' : 'tooltip-sell'}>
                 {hoveredSignal.blockedReason === 'open_position'
                   ? `WAIT ${hoveredSignal.signalType === 'entry_long' ? 'LONG' : 'SHORT'}`
-                  : hoveredSignal.signalType?.replace('_', ' ').toUpperCase() ?? `Strategy ${hoveredSignal.side}`}
+                  : hoveredSignal.signalType?.startsWith('trailing_exit_')
+                    ? `TRAILING ${hoveredSignal.signalType.endsWith('_long') ? 'LONG' : 'SHORT'} EXIT`
+                    : hoveredSignal.signalType?.replace('_', ' ').toUpperCase() ?? `Strategy ${hoveredSignal.side}`}
                 {hoveredSignal.blockedReason === 'open_position' && ' · Not entered: a position is still open'}
                 {' · '}{hoveredSignal.signalSource === 'global' ? 'Global Signal' : 'strategy'} {hoveredSignal.sourceTimeframe}
                 {typeof hoveredSignal.profitPercent === 'number' ? ` · ${hoveredSignal.profitPercent > 0 ? '+' : ''}${hoveredSignal.profitPercent.toFixed(2)}%` : ''}
@@ -781,7 +801,7 @@ export function ForexChart({
           <div className="supertrend-chart-heading">
             <strong>Supertrend direction filter</strong>
             <small>{data.signalMode === 'global'
-              ? 'Global Signal entries follow completed Supertrend zone changes after the minimum prior-zone duration. WAIT markers show qualifying reversals skipped while a position is open; signal exits are shown only when profitable. Displayed returns are price-based before spread and financing.'
+              ? 'Global Signal entries and exits must pass their matching EMA-position thresholds. WAIT markers show qualifying reversals skipped while a position is open; TRAIL markers mean a reversal requested trailing protection, not that the trade closed. Displayed returns are price-based before spread and financing.'
               : 'Standard Supertrend (ATR 10, multiplier 3): uptrend approves LONG and downtrend approves SHORT. Automatic entries use this filter when Allowed side is Supertrend-filtered. Hide counter-trend entries to show only entries matching the plotted direction; exit signals remain visible.'}</small>
           </div>
           <label className="field-block">

@@ -118,8 +118,14 @@ def validate_global_signal_settings(
     exit_mode = config.get(
         "globalSignalExitMode", GLOBAL_SIGNAL_DEFAULTS["globalSignalExitMode"]
     )
-    if not isinstance(exit_mode, str) or exit_mode not in {"normal", "signal"}:
-        raise ValueError("globalSignalExitMode must be normal or signal")
+    if not isinstance(exit_mode, str) or exit_mode not in {
+        "normal",
+        "signal",
+        "signal_trailing",
+    }:
+        raise ValueError(
+            "globalSignalExitMode must be normal, signal, or signal_trailing"
+        )
 
     min_zone_candles = config.get(
         "globalSignalMinZoneCandles",
@@ -873,8 +879,11 @@ def global_signal_history(
     close_prices: Sequence[float],
     min_zone_candles: int,
     regime_points: Sequence[Mapping[str, object]] | None = None,
+    exit_mode: str = "signal",
 ) -> list[dict[str, object]]:
-    """Simulate signal exits and calculate chart returns by matching trades backward."""
+    """Simulate Global Signal entries and exits for chart history."""
+    if exit_mode not in {"signal", "signal_trailing"}:
+        raise ValueError("Global Signal history requires a signal-based exit mode")
     transitions = global_signal_transitions(points, min_zone_candles)
     transition_by_index = {event["index"]: event for event in transitions}
     markers: list[dict[str, object]] = []
@@ -884,6 +893,7 @@ def global_signal_history(
     pending_index: int | None = None
     active_transition_side: str | None = None
     active_transition_allowed_by_regime = False
+    trailing_exit_started = False
 
     def add_marker(index: int, side: str, signal_type: str, price: float, **extra: object) -> None:
         point = points[index]
@@ -961,13 +971,42 @@ def global_signal_history(
         if open_side is None or entry_price is None:
             continue
 
+        reversal_allowed_by_regime = (
+            active_transition_allowed_by_regime
+            and active_transition_side is not None
+            and global_signal_regime_allows_side(
+                regime_points,
+                active_transition_side,
+                index,
+            )
+        )
+        if (
+            exit_mode == "signal_trailing"
+            and not trailing_exit_started
+            and reversal_allowed_by_regime
+            and active_transition_side != open_side
+        ):
+            add_marker(
+                index,
+                open_side,
+                f"trailing_exit_{open_side.lower()}",
+                price,
+            )
+            trailing_exit_started = True
+            continue
+
         profit_percent = _signal_exit_return(
             open_side,
             entry_price,
             price,
             active_transition_side,
         )
-        if profit_percent is not None and profit_percent > 0:
+        if (
+            exit_mode == "signal"
+            and profit_percent is not None
+            and profit_percent > 0
+            and reversal_allowed_by_regime
+        ):
             add_marker(
                 index,
                 open_side,
@@ -976,21 +1015,20 @@ def global_signal_history(
             )
             open_side = None
             entry_price = None
-            can_reenter = (
-                active_transition_allowed_by_regime
-                and active_transition_side is not None
-                and global_signal_regime_allows_side(
-                    regime_points,
-                    active_transition_side,
-                    index,
-                )
-            )
+            can_reenter = reversal_allowed_by_regime
             pending_side = active_transition_side if can_reenter else None
             pending_index = index + 1 if can_reenter else None
             active_transition_side = None
             active_transition_allowed_by_regime = False
             continue
-        if transition is not None and not opened_this_candle:
+        if (
+            transition is not None
+            and not opened_this_candle
+            and global_signal_transition_allowed_by_regime(
+                transition,
+                regime_points,
+            )
+        ):
             add_marker(
                 index,
                 transition["side"],

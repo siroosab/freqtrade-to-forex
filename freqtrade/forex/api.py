@@ -2244,6 +2244,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     status_code=500,
                     detail="Saved account-wide inverse trailing entry settings are invalid",
                 )
+            trailing_trade_states = app.state.trailing_direction_state.get("trades")
+            if not isinstance(trailing_trade_states, dict) or any(
+                not isinstance(trade_state, dict)
+                for trade_state in trailing_trade_states.values()
+            ):
+                raise HTTPException(
+                    status_code=500,
+                    detail="Saved trailing trade state is invalid",
+                )
             executor = OandaAutoStrategyExecutor(
                 client,
                 settings,
@@ -2255,6 +2264,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 global_signal_entry_tracking=global_signal_entry_tracking,
                 global_signal_entry_tracking_history=global_signal_entry_tracking_history,
                 entry_retries=entry_retries,
+                trailing_trade_states=trailing_trade_states,
+                persist_trailing_trade_states=persist_trailing_direction_state,
                 checkpoint=checkpoint,
                 pre_close_protection_enabled=state.get("preCloseProtectionEnabled") is True,
                 entry_price_source=str(portfolio_settings["entryPriceSource"]),
@@ -6228,7 +6239,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         global_signal_settings["long_threshold_percent"],
                         global_signal_settings["short_threshold_percent"],
                     )
-                    if global_signal_settings["exit_mode"] == "signal":
+                    if global_signal_settings["exit_mode"] in {
+                        "signal",
+                        "signal_trailing",
+                    }:
                         global_markers = global_signal_history(
                             global_analysis["points"],
                             pd.to_numeric(
@@ -6236,6 +6250,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             ).to_numpy(dtype=float).tolist(),
                             global_signal_settings["min_zone_candles"],
                             global_regime_points,
+                            exit_mode=global_signal_settings["exit_mode"],
                         )
                         signals = []
                     else:
@@ -13011,6 +13026,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     })
                                     persist_trailing_direction_state()
 
+                                global_signal_exit_trailing = (
+                                    trade_state.get("globalSignalExitTrailing") is True
+                                )
                                 virtual_stop = virtual_stop_from_trade_comment(trade)
                                 if virtual_stop is not None and not isinstance(
                                     trade_state.get("virtualStopPrice"), str
@@ -13228,6 +13246,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     phase,
                                     profit_pips,
                                 )
+                                if global_signal_exit_trailing:
+                                    action = None
+                                global_signal_exit_notification_changed = False
                                 virtual_stop_activated = (
                                     trade_state.get("virtualStopActivated") is True
                                 )
@@ -13315,6 +13336,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     and phase == "pending"
                                     and current_direction == trade_side
                                     and not virtual_stop_activated
+                                    and not global_signal_exit_trailing
                                 ):
                                     trade_state["phase"] = "waiting"
                                     phase = "waiting"
@@ -13342,6 +13364,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         cycle_complete=cycle_complete,
                                     )
                                     if peak_history_available
+                                    and not global_signal_exit_trailing
                                     else None
                                 )
                                 if peak_decision is not None:
@@ -13445,7 +13468,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     )
 
                                 should_trail = (
-                                    virtual_stop_activated
+                                    global_signal_exit_trailing
+                                    or virtual_stop_activated
                                     or profit_trailing_active
                                     or action in {"activate", "resume"}
                                     or (
@@ -13556,6 +13580,36 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     and update is not None
                                     and update.kind == "trailing"
                                 )
+                                if global_signal_exit_trailing:
+                                    if effective_trailing_active:
+                                        if (
+                                            trade_state.get(
+                                                "globalSignalExitTrailingNotified"
+                                            )
+                                            is not True
+                                        ):
+                                            action_title = (
+                                                "Trailing stop activated after Global Signal reversal"
+                                            )
+                                            action_status = (
+                                                "Account-wide trailing is active; "
+                                                "the position remains open until its stop is reached"
+                                            )
+                                            trade_state[
+                                                "globalSignalExitTrailingNotified"
+                                            ] = True
+                                            global_signal_exit_notification_changed = True
+                                        else:
+                                            action_title = ""
+                                            action_status = (
+                                                "Global Signal reversal trailing stop is active"
+                                            )
+                                    else:
+                                        action_title = ""
+                                        action_status = (
+                                            "Global Signal reversal received; waiting for "
+                                            "trailing protection to activate safely"
+                                        )
                                 if virtual_stop_just_activated:
                                     action_title = (
                                         "Bot stop trigger reached; broker trailing activated"
@@ -13584,6 +13638,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         "virtual_stop_trailing_active"
                                         if effective_trailing_active
                                         else "virtual_stop_trailing_pending"
+                                    )
+                                elif global_signal_exit_trailing:
+                                    reason_code = (
+                                        "global_signal_reversal_trailing_active"
+                                        if effective_trailing_active
+                                        else "global_signal_reversal_trailing_pending"
                                     )
                                 elif (
                                     virtual_stop_price is not None
@@ -13668,6 +13728,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     "virtualStopRefreshed": (
                                         trade_state.get("virtualStopRefreshed") is True
                                     ),
+                                    "globalSignalExitTrailing": (
+                                        global_signal_exit_trailing
+                                    ),
+                                    "globalSignalExitSignalSide": trade_state.get(
+                                        "globalSignalExitSignalSide"
+                                    ),
+                                    "globalSignalExitSignalTime": trade_state.get(
+                                        "globalSignalExitSignalTime"
+                                    ),
                                     "emergencyStopPrice": trade_state.get(
                                         "brokerEmergencyStopPrice"
                                     ),
@@ -13708,6 +13777,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 elif (
                                     trade_state.get("direction") != previous_direction
                                     or peak_state_changed
+                                    or global_signal_exit_notification_changed
                                 ):
                                     persist_trailing_direction_state()
                                 if action_title:

@@ -835,6 +835,8 @@ def _executor(
     entry_price_source: str = "order_book",
     order_book_level: int = 1,
     entry_retries: dict[str, dict[str, object]] | None = None,
+    trailing_trade_states: dict[str, dict[str, object]] | None = None,
+    persist_trailing_trade_states=None,
 ) -> OandaAutoStrategyExecutor:
     setup = {
         "pair_approved_revisions": {
@@ -873,6 +875,8 @@ def _executor(
         entry_price_source=entry_price_source,
         order_book_level=order_book_level,
         entry_retries=entry_retries,
+        trailing_trade_states=trailing_trade_states,
+        persist_trailing_trade_states=persist_trailing_trade_states,
     )
 
 
@@ -1289,23 +1293,42 @@ async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None
 
 
 @pytest.mark.parametrize(
-    ("unrealized_pl", "expected_status"),
-    [("-5", "no_entry"), ("5", "closed"), ("NaN", "invalid")],
+    ("exit_mode", "unrealized_pl", "expected_status"),
+    [
+        ("signal", "-5", "no_entry"),
+        ("signal", "5", "closed"),
+        ("signal", "NaN", "invalid"),
+        ("signal_trailing", "-5", "trailing_exit_requested"),
+        ("signal_trailing", "5", "trailing_exit_requested"),
+    ],
 )
 @pytest.mark.asyncio
-async def test_global_signal_exit_closes_only_finite_profitable_positions(
+async def test_global_signal_exit_modes_close_or_trail_without_confusing_the_actions(
     monkeypatch,
+    exit_mode: str,
     unrealized_pl: str,
     expected_status: str,
 ) -> None:
     client = FakeOandaClient(_candles("long"))
-    executor = _executor(client)
+    client.daily_candles = [
+        replace(candle, high=Decimal("1.10"), low=Decimal("0.90"))
+        for candle in client.daily_candles
+    ]
+    trailing_trade_states: dict[str, dict[str, object]] = {}
+    persisted_trailing_states: list[bool] = []
+    executor = _executor(
+        client,
+        trailing_trade_states=trailing_trade_states,
+        persist_trailing_trade_states=lambda: persisted_trailing_states.append(True),
+    )
     executor.risk_configs["EUR/USD"].update({
         "side": "BOTH",
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
         "globalSignalAuxiliaryTimeframe": "M30",
-        "globalSignalExitMode": "signal",
+        "globalSignalLongThresholdPercent": 45,
+        "globalSignalShortThresholdPercent": 35,
+        "globalSignalExitMode": exit_mode,
         "globalSignalMinZoneCandles": 10,
         "globalSignalEntryMode": "immediate",
     })
@@ -1396,6 +1419,14 @@ async def test_global_signal_exit_closes_only_finite_profitable_positions(
     assert client.closed_trade_ids == (
         ["global-signal-position"] if expected_status == "closed" else []
     )
+    if exit_mode == "signal_trailing":
+        assert trailing_trade_states["global-signal-position"][
+            "globalSignalExitTrailing"
+        ] is True
+        assert trailing_trade_states["global-signal-position"][
+            "globalSignalExitSignalSide"
+        ] == "LONG"
+        assert persisted_trailing_states == [True]
 
 
 @pytest.mark.asyncio
