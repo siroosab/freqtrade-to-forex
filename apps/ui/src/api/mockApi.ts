@@ -40,6 +40,7 @@ export type RiskConfig = {
   averageEntryMode: 'percent' | 'price' | 'pips'
   maxAdds: string
   source: string
+  globalSignalConfigWarning?: string
 }
 export type GlobalSignalApplyInput = Pick<RiskConfig,
   | 'globalSignalEnabled'

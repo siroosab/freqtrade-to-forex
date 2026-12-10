@@ -1427,6 +1427,11 @@ export function RiskPage() {
               <span>{form.globalSignalEnabled ? 'Enabled' : 'Off'}</span>
             </label>
           </div>
+          {pairConfig?.globalSignalConfigWarning && (
+            <p className="risk-trade-status--error" role="alert">
+              ⚠️ {pairConfig.globalSignalConfigWarning}
+            </p>
+          )}
           {form.globalSignalEnabled && <>
             <div className="global-signal-fields">
               <label className="field-block">

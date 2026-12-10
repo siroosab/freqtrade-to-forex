@@ -1870,6 +1870,59 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
     assert restored_eur.json()["supertrendTimeframe"] == "H4"
 
 
+def test_invalid_persisted_global_signal_thresholds_are_safely_recovered(
+    tmp_path,
+    monkeypatch,
+):
+    risk_path = tmp_path / "risk-config.json"
+    original_config = {
+        "EUR/USD": {
+            "pair": "EUR/USD",
+            "globalSignalEnabled": True,
+            "globalSignalLongThresholdPercent": 40,
+            "globalSignalShortThresholdPercent": 45,
+            "maxExposure": "25",
+            "maxExposureMode": "margin_percent",
+        }
+    }
+    risk_path.write_text(json.dumps(original_config), encoding="utf-8")
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
+
+    with TestClient(create_app(tmp_path / "invalid-global-signal.sqlite")) as client:
+        recovered = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+        persisted_before_save = json.loads(risk_path.read_text(encoding="utf-8"))
+        saved = client.post(
+            "/api/v1/account/risk/config",
+            headers=_auth_headers(client),
+            json={
+                "pair": "EUR/USD",
+                "globalSignalEnabled": True,
+                "globalSignalLongThresholdPercent": 60,
+                "globalSignalShortThresholdPercent": 40,
+            },
+        )
+        after_save = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+
+    assert recovered.status_code == 200, recovered.text
+    recovered_config = recovered.json()
+    assert recovered_config["globalSignalEnabled"] is False
+    assert recovered_config["globalSignalLongThresholdPercent"] == 55
+    assert recovered_config["globalSignalShortThresholdPercent"] == 45
+    assert recovered_config["maxExposure"] == "25"
+    assert "disabled" in recovered_config["globalSignalConfigWarning"]
+    assert persisted_before_save == original_config
+
+    assert saved.status_code == 200, saved.text
+    assert after_save.status_code == 200, after_save.text
+    assert after_save.json()["globalSignalEnabled"] is True
+    assert after_save.json()["globalSignalLongThresholdPercent"] == 60
+    assert after_save.json()["globalSignalShortThresholdPercent"] == 40
+    assert "globalSignalConfigWarning" not in after_save.json()
+    assert json.loads(risk_path.read_text(encoding="utf-8"))["EUR/USD"][
+        "globalSignalLongThresholdPercent"
+    ] == 60
+
+
 def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_settings(
     tmp_path,
     monkeypatch,

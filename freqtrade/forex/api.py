@@ -1421,6 +1421,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     STRATEGY_CONFIG_BY_PAIR: dict[str, dict[str, object]] = {}
     PENDING_HYPEROPT_RESULTS: dict[str, dict[str, object]] = {}
     RISK_CONFIG_BY_PAIR: dict[str, dict[str, object]] = {}
+    RISK_CONFIG_RECOVERY_WARNINGS: dict[str, str] = {}
     PORTFOLIO_RISK_STATE: dict[str, object] = {}
     HYPEROPT_JOBS: dict[str, dict[str, object]] = {}
     HYPEROPT_REPORTS: dict[str, dict[str, object]] = {}
@@ -1561,10 +1562,35 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     try:
                         saved_global_signal = validate_global_signal_settings(saved_config)
                     except ValueError as exc:
-                        raise HTTPException(
-                            status_code=500,
-                            detail=f"Persisted Global Signal settings are invalid: {exc}",
-                        ) from exc
+                        if str(exc) != (
+                            "Global Signal long threshold must be greater than "
+                            "the short threshold"
+                        ):
+                            raise HTTPException(
+                                status_code=500,
+                                detail=f"Persisted Global Signal settings are invalid: {exc}",
+                            ) from exc
+                        saved_config.update({
+                            "globalSignalEnabled": False,
+                            "globalSignalLongThresholdPercent": GLOBAL_SIGNAL_DEFAULTS[
+                                "globalSignalLongThresholdPercent"
+                            ],
+                            "globalSignalShortThresholdPercent": GLOBAL_SIGNAL_DEFAULTS[
+                                "globalSignalShortThresholdPercent"
+                            ],
+                        })
+                        RISK_CONFIG_RECOVERY_WARNINGS[normalized_saved_pair] = (
+                            "Saved Global Signal thresholds were invalid. Global Signal "
+                            "has been disabled and its thresholds reset to 55% / 45% in "
+                            "memory. Review the settings and save the Risk policy to "
+                            "persist the recovery."
+                        )
+                        logger.warning(
+                            "Recovered invalid persisted Global Signal thresholds for %s; "
+                            "disabled Global Signal and reset thresholds to defaults",
+                            normalized_saved_pair,
+                        )
+                        saved_global_signal = validate_global_signal_settings(saved_config)
                     saved_config.update({
                         "globalSignalEnabled": saved_global_signal["enabled"],
                         "globalSignalPrimaryTimeframe": saved_global_signal["primary_timeframe"],
@@ -4735,7 +4761,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
     @app.get("/api/v1/account/risk/config")
     async def risk_config(pair: str = "EUR/USD") -> dict:
-        return effective_risk_config_for_pair(pair)
+        config = effective_risk_config_for_pair(pair)
+        warning = RISK_CONFIG_RECOVERY_WARNINGS.get(normalize_pair(pair))
+        if warning:
+            config["globalSignalConfigWarning"] = warning
+        return config
 
     @app.get("/api/v1/markets/global-signal-ema-band")
     async def global_signal_ema_band(
@@ -5209,6 +5239,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 detail=f"Risk configuration could not be saved: {exc}",
             ) from exc
         RISK_CONFIG_BY_PAIR[candidate["pair"]] = candidate
+        RISK_CONFIG_RECOVERY_WARNINGS.pop(candidate["pair"], None)
         record_audit_event(
             "risk.config.update",
             details={"pair": candidate["pair"], "source": candidate["source"]},
@@ -5351,6 +5382,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             ) from exc
 
         RISK_CONFIG_BY_PAIR.update(updated_configs)
+        for target_pair in updated_configs:
+            RISK_CONFIG_RECOVERY_WARNINGS.pop(target_pair, None)
         record_audit_event(
             "risk.global_signal.apply_all",
             details={
