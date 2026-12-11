@@ -116,9 +116,12 @@ direction regions do not gate automatic entries or activate trailing. In
 the other risk checks.
 
 When **Global Signal** is enabled, it replaces the strategy entry direction
-with strict local extrema of completed primary-timeframe close prices (order
-10). Each pivot is actionable only after ten later completed candles confirm
-it; the signal is timestamped at confirmation, not backdated to the pivot.
+with strict local extrema of completed primary-timeframe close prices. One
+configurable **Extrema order** applies to both directions and defaults to 15
+(valid range 1–100): a strict local minimum creates LONG and a strict local
+maximum creates SHORT. A pivot is actionable only after that many later
+completed candles confirm it; the signal is timestamped at confirmation, not
+backdated to the pivot.
 The inverse trailing entry history can recover a recent confirmed signal only
 within its configured wait window. Once tracking starts, its independent
 entry confirmation still uses ten valid completed M1 Supertrend candles.

@@ -64,7 +64,6 @@ from freqtrade.forex.email_notifications import (
 )
 from freqtrade.forex.global_signal import (
     GLOBAL_SIGNAL_DEFAULTS,
-    GLOBAL_SIGNAL_EXTREMA_ORDER,
     GLOBAL_SIGNAL_HISTORY_CANDLES,
     global_signal_ema_band_series,
     global_signal_ema_close_series,
@@ -1558,7 +1557,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         and saved_config.get("globalSignalEnabled") is True
                     ):
                         RISK_CONFIG_RECOVERY_WARNINGS[normalized_saved_pair] = (
-                            "Global Signal now uses confirmed close extrema (order 10); "
+                            "Global Signal now uses confirmed close extrema with the configured order; "
                             "the saved EMA cross source is no longer used."
                         )
                         logger.warning(
@@ -1592,6 +1591,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     saved_config.update({
                         "globalSignalEnabled": saved_global_signal["enabled"],
                         "globalSignalPrimaryTimeframe": saved_global_signal["primary_timeframe"],
+                        "globalSignalExtremaOrder": saved_global_signal["extrema_order"],
                         "globalSignalExitMode": saved_global_signal["exit_mode"],
                         "globalSignalEntryMode": saved_global_signal["entry_mode"],
                         "globalSignalEntryTrackingSeconds": saved_global_signal[
@@ -1653,6 +1653,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         config.update({
             "globalSignalEnabled": global_signal["enabled"],
             "globalSignalPrimaryTimeframe": global_signal["primary_timeframe"],
+            "globalSignalExtremaOrder": global_signal["extrema_order"],
             "globalSignalExitMode": global_signal["exit_mode"],
             "globalSignalEntryMode": global_signal["entry_mode"],
             "globalSignalEntryTrackingSeconds": global_signal[
@@ -5126,6 +5127,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "supertrendTimeframe",
             "globalSignalEnabled",
             "globalSignalPrimaryTimeframe",
+            "globalSignalExtremaOrder",
             "globalSignalExitMode",
             "globalSignalEntryMode",
             "globalSignalEntryTrackingSeconds",
@@ -5169,6 +5171,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         candidate.update({
             "globalSignalEnabled": global_signal["enabled"],
             "globalSignalPrimaryTimeframe": global_signal["primary_timeframe"],
+            "globalSignalExtremaOrder": global_signal["extrema_order"],
             "globalSignalExitMode": global_signal["exit_mode"],
             "globalSignalEntryMode": global_signal["entry_mode"],
             "globalSignalEntryTrackingSeconds": global_signal[
@@ -5253,6 +5256,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         global_signal_fields = (
             "globalSignalEnabled",
             "globalSignalPrimaryTimeframe",
+            "globalSignalExtremaOrder",
             "globalSignalExitMode",
         )
         if not isinstance(payload.get("pair"), str) or any(
@@ -5280,6 +5284,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "globalSignalPrimaryTimeframe": validated_global_signal[
                 "primary_timeframe"
             ],
+            "globalSignalExtremaOrder": validated_global_signal["extrema_order"],
             "globalSignalExitMode": validated_global_signal["exit_mode"],
         }
 
@@ -6113,8 +6118,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     global_primary_count = min(
                         max(
                             math.ceil(count * view_seconds / primary_seconds)
-                            + 2 * GLOBAL_SIGNAL_EXTREMA_ORDER,
-                            2 * GLOBAL_SIGNAL_EXTREMA_ORDER + 1,
+                            + 2 * global_signal_settings["extrema_order"],
+                            2 * global_signal_settings["extrema_order"] + 1,
                         ),
                         5000,
                     )
@@ -6138,6 +6143,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             .tolist(),
                             global_primary["date"].tolist(),
                             primary_timeframe,
+                            order=global_signal_settings["extrema_order"],
                         )
                     except ValueError as exc:
                         raise HTTPException(
@@ -12429,6 +12435,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 .tolist(),
                 primary["date"].tolist(),
                 primary_timeframe,
+                order=global_signal["extrema_order"],
             )
             app.state.trailing_direction_retry_after.pop(instrument_name, None)
             latest_extremum = next(

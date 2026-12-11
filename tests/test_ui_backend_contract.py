@@ -1977,6 +1977,7 @@ def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_setting
     global_signal_settings = {
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M30",
+        "globalSignalExtremaOrder": 10,
         "globalSignalExitMode": "signal",
     }
 
@@ -1998,7 +1999,7 @@ def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_setting
             json={
                 "pair": "EUR/USD",
                 **global_signal_settings,
-                "globalSignalEntryTrackingSeconds": 3601,
+                "globalSignalExtremaOrder": 101,
             },
         )
         viewer_attempt = client.post(
@@ -2365,10 +2366,18 @@ def test_websocket_market_channel_connects():
 
 
 @pytest.mark.parametrize(
-    ("exit_mode", "expected_signal_types"),
+    ("exit_mode", "expected_signal_types", "expected_sides"),
     [
-        ("signal", ["entry_long", "entry_short", "entry_long"]),
-        ("signal_trailing", ["entry_long", "trailing_exit_long", "entry_long"]),
+        (
+            "signal",
+            ["entry_long", "entry_short", "entry_long"],
+            ["BUY", "SELL", "BUY"],
+        ),
+        (
+            "signal_trailing",
+            ["entry_long", "trailing_exit_long", "entry_long"],
+            ["BUY", "BUY", "BUY"],
+        ),
     ],
 )
 def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
@@ -2376,6 +2385,7 @@ def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
     monkeypatch,
     exit_mode,
     expected_signal_types,
+    expected_sides,
 ):
     from types import SimpleNamespace
 
@@ -2387,6 +2397,7 @@ def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
             "EUR/USD": {
                 "globalSignalEnabled": True,
                 "globalSignalPrimaryTimeframe": "M5",
+                "globalSignalExtremaOrder": 10,
                 "globalSignalExitMode": exit_mode,
             }
         }),
@@ -2515,6 +2526,7 @@ def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
     assert chart["strategyClass"] == "TestStrategy"
     assert chart["strategyTimeframe"] == "M15"
     assert [signal["signalType"] for signal in chart["signals"]] == expected_signal_types
+    assert [signal["side"] for signal in chart["signals"]] == expected_sides
     assert all(signal["signalSource"] == "global" for signal in chart["signals"])
     assert all(signal["sourceTimeframe"] == "M5" for signal in chart["signals"])
     if exit_mode == "signal":
@@ -4970,6 +4982,7 @@ def test_global_stop_loss_extends_once_before_global_signal_extrema_confirm(
                 "supertrendTimeframe": "H1",
                 "globalSignalEnabled": True,
                 "globalSignalPrimaryTimeframe": "M15",
+                "globalSignalExtremaOrder": 10,
             }
         }),
         encoding="utf-8",
@@ -5340,6 +5353,7 @@ def test_global_signal_extremum_activates_loss_trailing_without_supertrend_filte
                 "side": "BOTH",
                 "globalSignalEnabled": True,
                 "globalSignalPrimaryTimeframe": "M15",
+                "globalSignalExtremaOrder": 10,
                 "supertrendTimeframe": "H1",
             }
         }),

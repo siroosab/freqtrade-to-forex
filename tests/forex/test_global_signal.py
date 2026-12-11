@@ -187,6 +187,9 @@ def test_signal_trailing_exit_marks_activation_without_closing_or_profit() -> No
     ("override", "message"),
     [
         ({"globalSignalEnabled": 1}, "must be a boolean"),
+        ({"globalSignalExtremaOrder": 0}, "integer between 1 and 100"),
+        ({"globalSignalExtremaOrder": 101}, "integer between 1 and 100"),
+        ({"globalSignalExtremaOrder": True}, "integer between 1 and 100"),
         (
             {"globalSignalExitMode": []},
             "must be normal, signal, or signal_trailing",
@@ -210,10 +213,14 @@ def test_global_signal_settings_have_safe_defaults() -> None:
     assert validate_global_signal_settings({}) == {
         "enabled": False,
         "primary_timeframe": "M15",
+        "extrema_order": 15,
         "exit_mode": "normal",
         "entry_mode": "trailing",
         "entry_tracking_seconds": 900,
     }
+    assert validate_global_signal_settings(
+        {"globalSignalExtremaOrder": 10}
+    )["extrema_order"] == 10
 
 
 def test_global_signal_supports_five_minute_primary_timeframe() -> None:
@@ -224,9 +231,32 @@ def test_global_signal_supports_five_minute_primary_timeframe() -> None:
     assert settings["primary_timeframe"] == "M5"
 
 
-def test_global_signal_extrema_wait_for_ten_right_side_candles() -> None:
+def test_global_signal_extrema_use_minimum_for_long_and_maximum_for_short() -> None:
     start = datetime(2026, 1, 1, tzinfo=UTC)
-    closes = [100] * 10 + [90] + [100] * 10
+    order = 10
+    closes = [100] * order + [90] + [100] * order + [110] + [100] * order
+    times = [
+        (start + timedelta(hours=index)).isoformat()
+        for index in range(len(closes))
+    ]
+
+    analysis = global_signal_extrema_analysis(closes, times, "H1", order=order)
+
+    assert analysis["points"][19]["extremumSide"] is None
+    assert analysis["points"][20]["extremumSide"] == "LONG"
+    assert analysis["points"][20]["pivotTime"] == times[10]
+    assert analysis["points"][20]["pivotPrice"] == "90"
+    assert analysis["points"][20]["confirmedAt"] == analysis["points"][20]["endTime"]
+    assert analysis["points"][30]["extremumSide"] is None
+    assert analysis["points"][31]["extremumSide"] == "SHORT"
+    assert analysis["points"][31]["pivotTime"] == times[21]
+    assert analysis["points"][31]["pivotPrice"] == "110"
+    assert analysis["currentSide"] == "SHORT"
+
+
+def test_global_signal_default_extrema_order_confirms_after_fifteen_candles() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    closes = [100] * 15 + [90] + [100] * 15
     times = [
         (start + timedelta(hours=index)).isoformat()
         for index in range(len(closes))
@@ -234,12 +264,8 @@ def test_global_signal_extrema_wait_for_ten_right_side_candles() -> None:
 
     analysis = global_signal_extrema_analysis(closes, times, "H1")
 
-    assert analysis["points"][19]["extremumSide"] is None
-    assert analysis["points"][20]["extremumSide"] == "LONG"
-    assert analysis["points"][20]["pivotTime"] == times[10]
-    assert analysis["points"][20]["pivotPrice"] == "90"
-    assert analysis["points"][20]["confirmedAt"] == analysis["points"][20]["endTime"]
-    assert analysis["currentSide"] == "LONG"
+    assert analysis["points"][29]["extremumSide"] is None
+    assert analysis["points"][30]["extremumSide"] == "LONG"
 
 
 def test_global_signal_records_repeated_same_direction_extrema() -> None:
@@ -249,7 +275,7 @@ def test_global_signal_records_repeated_same_direction_extrema() -> None:
         (start + timedelta(hours=index)).isoformat()
         for index in range(len(closes))
     ]
-    analysis = global_signal_extrema_analysis(closes, times, "H1")
+    analysis = global_signal_extrema_analysis(closes, times, "H1", order=10)
 
     transitions = global_signal_transitions(analysis["points"], 1)
 
@@ -265,7 +291,7 @@ def test_global_signal_extrema_are_strict_and_do_not_confirm_equal_plateaus() ->
         for index in range(len(closes))
     ]
 
-    analysis = global_signal_extrema_analysis(closes, times, "H1")
+    analysis = global_signal_extrema_analysis(closes, times, "H1", order=10)
 
     assert not any(point["extremumSide"] for point in analysis["points"])
 

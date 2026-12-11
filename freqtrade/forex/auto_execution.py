@@ -12,7 +12,6 @@ import pandas as pd
 
 from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.global_signal import (
-    GLOBAL_SIGNAL_EXTREMA_ORDER,
     GLOBAL_SIGNAL_HISTORY_CANDLES,
     INVERSE_ENTRY_TRACKING_ALGORITHM,
     GlobalSignalAnalysis,
@@ -698,6 +697,7 @@ class OandaAutoStrategyExecutor:
                     entry_candles["close"].tolist(),
                     entry_candles["date"].tolist(),
                     entry_timeframe,
+                    order=global_settings["extrema_order"],
                 )
             except ValueError as exc:
                 raise AutoExecutionError(
@@ -2448,7 +2448,7 @@ class OandaAutoStrategyExecutor:
                     settings["exit_mode"],
                     settings["entry_mode"],
                     str(settings["entry_tracking_seconds"]),
-                    f"extrema-order-{GLOBAL_SIGNAL_EXTREMA_ORDER}",
+                    f"extrema-order-{settings['extrema_order']}",
                     INVERSE_ENTRY_TRACKING_ALGORITHM,
                 )),
                 pivot_time=pivot_time,

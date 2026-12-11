@@ -17,14 +17,17 @@ from freqtrade.forex.supertrend_filter import (
 )
 
 
+GLOBAL_SIGNAL_DEFAULT_EXTREMA_ORDER = 15
 GLOBAL_SIGNAL_DEFAULTS = {
     "globalSignalEnabled": False,
     "globalSignalPrimaryTimeframe": "M15",
+    "globalSignalExtremaOrder": GLOBAL_SIGNAL_DEFAULT_EXTREMA_ORDER,
     "globalSignalExitMode": "normal",
     "globalSignalEntryMode": "trailing",
     "globalSignalEntryTrackingSeconds": 900,
 }
-GLOBAL_SIGNAL_EXTREMA_ORDER = 10
+GLOBAL_SIGNAL_MIN_EXTREMA_ORDER = 1
+GLOBAL_SIGNAL_MAX_EXTREMA_ORDER = 100
 GLOBAL_SIGNAL_HISTORY_CANDLES = 500
 GLOBAL_SIGNAL_MIN_ENTRY_TRACKING_SECONDS = 15
 GLOBAL_SIGNAL_MAX_ENTRY_TRACKING_SECONDS = 3600
@@ -39,6 +42,7 @@ INVERSE_ENTRY_TRACKING_ALGORITHM = "minute-supertrend-v2"
 class GlobalSignalSettings(TypedDict):
     enabled: bool
     primary_timeframe: str
+    extrema_order: int
     exit_mode: str
     entry_mode: str
     entry_tracking_seconds: int
@@ -66,6 +70,20 @@ class GlobalSignalTransition(TypedDict):
     previous_side: str
 
 
+def _validate_global_signal_extrema_order(value: object) -> int:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not GLOBAL_SIGNAL_MIN_EXTREMA_ORDER
+        <= value
+        <= GLOBAL_SIGNAL_MAX_EXTREMA_ORDER
+    ):
+        raise ValueError(
+            "globalSignalExtremaOrder must be an integer between 1 and 100"
+        )
+    return value
+
+
 def validate_global_signal_settings(
     config: Mapping[str, object],
 ) -> GlobalSignalSettings:
@@ -82,6 +100,12 @@ def validate_global_signal_settings(
         )
     except ValueError as exc:
         raise ValueError(f"Global Signal {exc}") from exc
+    extrema_order = _validate_global_signal_extrema_order(
+        config.get(
+            "globalSignalExtremaOrder",
+            GLOBAL_SIGNAL_DEFAULTS["globalSignalExtremaOrder"],
+        )
+    )
     exit_mode = config.get(
         "globalSignalExitMode", GLOBAL_SIGNAL_DEFAULTS["globalSignalExitMode"]
     )
@@ -118,6 +142,7 @@ def validate_global_signal_settings(
     return {
         "enabled": enabled,
         "primary_timeframe": primary_timeframe,
+        "extrema_order": extrema_order,
         "exit_mode": exit_mode,
         "entry_mode": entry_mode,
         "entry_tracking_seconds": entry_tracking_seconds,
@@ -245,11 +270,13 @@ def global_signal_extrema_analysis(
     primary_closes: Sequence[object],
     primary_candle_times: Sequence[object],
     primary_timeframe: object,
+    order: int = GLOBAL_SIGNAL_DEFAULT_EXTREMA_ORDER,
 ) -> GlobalSignalAnalysis:
     if len(primary_closes) != len(primary_candle_times):
         raise ValueError(
             "Global Signal primary closes and times must have equal lengths"
         )
+    order = _validate_global_signal_extrema_order(order)
 
     closes: list[Decimal] = []
     for raw_close in primary_closes:
@@ -261,7 +288,6 @@ def global_signal_extrema_analysis(
             raise ValueError("Global Signal primary candle data is invalid")
         closes.append(close)
 
-    order = GLOBAL_SIGNAL_EXTREMA_ORDER
     confirmed_extrema: dict[int, tuple[int, str]] = {}
     for pivot_index in range(order, len(closes) - order):
         pivot_price = closes[pivot_index]

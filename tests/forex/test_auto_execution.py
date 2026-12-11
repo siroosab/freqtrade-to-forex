@@ -958,6 +958,7 @@ async def test_global_signal_recovers_only_recent_confirmed_extrema(
         "side": "BOTH",
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M5",
+        "globalSignalExtremaOrder": 10,
         "globalSignalEntryMode": "trailing",
     })
     executor.inverse_trailing_entry_wait_minutes = wait_minutes
@@ -1100,6 +1101,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         "side": "BOTH",
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
+        "globalSignalExtremaOrder": 10,
         "globalSignalExitMode": "normal",
         "globalSignalEntryMode": "trailing",
         "globalSignalEntryTrackingSeconds": 180,
@@ -1261,6 +1263,7 @@ async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None
         "side": "BOTH",
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
+        "globalSignalExtremaOrder": 10,
         "globalSignalExitMode": "normal",
         "globalSignalEntryMode": "immediate",
     })
@@ -1352,6 +1355,7 @@ async def test_global_signal_exit_modes_close_or_trail_without_confusing_the_act
         "side": "BOTH",
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
+        "globalSignalExtremaOrder": 10,
         "globalSignalExitMode": exit_mode,
         "globalSignalEntryMode": "immediate",
     })
@@ -3547,6 +3551,7 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "supertrendTimeframe": "H12",
                 "globalSignalEnabled": True,
                 "globalSignalPrimaryTimeframe": "M5",
+                "globalSignalExtremaOrder": 10,
                 "globalSignalExitMode": "signal",
                 "globalSignalEntryMode": "trailing",
                 "globalSignalEntryTrackingSeconds": 240,
@@ -3565,6 +3570,14 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "globalSignalPrimaryTimeframe": "M1",
             },
         )
+        invalid_extrema_order = client.post(
+            "/api/v1/account/risk/config",
+            headers=headers,
+            json={
+                "pair": "EUR/USD",
+                "globalSignalExtremaOrder": 101,
+            },
+        )
         invalid_tracking_duration = client.post(
             "/api/v1/account/risk/config",
             headers=headers,
@@ -3580,6 +3593,7 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
     assert "globalSignalCrossSource" not in default.json()
     assert default.json()["globalSignalEntryMode"] == "trailing"
     assert default.json()["globalSignalEntryTrackingSeconds"] == 900
+    assert default.json()["globalSignalExtremaOrder"] == 15
     assert "globalSignalAuxiliaryTimeframe" not in default.json()
     assert "globalSignalLongThresholdPercent" not in default.json()
     assert "globalSignalShortThresholdPercent" not in default.json()
@@ -3589,6 +3603,7 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
     assert saved.json()["supertrendTimeframe"] == "H12"
     assert saved.json()["globalSignalEnabled"] is True
     assert saved.json()["globalSignalPrimaryTimeframe"] == "M5"
+    assert saved.json()["globalSignalExtremaOrder"] == 10
     assert "globalSignalCrossSource" not in saved.json()
     assert saved.json()["globalSignalExitMode"] == "signal"
     assert saved.json()["globalSignalEntryMode"] == "trailing"
@@ -3596,6 +3611,7 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
     assert "globalSignalEntryRetracementPips" not in saved.json()
     assert invalid_timeframe.status_code == 400
     assert invalid_global_timeframe.status_code == 400
+    assert invalid_extrema_order.status_code == 400
     assert invalid_tracking_duration.status_code == 400
     assert reloaded.json()["supertrendTimeframe"] == "H12"
     assert reloaded.json()["globalSignalEnabled"] is True
@@ -3603,6 +3619,7 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
     assert reloaded.json()["globalSignalPrimaryTimeframe"] == "M5"
     assert reloaded.json()["globalSignalEntryMode"] == "trailing"
     assert reloaded.json()["globalSignalEntryTrackingSeconds"] == 240
+    assert reloaded.json()["globalSignalExtremaOrder"] == 10
     assert "globalSignalEntryRetracementPips" not in reloaded.json()
 
 

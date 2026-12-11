@@ -390,6 +390,7 @@ export function RiskPage() {
   const globalSignalSettingsUnsaved = Boolean(pairConfig && form && (
     pairConfig.globalSignalEnabled !== form.globalSignalEnabled
     || pairConfig.globalSignalPrimaryTimeframe !== form.globalSignalPrimaryTimeframe
+    || pairConfig.globalSignalExtremaOrder !== form.globalSignalExtremaOrder
     || pairConfig.globalSignalExitMode !== form.globalSignalExitMode
   ))
   const trades = useMemo(
@@ -669,6 +670,7 @@ export function RiskPage() {
       pair: selectedPair,
       globalSignalEnabled: form.globalSignalEnabled,
       globalSignalPrimaryTimeframe: form.globalSignalPrimaryTimeframe,
+      globalSignalExtremaOrder: form.globalSignalExtremaOrder,
       globalSignalExitMode: form.globalSignalExitMode,
     })
   }
@@ -1383,6 +1385,26 @@ export function RiskPage() {
                 </select>
               </label>
               <label className="field-block">
+                <span>Extrema order (both sides)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  step={1}
+                  value={Number.isInteger(form.globalSignalExtremaOrder)
+                    ? form.globalSignalExtremaOrder
+                    : ''}
+                  onChange={(event) => update(
+                    'globalSignalExtremaOrder',
+                    event.currentTarget.valueAsNumber,
+                  )}
+                  aria-describedby="global-signal-extrema-order-help"
+                />
+                <small id="global-signal-extrema-order-help">
+                  1–100 completed candles on each side; shared by LONG and SHORT.
+                </small>
+              </label>
+              <label className="field-block">
                 <span>Exit method</span>
                 <select
                   value={form.globalSignalExitMode}
@@ -1400,7 +1422,7 @@ export function RiskPage() {
               </label>
             </div>
             <p className="global-signal-rule">
-              A strict local close minimum creates LONG and a strict local maximum creates SHORT, using 10 candles on each side. A pivot is actionable only after 10 later primary-timeframe candles complete; entry and exit decisions use that confirmation time, not the historical pivot price.
+              A strict local close minimum creates LONG and a strict local maximum creates SHORT. A pivot is actionable only after the configured number of later primary-timeframe candles complete; entry and exit decisions use that confirmation time, not the historical pivot price.
               {form.globalSignalExitMode === 'signal'
                 ? ' An opposite confirmed extremum closes only profitable positions; losing positions remain under the fixed broker stop. '
                 : form.globalSignalExitMode === 'signal_trailing'

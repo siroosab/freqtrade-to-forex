@@ -21,6 +21,7 @@ export type RiskConfig = {
   supertrendTimeframe: 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M'
   globalSignalEnabled: boolean
   globalSignalPrimaryTimeframe: RiskConfig['supertrendTimeframe']
+  globalSignalExtremaOrder: number
   globalSignalExitMode: 'normal' | 'signal' | 'signal_trailing'
   globalSignalEntryMode: 'immediate' | 'trailing'
   globalSignalEntryTrackingSeconds: number
@@ -41,6 +42,7 @@ export type RiskConfig = {
 export type GlobalSignalApplyInput = Pick<RiskConfig,
   | 'globalSignalEnabled'
   | 'globalSignalPrimaryTimeframe'
+  | 'globalSignalExtremaOrder'
   | 'globalSignalExitMode'
 > & { pair: string }
 export type GlobalSignalApplyResult = {
