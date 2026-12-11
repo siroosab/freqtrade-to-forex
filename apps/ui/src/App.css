@@ -3259,32 +3259,14 @@
 }
 
 .strategy-pair-direction,
-.strategy-pair-approval {
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: rgba(148, 163, 184, 0.1);
-}
-
-.strategy-pair-direction.long,
-.strategy-pair-approval.long {
+.strategy-pair-direction.long {
   background: rgba(52, 211, 153, 0.12);
   color: #6ee7b7;
 }
 
-.strategy-pair-direction.short,
-.strategy-pair-approval.short {
+.strategy-pair-direction.short {
   background: rgba(251, 113, 133, 0.12);
   color: #fda4af;
-}
-
-.strategy-pair-approval.no-direction {
-  color: #cbd5e1;
-}
-
-.strategy-pair-live-error {
-  flex-basis: 100%;
-  color: #fda4af;
-  overflow-wrap: anywhere;
 }
 
 .strategy-panel-actions {

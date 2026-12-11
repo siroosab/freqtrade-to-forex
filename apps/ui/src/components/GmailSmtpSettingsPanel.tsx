@@ -29,11 +29,6 @@ const emailEventDetails: Record<EmailNotificationEvent, { icon: string; title: s
     title: 'Aggregate risk filter rejected an order',
     description: 'Manual or automatic entries rejected because projected stop risk exceeds the account-wide NAV limit or could not be verified.',
   },
-  supertrend_filter_rejected: {
-    icon: '🧭',
-    title: 'Supertrend filter rejected a signal',
-    description: 'An automatic entry was blocked because the selected Supertrend direction did not approve it.',
-  },
   auto_execution_error: {
     icon: '🚨',
     title: 'Automatic execution error',
@@ -66,13 +61,13 @@ const emailEventDetails: Record<EmailNotificationEvent, { icon: string; title: s
   },
   trailing_direction_changed: {
     icon: '🧭',
-    title: 'Trailing Supertrend direction changed',
-    description: 'Trailing activation, pause, or resume when the selected Supertrend filter changes direction.',
+    title: 'Global Signal trailing direction changed',
+    description: 'Trailing activation, pause, or resume when a confirmed close extremum changes the Global Signal direction.',
   },
   global_stop_loss_extended: {
     icon: '🛡️',
     title: 'Global stop loss extended',
-    description: 'A global fixed stop was extended once by 15 pips near its level when the Supertrend filter was aligned or neutral.',
+    description: 'A global fixed stop was extended once by 15 pips near its level when Global Signal was aligned or neutral.',
   },
 }
 
@@ -82,7 +77,6 @@ function emptyEmailEvents(): Record<EmailNotificationEvent, boolean> {
     auto_trade_closed: false,
     auto_trade_failed: false,
     risk_filter_rejected: true,
-    supertrend_filter_rejected: true,
     auto_execution_error: false,
     auto_hyperopt_started: false,
     auto_hyperopt_completed: false,

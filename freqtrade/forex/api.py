@@ -63,11 +63,12 @@ from freqtrade.forex.email_notifications import (
     validate_email_notification_settings,
 )
 from freqtrade.forex.global_signal import (
-    GLOBAL_SIGNAL_CROSS_SOURCE_PERIODS,
     GLOBAL_SIGNAL_DEFAULTS,
+    GLOBAL_SIGNAL_EXTREMA_ORDER,
+    GLOBAL_SIGNAL_HISTORY_CANDLES,
     global_signal_ema_band_series,
-    global_signal_ema_close_cross_analysis,
     global_signal_ema_close_series,
+    global_signal_extrema_analysis,
     global_signal_history,
     global_signal_transitions,
     validate_global_signal_settings,
@@ -1549,22 +1550,21 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         legacy_automatic_trailing_mode_found = True
                     saved_config.pop("trailingParameterMode", None)
                     saved_config.pop("trailingAutoEnabledAt", None)
-                    saved_cross_source = saved_config.get("globalSignalCrossSource")
-                    if isinstance(saved_cross_source, str) and saved_cross_source in {
-                        "close",
-                        "sma7",
-                        "sma14",
-                    }:
-                        saved_config["globalSignalCrossSource"] = "ema7"
-                        if saved_config.get("globalSignalEnabled") is True:
-                            RISK_CONFIG_RECOVERY_WARNINGS[normalized_saved_pair] = (
-                                "The legacy Global Signal cross source was changed to EMA 7. "
-                                "Review the new EMA source and save the Risk policy."
-                            )
-                            logger.warning(
-                                "Migrated legacy Global Signal cross source for %s to EMA 7",
-                                normalized_saved_pair,
-                            )
+                    legacy_cross_source = saved_config.pop(
+                        "globalSignalCrossSource", None
+                    )
+                    if (
+                        legacy_cross_source is not None
+                        and saved_config.get("globalSignalEnabled") is True
+                    ):
+                        RISK_CONFIG_RECOVERY_WARNINGS[normalized_saved_pair] = (
+                            "Global Signal now uses confirmed close extrema (order 10); "
+                            "the saved EMA cross source is no longer used."
+                        )
+                        logger.warning(
+                            "Removed legacy Global Signal EMA cross source for %s",
+                            normalized_saved_pair,
+                        )
                     for key in tuple(saved_config):
                         if key.startswith("autoSide") or key in {
                             "smaFilterTimeframe",
@@ -1580,38 +1580,18 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     except ValueError as exc:
                         raise HTTPException(
                             status_code=500,
-                            detail=f"Persisted Supertrend filter settings are invalid: {exc}",
+                            detail=f"Persisted Supertrend chart settings are invalid: {exc}",
                         ) from exc
                     try:
                         saved_global_signal = validate_global_signal_settings(saved_config)
                     except ValueError as exc:
-                        if str(exc) != (
-                            "globalSignalCrossSource must be ema7, ema13, "
-                            "ema21, or ema57"
-                        ):
-                            raise HTTPException(
-                                status_code=500,
-                                detail=f"Persisted Global Signal settings are invalid: {exc}",
-                            ) from exc
-                        saved_config["globalSignalEnabled"] = False
-                        saved_config["globalSignalCrossSource"] = (
-                            GLOBAL_SIGNAL_DEFAULTS["globalSignalCrossSource"]
-                        )
-                        RISK_CONFIG_RECOVERY_WARNINGS[normalized_saved_pair] = (
-                            "Saved Global Signal cross source was invalid. Global Signal "
-                            "has been disabled and the source reset to EMA 7 in memory. "
-                            "Review the settings and save the Risk policy to persist recovery."
-                        )
-                        logger.warning(
-                            "Recovered invalid persisted Global Signal cross source for %s; "
-                            "disabled Global Signal and reset the source to EMA 7",
-                            normalized_saved_pair,
-                        )
-                        saved_global_signal = validate_global_signal_settings(saved_config)
+                        raise HTTPException(
+                            status_code=500,
+                            detail=f"Persisted Global Signal settings are invalid: {exc}",
+                        ) from exc
                     saved_config.update({
                         "globalSignalEnabled": saved_global_signal["enabled"],
                         "globalSignalPrimaryTimeframe": saved_global_signal["primary_timeframe"],
-                        "globalSignalCrossSource": saved_global_signal["cross_source"],
                         "globalSignalExitMode": saved_global_signal["exit_mode"],
                         "globalSignalEntryMode": saved_global_signal["entry_mode"],
                         "globalSignalEntryTrackingSeconds": saved_global_signal[
@@ -1649,6 +1629,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         if normalized not in RISK_CONFIG_BY_PAIR:
             RISK_CONFIG_BY_PAIR[normalized] = defaults
         config = {**defaults, **RISK_CONFIG_BY_PAIR[normalized]}
+        config.pop("globalSignalCrossSource", None)
         config.pop("units", None)
         config.pop("riskBudget", None)
         config.pop("riskBudgetMode", None)
@@ -1672,7 +1653,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         config.update({
             "globalSignalEnabled": global_signal["enabled"],
             "globalSignalPrimaryTimeframe": global_signal["primary_timeframe"],
-            "globalSignalCrossSource": global_signal["cross_source"],
             "globalSignalExitMode": global_signal["exit_mode"],
             "globalSignalEntryMode": global_signal["entry_mode"],
             "globalSignalEntryTrackingSeconds": global_signal[
@@ -2374,7 +2354,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     supertrend_filter_settings(risk)
                 except ValueError:
                     issues.append(
-                        f"Configure a valid Supertrend timeframe for {pair}"
+                        f"Configure a valid Supertrend chart timeframe for {pair}"
                     )
             if not risk.get("maxExposure"):
                 issues.append(f"Configure maximum exposure for {pair}")
@@ -2582,22 +2562,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 "Reason": result.get(
                                     "reason",
                                     "The aggregate stop-risk limit was exceeded.",
-                                ),
-                                "Time": state["lastCycleAt"],
-                            },
-                        )
-                    elif status == "blocked" and result.get("supertrendRejected") is True:
-                        queue_email_notification(
-                            "supertrend_filter_rejected",
-                            "Supertrend filter rejected a trade signal",
-                            {
-                                "Pair": result.get("pair", "—"),
-                                "Signal": result.get("signal", "—"),
-                                "Supertrend timeframe": result.get("supertrendTimeframe", "—"),
-                                "Supertrend": result.get("currentSupertrend", "Unavailable"),
-                                "Reason": result.get(
-                                    "reason",
-                                    "The Supertrend direction did not approve the signal.",
                                 ),
                                 "Time": state["lastCycleAt"],
                             },
@@ -5162,7 +5126,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "supertrendTimeframe",
             "globalSignalEnabled",
             "globalSignalPrimaryTimeframe",
-            "globalSignalCrossSource",
             "globalSignalExitMode",
             "globalSignalEntryMode",
             "globalSignalEntryTrackingSeconds",
@@ -5206,7 +5169,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         candidate.update({
             "globalSignalEnabled": global_signal["enabled"],
             "globalSignalPrimaryTimeframe": global_signal["primary_timeframe"],
-            "globalSignalCrossSource": global_signal["cross_source"],
             "globalSignalExitMode": global_signal["exit_mode"],
             "globalSignalEntryMode": global_signal["entry_mode"],
             "globalSignalEntryTrackingSeconds": global_signal[
@@ -5214,6 +5176,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             ],
         })
         candidate.pop("globalSignalRegimeTimeframe", None)
+        candidate.pop("globalSignalCrossSource", None)
         candidate.pop("globalSignalEntryRetracementPips", None)
         if candidate["maxExposureMode"] not in {
             "margin_gbp",
@@ -5290,7 +5253,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         global_signal_fields = (
             "globalSignalEnabled",
             "globalSignalPrimaryTimeframe",
-            "globalSignalCrossSource",
             "globalSignalExitMode",
         )
         if not isinstance(payload.get("pair"), str) or any(
@@ -5318,7 +5280,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "globalSignalPrimaryTimeframe": validated_global_signal[
                 "primary_timeframe"
             ],
-            "globalSignalCrossSource": validated_global_signal["cross_source"],
             "globalSignalExitMode": validated_global_signal["exit_mode"],
         }
 
@@ -6144,9 +6105,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         )
                 if global_signal_settings["enabled"]:
                     primary_timeframe = global_signal_settings["primary_timeframe"]
-                    cross_source_period = GLOBAL_SIGNAL_CROSS_SOURCE_PERIODS[
-                        global_signal_settings["cross_source"]
-                    ]
                     primary_seconds = (
                         30 * 86400
                         if primary_timeframe == "M"
@@ -6155,9 +6113,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     global_primary_count = min(
                         max(
                             math.ceil(count * view_seconds / primary_seconds)
-                            + cross_source_period
-                            + 1,
-                            cross_source_period + 1,
+                            + 2 * GLOBAL_SIGNAL_EXTREMA_ORDER,
+                            2 * GLOBAL_SIGNAL_EXTREMA_ORDER + 1,
                         ),
                         5000,
                     )
@@ -6174,48 +6131,18 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             status_code=503,
                             detail=f"No completed Global Signal candles returned for {normalized_pair}",
                         )
-                    global_daily_span = (
-                        pd.Timestamp(global_primary.iloc[-1]["date"])
-                        - pd.Timestamp(global_primary.iloc[0]["date"])
-                    )
-                    global_daily_count = min(
-                        max(60, math.ceil(global_daily_span.total_seconds() / 86400) + 60),
-                        5000,
-                    )
-                    global_daily_raw = await client.get_candles(
-                        instrument_name,
-                        "D",
-                        count=global_daily_count,
-                    )
-                    global_daily = df_from_raw_candles(
-                        [
-                            candle
-                            for candle in global_daily_raw
-                            if candle.complete
-                        ]
-                    ).sort_values("date").reset_index(drop=True)
-                    if len(global_daily) < 7:
-                        raise HTTPException(
-                            status_code=503,
-                            detail=(
-                                "At least seven completed daily candles are required "
-                                f"for Global Signal EMA Close on {normalized_pair}"
-                            ),
-                        )
                     try:
-                        global_analysis = global_signal_ema_close_cross_analysis(
+                        global_analysis = global_signal_extrema_analysis(
                             pd.to_numeric(global_primary["close"], errors="coerce")
                             .to_numpy(dtype=float)
                             .tolist(),
                             global_primary["date"].tolist(),
                             primary_timeframe,
-                            global_daily.to_dict("records"),
-                            global_signal_settings["cross_source"],
                         )
                     except ValueError as exc:
                         raise HTTPException(
                             status_code=503,
-                            detail=f"Global Signal EMA Close is unavailable: {exc}",
+                            detail=f"Global Signal extrema analysis is unavailable: {exc}",
                         ) from exc
                     if global_signal_settings["exit_mode"] in {
                         "signal",
@@ -7358,8 +7285,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "elapsedSeconds": elapsed_seconds,
                 "nextMarketOpenAt": None,
                 "message": (
-                    "The pair's Supertrend filter controls trailing activation. "
-                    "It starts on an approved adverse direction while the loss remains below 50 pips."
+                    "Loss-side trailing requires Global Signal to be enabled and a "
+                    "confirmed close extremum opposite the trade. The existing broker "
+                    "stop remains in place; activation is limited to losses below 50 pips."
                 ),
             }
             app.state.trailing_recovery_status[trade_id] = status
@@ -12469,103 +12397,58 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     detail=f"Global Signal settings are invalid: {exc}",
                 ) from exc
             global_enabled = global_signal["enabled"]
-            if not global_enabled and str(risk.get("side", "")).upper() != "AUTO":
+            if not global_enabled:
                 return {
                     "approvedSide": None,
                     "enabled": False,
-                    "source": "Pair Supertrend filter is not set to AUTO",
+                    "source": "Global Signal is not enabled",
                 }
-            if global_enabled:
-                primary_timeframe = global_signal["primary_timeframe"]
-                cross_source_period = GLOBAL_SIGNAL_CROSS_SOURCE_PERIODS[
-                    global_signal["cross_source"]
-                ]
-                primary = df_from_raw_candles(
-                    [
-                        candle
-                        for candle in await client.get_candles(
-                            instrument_name,
-                            supertrend_granularity(primary_timeframe),
-                            count=cross_source_period + 1,
-                        )
-                        if candle.complete
-                    ]
-                ).sort_values("date").reset_index(drop=True)
-                daily = df_from_raw_candles(
-                    [
-                        candle
-                        for candle in await client.get_candles(
-                            instrument_name,
-                            "D",
-                            count=70,
-                        )
-                        if candle.complete
-                    ]
-                ).sort_values("date").reset_index(drop=True)
-                if primary.empty or len(daily) < 7:
-                    raise HTTPException(
-                        status_code=503,
-                        detail=(
-                            "Completed Global Signal candles are unavailable for "
-                            f"{instrument_name}"
-                        ),
+            primary_timeframe = global_signal["primary_timeframe"]
+            primary = df_from_raw_candles(
+                [
+                    candle
+                    for candle in await client.get_candles(
+                        instrument_name,
+                        supertrend_granularity(primary_timeframe),
+                        count=GLOBAL_SIGNAL_HISTORY_CANDLES,
                     )
-                analysis = global_signal_ema_close_cross_analysis(
-                    pd.to_numeric(primary["close"], errors="coerce")
-                    .to_numpy(dtype=float)
-                    .tolist(),
-                    primary["date"].tolist(),
-                    primary_timeframe,
-                    daily.to_dict("records"),
-                    global_signal["cross_source"],
+                    if candle.complete
+                ]
+            ).sort_values("date").reset_index(drop=True)
+            if primary.empty:
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        "Completed Global Signal candles are unavailable for "
+                        f"{instrument_name}"
+                    ),
                 )
-                app.state.trailing_direction_retry_after.pop(instrument_name, None)
-                return {
-                    "approvedSide": analysis["currentSide"],
-                    "isNeutral": analysis["currentSide"] == "NEUTRAL",
-                    "enabled": True,
-                    "crossSource": global_signal["cross_source"],
-                    "source": "Global Signal EMA Close position",
-                }
-
-            filter_timeframe = supertrend_filter_settings(risk)
-            primary_timeframe = str(
-                strategy_config_for_pair(normalize_pair(instrument_name))["timeframe"]
-            )
-            normalized_primary_timeframe = freqtrade_timeframe(primary_timeframe)
-            primary = completed_candle_frame(
-                await client.get_candles(
-                    instrument_name,
-                    oanda_granularity(normalized_primary_timeframe),
-                    count=2,
-                )
-            )
-            filter_count = required_supertrend_candle_count(
-                normalized_primary_timeframe,
-                filter_timeframe,
-                2,
-            )
-            higher = completed_candle_frame(
-                await client.get_candles(
-                    instrument_name,
-                    supertrend_granularity(filter_timeframe),
-                    count=filter_count,
-                )
-            )
-            analysis = analyze_supertrend_filter(
-                primary,
-                higher,
-                normalized_primary_timeframe,
-                filter_timeframe,
+            analysis = global_signal_extrema_analysis(
+                pd.to_numeric(primary["close"], errors="coerce")
+                .to_numpy(dtype=float)
+                .tolist(),
+                primary["date"].tolist(),
+                primary_timeframe,
             )
             app.state.trailing_direction_retry_after.pop(instrument_name, None)
+            latest_extremum = next(
+                (
+                    point
+                    for point in reversed(analysis["points"])
+                    if point["pivotTime"] is not None
+                ),
+                None,
+            )
             return {
                 "approvedSide": analysis["currentSide"],
                 "isNeutral": analysis["currentSide"] == "NEUTRAL",
                 "enabled": True,
-                "supertrendTimeframe": filter_timeframe,
-                "currentSupertrend": analysis["currentSupertrend"],
-                "source": "Pair Supertrend filter",
+                "pivotTime": latest_extremum["pivotTime"] if latest_extremum else None,
+                "confirmedAt": (
+                    latest_extremum["confirmedAt"] if latest_extremum else None
+                ),
+                "pivotPrice": latest_extremum["pivotPrice"] if latest_extremum else None,
+                "source": "Global Signal confirmed close extrema",
             }
 
         async def close_near_peak_profitable_trade(
@@ -12974,14 +12857,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             instrument_name
                                         ] = stdlib_time.monotonic() + 300
                                         logger.warning(
-                                            "Pair Supertrend trailing filter unavailable "
+                                            "Global Signal extrema trailing direction unavailable "
                                             "for %s: %s",
                                             instrument_name,
                                             exc,
                                         )
                                         queue_email_notification(
                                             "trailing_direction_changed",
-                                            "Pair Supertrend trailing filter unavailable",
+                                            "Global Signal trailing direction unavailable",
                                             {
                                                 "Pair": instrument_name.replace("_", "/"),
                                                 "Status": "Existing fixed protection retained",
@@ -13011,7 +12894,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         "side": trade_side,
                                         "phase": initial_phase,
                                         "direction": previous_direction,
-                                        "directionSource": "pair-supertrend-filter",
+                                        "directionSource": "global-signal-extrema",
                                         "fixedStopPrice": (
                                             (trade.get("stopLossOrder") or {}).get("price")
                                             if isinstance(trade.get("stopLossOrder"), dict)
@@ -13021,7 +12904,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     }
                                     trade_states[trade_id] = trade_state
                                     persist_trailing_direction_state()
-                                elif trade_state.get("directionSource") != "pair-supertrend-filter":
+                                elif trade_state.get("directionSource") != "global-signal-extrema":
                                     trade_state.update({
                                         "instrument": instrument_name,
                                         "side": trade_side,
@@ -13031,7 +12914,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             if trailing_order and current_direction == trade_side
                                             else trade_side
                                         ),
-                                        "directionSource": "pair-supertrend-filter",
+                                        "directionSource": "global-signal-extrema",
                                         "fixedStopPrice": (
                                             (trade.get("stopLossOrder") or {}).get("price")
                                             if isinstance(trade.get("stopLossOrder"), dict)

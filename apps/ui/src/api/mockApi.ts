@@ -21,7 +21,6 @@ export type RiskConfig = {
   supertrendTimeframe: 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M'
   globalSignalEnabled: boolean
   globalSignalPrimaryTimeframe: RiskConfig['supertrendTimeframe']
-  globalSignalCrossSource: 'ema7' | 'ema13' | 'ema21' | 'ema57'
   globalSignalExitMode: 'normal' | 'signal' | 'signal_trailing'
   globalSignalEntryMode: 'immediate' | 'trailing'
   globalSignalEntryTrackingSeconds: number
@@ -42,7 +41,6 @@ export type RiskConfig = {
 export type GlobalSignalApplyInput = Pick<RiskConfig,
   | 'globalSignalEnabled'
   | 'globalSignalPrimaryTimeframe'
-  | 'globalSignalCrossSource'
   | 'globalSignalExitMode'
 > & { pair: string }
 export type GlobalSignalApplyResult = {
@@ -230,7 +228,6 @@ export const EMAIL_NOTIFICATION_EVENT_KEYS = [
   'auto_trade_closed',
   'auto_trade_failed',
   'risk_filter_rejected',
-  'supertrend_filter_rejected',
   'auto_execution_error',
   'auto_hyperopt_started',
   'auto_hyperopt_completed',
@@ -733,6 +730,7 @@ export type GlobalSignalEntryTracking = {
   instrument: string
   side: 'LONG' | 'SHORT'
   signalTime: string
+  pivotTime?: string | null
   status: 'tracking' | 'triggered' | 'expired' | 'cancelled'
   startedAt: string
   expiresAt?: string

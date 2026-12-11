@@ -12,13 +12,15 @@ import pandas as pd
 
 from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.global_signal import (
+    GLOBAL_SIGNAL_EXTREMA_ORDER,
+    GLOBAL_SIGNAL_HISTORY_CANDLES,
     INVERSE_ENTRY_TRACKING_ALGORITHM,
     GlobalSignalAnalysis,
     GlobalSignalSettings,
     GlobalSignalTransition,
     advance_global_signal_entry_tracking,
     global_signal_active_transition,
-    global_signal_ema_close_cross_analysis,
+    global_signal_extrema_analysis,
     global_signal_transitions,
     validate_global_signal_settings,
 )
@@ -43,12 +45,6 @@ from freqtrade.forex.strategy_execution import (
     strategy_required_informative_timeframes,
 )
 from freqtrade.forex.strategy_loop import Signal
-from freqtrade.forex.supertrend_filter import (
-    analyze_supertrend_filter,
-    required_supertrend_candle_count,
-    supertrend_filter_settings,
-    supertrend_granularity,
-)
 from freqtrade.forex.trailing_manager import (
     emergency_stop_price,
     virtual_stop_order_comment,
@@ -672,39 +668,40 @@ class OandaAutoStrategyExecutor:
         entry_candle = last_candle
         global_analysis: GlobalSignalAnalysis | None = None
         global_transition: GlobalSignalTransition | None = None
+        recoverable_global_transition: GlobalSignalTransition | None = None
         active_global_transition: GlobalSignalTransition | None = None
         active_entry_transition: GlobalSignalTransition | None = None
         global_signal_entry_triggered = False
+
+        def transition_pivot_time(
+            transition: GlobalSignalTransition | None,
+        ) -> str | None:
+            if transition is None or global_analysis is None:
+                return None
+            pivot_time = global_analysis["points"][transition["index"]]["pivotTime"]
+            return pivot_time if isinstance(pivot_time, str) else None
+
         if global_settings["enabled"]:
             entry_timeframe = global_settings["primary_timeframe"]
             primary_raw = await self.client.get_candles(
                 instrument,
                 oanda_granularity(freqtrade_timeframe(entry_timeframe)),
-                count=500,
+                count=GLOBAL_SIGNAL_HISTORY_CANDLES,
             )
             entry_candles = _candle_frame(primary_raw)
             if entry_candles.empty:
                 raise AutoExecutionError(
                     f"No completed Global Signal candles returned for {pair}"
                 )
-            daily_raw = await self.client.get_candles(instrument, "D", count=60)
-            daily_candles = _candle_frame(daily_raw)
-            if len(daily_candles) < 7:
-                raise AutoExecutionError(
-                    f"At least seven completed daily candles are required for "
-                    f"the Global Signal EMA Close on {pair}"
-                )
             try:
-                global_analysis = global_signal_ema_close_cross_analysis(
+                global_analysis = global_signal_extrema_analysis(
                     entry_candles["close"].tolist(),
                     entry_candles["date"].tolist(),
                     entry_timeframe,
-                    daily_candles.to_dict("records"),
-                    global_settings["cross_source"],
                 )
             except ValueError as exc:
                 raise AutoExecutionError(
-                    f"Global Signal EMA Close crossover is unavailable for {pair}: {exc}"
+                    f"Global Signal extrema analysis is unavailable for {pair}: {exc}"
                 ) from exc
             entry_candle = entry_candles.iloc[-1]
             candle_time = pd.Timestamp(entry_candle["date"]).isoformat()
@@ -715,15 +712,7 @@ class OandaAutoStrategyExecutor:
             active_global_transition = global_signal_active_transition(
                 points, 1
             )
-            if transitions and transitions[-1]["index"] == len(points) - 1:
-                global_transition = transitions[-1]
-                signal = (
-                    Signal.LONG
-                    if global_transition["side"] == "LONG"
-                    else Signal.SHORT
-                )
-            else:
-                signal = Signal.FLAT
+            signal = Signal.FLAT
             if active_global_transition is not None:
                 active_entry_transition = active_global_transition
         panel_stop_loss = risk.get("stopLoss")
@@ -770,6 +759,42 @@ class OandaAutoStrategyExecutor:
                 f"{pair} is not currently tradeable (market closed or halted at OANDA).",
                 candleTime=candle_time,
             )
+        if global_analysis is not None:
+            quote_time = pd.Timestamp(price.time)
+            quote_time = (
+                quote_time.tz_localize("UTC")
+                if quote_time.tzinfo is None
+                else quote_time.tz_convert("UTC")
+            )
+            last_processed_time = self.global_signal_last_processed.get(instrument)
+            points = global_analysis["points"]
+            for transition in global_signal_transitions(points, 1):
+                transition_point = points[transition["index"]]
+                transition_start = pd.Timestamp(transition_point["time"])
+                transition_end = pd.Timestamp(transition_point["endTime"])
+                age_seconds = (
+                    quote_time - transition_end.tz_convert("UTC")
+                ).total_seconds()
+                if (
+                    (last_processed_time is not None
+                     and transition_start <= pd.Timestamp(last_processed_time))
+                    or transition["side"] != global_analysis["currentSide"]
+                    or age_seconds < 0
+                    or age_seconds > global_settings["entry_tracking_seconds"]
+                ):
+                    continue
+                recoverable_global_transition = transition
+            if (
+                transitions
+                and transitions[-1]["index"] == len(points) - 1
+                and recoverable_global_transition == transitions[-1]
+            ):
+                global_transition = transitions[-1]
+                signal = (
+                    Signal.LONG
+                    if global_transition["side"] == "LONG"
+                    else Signal.SHORT
+                )
         strategy_trades = [trade for trade in open_trades if trade.get("instrument") == instrument]
         automated_trades = [trade for trade in strategy_trades if _is_automated_trade(trade)]
         take_profit_configured = bool(str(risk.get("takeProfit") or "").strip())
@@ -818,8 +843,8 @@ class OandaAutoStrategyExecutor:
                     "orderId": order_id,
                     "signalSource": "global",
                     "reason": (
-                        "The selected primary-timeframe series crossed back over "
-                        "the D1 EMA Close against the pending Global Signal entry."
+                        "A newer confirmed close extremum reversed against the "
+                        "pending Global Signal entry."
                     ),
                 }
         retry_result = await self._process_existing_order_book_entry(
@@ -886,6 +911,7 @@ class OandaAutoStrategyExecutor:
                             transition_time,
                             price,
                             global_settings,
+                            pivot_time=transition_pivot_time(active_entry_transition),
                         )
                         if triggered:
                             tracker["replacementRequested"] = True
@@ -899,7 +925,6 @@ class OandaAutoStrategyExecutor:
                             active_entry_transition["side"],
                             candle_time,
                             entry_timeframe,
-                            global_settings["cross_source"],
                         )
                 self._mark_global_processed(instrument, candle_time)
             return close_result
@@ -957,11 +982,7 @@ class OandaAutoStrategyExecutor:
                     )
                 pending_entry = self.global_signal_pending_entries.get(instrument)
                 if pending_entry is not None:
-                    if (
-                        pending_entry.get("timeframe") != entry_timeframe
-                        or pending_entry.get("crossSource")
-                        != global_settings["cross_source"]
-                    ):
+                    if pending_entry.get("timeframe") != entry_timeframe:
                         self.global_signal_pending_entries.pop(instrument, None)
                         pending_entry = None
                 if pending_entry is not None:
@@ -1111,6 +1132,7 @@ class OandaAutoStrategyExecutor:
                                 transition_time,
                                 price,
                                 global_settings,
+                                pivot_time=transition_pivot_time(active_entry_transition),
                             )
                             if triggered:
                                 tracker["replacementRequested"] = True
@@ -1129,7 +1151,6 @@ class OandaAutoStrategyExecutor:
                                 str(active_entry_transition["side"]),
                                 candle_time,
                                 entry_timeframe,
-                                global_settings["cross_source"],
                             )
                         return close_result
                     signal = Signal.FLAT
@@ -1203,32 +1224,40 @@ class OandaAutoStrategyExecutor:
                             "status": "entry_tracking_cancelled",
                             "entryTracking": tracking_state,
                             "reason": (
-                                "The selected primary-timeframe series crossed EMA Close "
-                                "against the pending Global Signal entry."
+                                "A newer confirmed Global Signal extremum reversed "
+                                "against the pending entry."
                                 if cancel_reason == "cross_reversed"
                                 else "The Global Signal entry is no longer qualified."
                             ),
                         }
                 elif tracking_state is None:
-                    if global_transition is not None and signal in {
-                        Signal.LONG,
-                        Signal.SHORT,
-                    }:
+                    entry_transition = (
+                        global_transition or recoverable_global_transition
+                    )
+                    if entry_transition is not None:
+                        signal = (
+                            Signal.LONG
+                            if entry_transition["side"] == "LONG"
+                            else Signal.SHORT
+                        )
                         transition_time = str(
-                            global_analysis["points"][global_transition["index"]]["endTime"]
+                            global_analysis["points"][
+                                entry_transition["index"]
+                            ]["endTime"]
                         )
                         tracking_state, triggered = await self._advance_global_signal_entry_tracking(
                             instrument,
                             pair,
-                            str(global_transition["side"]),
+                            str(entry_transition["side"]),
                             transition_time,
                             price,
                             global_settings,
+                            pivot_time=transition_pivot_time(entry_transition),
                         )
                         if triggered:
                             signal = (
                                 Signal.LONG
-                                if global_transition["side"] == "LONG"
+                                if entry_transition["side"] == "LONG"
                                 else Signal.SHORT
                             )
                             global_signal_entry_triggered = True
@@ -1256,6 +1285,7 @@ class OandaAutoStrategyExecutor:
                         transition_time,
                         price,
                         global_settings,
+                        pivot_time=transition_pivot_time(active_entry_transition),
                     )
                     if triggered:
                         signal = (
@@ -1366,6 +1396,7 @@ class OandaAutoStrategyExecutor:
                         active_transition_time,
                         price,
                         global_settings,
+                        pivot_time=transition_pivot_time(active_entry_transition),
                     )
                     if triggered:
                         signal = (
@@ -1455,17 +1486,7 @@ class OandaAutoStrategyExecutor:
         entry_risk = risk
         if global_settings["enabled"] and str(risk.get("side", "")).upper() == "AUTO":
             entry_risk = {**risk, "side": "BOTH"}
-        side_rejection = await self._entry_side_rejection(
-            instrument,
-            pair,
-            entry_timeframe,
-            entry_candle_time,
-            signal,
-            side,
-            entry_risk,
-            entry_signal_price,
-            entry_candles.tail(1),
-        )
+        side_rejection = self._entry_side_rejection(pair, side, entry_risk)
         if side_rejection is not None:
             if global_settings["enabled"] and global_signal_entry_triggered:
                 self._record_global_signal_entry_result(
@@ -1636,71 +1657,14 @@ class OandaAutoStrategyExecutor:
             }
         return None
 
-    async def _entry_side_rejection(
+    def _entry_side_rejection(
         self,
-        instrument: str,
         pair: str,
-        timeframe: str,
-        candle_time: str,
-        signal: Signal,
         side: str,
         risk: dict[str, Any],
-        signal_price: str,
-        primary_candles: pd.DataFrame,
     ) -> dict[str, object] | None:
         allowed_side = str(risk.get("side", "NONE")).upper()
-        if allowed_side == "AUTO":
-            filter_timeframe = supertrend_filter_settings(risk)
-            filter_count = required_supertrend_candle_count(
-                timeframe, filter_timeframe, 1
-            )
-            filter_raw = await self.client.get_candles(
-                instrument,
-                supertrend_granularity(filter_timeframe),
-                count=filter_count,
-            )
-            filter_candles = _candle_frame(
-                [candle for candle in filter_raw if candle.complete]
-            )
-            analysis = analyze_supertrend_filter(
-                primary_candles,
-                filter_candles,
-                timeframe,
-                filter_timeframe,
-            )
-            approved_side = analysis["currentSide"]
-            if approved_side == side.upper():
-                return None
-            primary_candle = (
-                primary_candles.iloc[-1] if not primary_candles.empty else None
-            )
-            primary_high = float(primary_candle["high"]) if primary_candle is not None else None
-            primary_low = float(primary_candle["low"]) if primary_candle is not None else None
-            current_supertrend = analysis["currentSupertrend"]
-            details = (
-                f"Supertrend is unavailable on {filter_timeframe}"
-                if current_supertrend is None
-                else f"Supertrend on {filter_timeframe} is {current_supertrend:.8g}"
-            )
-            return {
-                "pair": pair,
-                "timeframe": timeframe,
-                "signal": signal.value,
-                "candleTime": candle_time,
-                "signalPrice": signal_price,
-                "status": "blocked",
-                "supertrendRejected": True,
-                "approvedSide": approved_side,
-                "supertrendTimeframe": filter_timeframe,
-                "currentSupertrend": current_supertrend,
-                "primaryHigh": primary_high,
-                "primaryLow": primary_low,
-                "reason": (
-                    f"{pair} Supertrend filter rejected {side} entry: {details}; "
-                    f"{approved_side} is currently approved."
-                ),
-            }
-        if allowed_side not in {"BOTH", side.upper()}:
+        if allowed_side not in {"AUTO", "BOTH", side.upper()}:
             raise AutoExecutionError(f"{pair} risk policy does not allow {side} entries")
         return None
 
@@ -2406,7 +2370,6 @@ class OandaAutoStrategyExecutor:
         side: str,
         candle_time: str,
         timeframe: str,
-        cross_source: str,
     ) -> None:
         duration = timeframe_to_seconds(freqtrade_timeframe(timeframe))
         eligible_after = (
@@ -2416,7 +2379,6 @@ class OandaAutoStrategyExecutor:
             "side": side,
             "eligibleAfter": eligible_after,
             "timeframe": timeframe,
-            "crossSource": cross_source,
         }
         if self.checkpoint:
             self.checkpoint()
@@ -2429,6 +2391,8 @@ class OandaAutoStrategyExecutor:
         signal_time: str,
         price: OandaPrice,
         settings: GlobalSignalSettings,
+        *,
+        pivot_time: str | None = None,
     ) -> tuple[dict[str, object], bool]:
         existing = self.global_signal_entry_tracking.get(instrument)
         if existing is not None and (
@@ -2481,12 +2445,13 @@ class OandaAutoStrategyExecutor:
                 tracking_seconds=settings["entry_tracking_seconds"],
                 settings_key="|".join((
                     settings["primary_timeframe"],
-                    settings["cross_source"],
                     settings["exit_mode"],
                     settings["entry_mode"],
                     str(settings["entry_tracking_seconds"]),
+                    f"extrema-order-{GLOBAL_SIGNAL_EXTREMA_ORDER}",
                     INVERSE_ENTRY_TRACKING_ALGORITHM,
                 )),
+                pivot_time=pivot_time,
                 now=datetime.now(UTC),
                 quote_time=price.time,
                 display_precision=display_precision,

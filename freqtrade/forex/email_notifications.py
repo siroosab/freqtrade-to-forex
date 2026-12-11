@@ -22,7 +22,6 @@ EMAIL_EVENT_TYPES = (
     "auto_trade_closed",
     "auto_trade_failed",
     "risk_filter_rejected",
-    "supertrend_filter_rejected",
     "auto_execution_error",
     "auto_hyperopt_started",
     "auto_hyperopt_completed",
@@ -86,7 +85,6 @@ def build_email_notification_html(
     if (
         "failed" in event_type
         or event_type.endswith("_error")
-        or event_type == "supertrend_filter_rejected"
         or "failed" in normalized_title
         or "blocked" in normalized_title
         or "rejected" in normalized_title
@@ -154,7 +152,7 @@ def default_email_notification_settings() -> dict[str, object]:
         "smtpAppPassword": "",
         "events": {
             event_type: event_type
-            in {"supertrend_filter_rejected", "risk_filter_rejected"}
+            == "risk_filter_rejected"
             for event_type in EMAIL_EVENT_TYPES
         },
     }
@@ -186,8 +184,7 @@ def load_email_notification_settings(path: Path) -> dict[str, object]:
         settings["events"] = {
             event_type: events.get(
                 event_type,
-                event_type
-                in {"supertrend_filter_rejected", "risk_filter_rejected"},
+                event_type == "risk_filter_rejected",
             ) is True
             for event_type in EMAIL_EVENT_TYPES
         }

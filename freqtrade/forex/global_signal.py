@@ -20,17 +20,12 @@ from freqtrade.forex.supertrend_filter import (
 GLOBAL_SIGNAL_DEFAULTS = {
     "globalSignalEnabled": False,
     "globalSignalPrimaryTimeframe": "M15",
-    "globalSignalCrossSource": "ema7",
     "globalSignalExitMode": "normal",
     "globalSignalEntryMode": "trailing",
     "globalSignalEntryTrackingSeconds": 900,
 }
-GLOBAL_SIGNAL_CROSS_SOURCE_PERIODS = {
-    "ema7": 7,
-    "ema13": 13,
-    "ema21": 21,
-    "ema57": 57,
-}
+GLOBAL_SIGNAL_EXTREMA_ORDER = 10
+GLOBAL_SIGNAL_HISTORY_CANDLES = 500
 GLOBAL_SIGNAL_MIN_ENTRY_TRACKING_SECONDS = 15
 GLOBAL_SIGNAL_MAX_ENTRY_TRACKING_SECONDS = 3600
 INVERSE_ENTRY_SUPERTREND_ATR_PERIOD = 10
@@ -44,7 +39,6 @@ INVERSE_ENTRY_TRACKING_ALGORITHM = "minute-supertrend-v2"
 class GlobalSignalSettings(TypedDict):
     enabled: bool
     primary_timeframe: str
-    cross_source: str
     exit_mode: str
     entry_mode: str
     entry_tracking_seconds: int
@@ -54,9 +48,11 @@ class GlobalSignalPoint(TypedDict):
     time: str
     endTime: str
     side: str
-    sourceValue: str | None
-    emaClose: str | None
-    crossSide: str | None
+    close: str
+    pivotTime: str | None
+    pivotPrice: str | None
+    confirmedAt: str | None
+    extremumSide: str | None
 
 
 class GlobalSignalAnalysis(TypedDict):
@@ -86,17 +82,6 @@ def validate_global_signal_settings(
         )
     except ValueError as exc:
         raise ValueError(f"Global Signal {exc}") from exc
-    cross_source = config.get(
-        "globalSignalCrossSource", GLOBAL_SIGNAL_DEFAULTS["globalSignalCrossSource"]
-    )
-    if (
-        not isinstance(cross_source, str)
-        or cross_source not in GLOBAL_SIGNAL_CROSS_SOURCE_PERIODS
-    ):
-        raise ValueError(
-            "globalSignalCrossSource must be ema7, ema13, ema21, or ema57"
-        )
-
     exit_mode = config.get(
         "globalSignalExitMode", GLOBAL_SIGNAL_DEFAULTS["globalSignalExitMode"]
     )
@@ -133,7 +118,6 @@ def validate_global_signal_settings(
     return {
         "enabled": enabled,
         "primary_timeframe": primary_timeframe,
-        "cross_source": cross_source,
         "exit_mode": exit_mode,
         "entry_mode": entry_mode,
         "entry_tracking_seconds": entry_tracking_seconds,
@@ -257,23 +241,14 @@ def global_signal_ema_close_series(
     return values
 
 
-def global_signal_ema_close_cross_analysis(
+def global_signal_extrema_analysis(
     primary_closes: Sequence[object],
     primary_candle_times: Sequence[object],
     primary_timeframe: object,
-    daily_candles: Sequence[Mapping[str, object]],
-    cross_source: str,
 ) -> GlobalSignalAnalysis:
     if len(primary_closes) != len(primary_candle_times):
         raise ValueError(
             "Global Signal primary closes and times must have equal lengths"
-        )
-    if (
-        not isinstance(cross_source, str)
-        or cross_source not in GLOBAL_SIGNAL_CROSS_SOURCE_PERIODS
-    ):
-        raise ValueError(
-            "Global Signal cross source must be ema7, ema13, ema21, or ema57"
         )
 
     closes: list[Decimal] = []
@@ -286,68 +261,55 @@ def global_signal_ema_close_cross_analysis(
             raise ValueError("Global Signal primary candle data is invalid")
         closes.append(close)
 
-    ema_close_values = global_signal_ema_close_series(
-        primary_candle_times,
-        primary_timeframe,
-        daily_candles,
-    )
-    ema_period = GLOBAL_SIGNAL_CROSS_SOURCE_PERIODS[cross_source]
-    alpha = Decimal(2) / Decimal(ema_period + 1)
-    ema_source_values: list[Decimal | None] = []
-    ema_source: Decimal | None = None
-    for index, close in enumerate(closes):
-        ema_source = (
-            close
-            if ema_source is None
-            else alpha * close + (Decimal(1) - alpha) * ema_source
+    order = GLOBAL_SIGNAL_EXTREMA_ORDER
+    confirmed_extrema: dict[int, tuple[int, str]] = {}
+    for pivot_index in range(order, len(closes) - order):
+        pivot_price = closes[pivot_index]
+        neighbors = (
+            *closes[pivot_index - order:pivot_index],
+            *closes[pivot_index + 1:pivot_index + order + 1],
         )
-        ema_source_values.append(
-            ema_source if index + 1 >= ema_period else None
-        )
+        if all(pivot_price < value for value in neighbors):
+            confirmed_extrema[pivot_index + order] = (pivot_index, "LONG")
+        elif all(pivot_price > value for value in neighbors):
+            confirmed_extrema[pivot_index + order] = (pivot_index, "SHORT")
+
     points: list[GlobalSignalPoint] = []
-    previous_relation: int | None = None
     current_side = "NEUTRAL"
-    for source_value, raw_time, ema_close in zip(
-        ema_source_values,
+    for index, (close, raw_time) in enumerate(zip(
+        closes,
         primary_candle_times,
-        ema_close_values,
         strict=True,
-    ):
+    )):
         try:
             candle_time = _parse_utc_datetime(raw_time)
             end_time = candle_end_time(raw_time, primary_timeframe)
         except (TypeError, ValueError) as exc:
             raise ValueError("Global Signal primary candle time is invalid") from exc
 
-        cross_side: str | None = None
-        if ema_close is None or source_value is None:
-            relation = None
-            current_side = "NEUTRAL"
-        else:
-            relation = (
-                1 if source_value > ema_close
-                else -1 if source_value < ema_close
-                else 0
-            )
-            if relation > 0:
-                current_side = "LONG"
-                if previous_relation is not None and previous_relation <= 0:
-                    cross_side = "LONG"
-            elif relation < 0:
-                current_side = "SHORT"
-                if previous_relation is not None and previous_relation >= 0:
-                    cross_side = "SHORT"
-            previous_relation = relation
+        pivot_time = None
+        pivot_price = None
+        confirmed_at = None
+        extremum_side = None
+        pivot = confirmed_extrema.get(index)
+        if pivot is not None:
+            pivot_index, extremum_side = pivot
+            current_side = extremum_side
+            pivot_time = _parse_utc_datetime(
+                primary_candle_times[pivot_index]
+            ).isoformat()
+            pivot_price = format(closes[pivot_index], "f")
+            confirmed_at = end_time.isoformat()
 
-        if relation is None:
-            previous_relation = None
         points.append({
             "time": candle_time.isoformat(),
             "endTime": end_time.isoformat(),
             "side": current_side,
-            "sourceValue": format(source_value, "f") if source_value is not None else None,
-            "emaClose": format(ema_close, "f") if ema_close is not None else None,
-            "crossSide": cross_side,
+            "close": format(close, "f"),
+            "pivotTime": pivot_time,
+            "pivotPrice": pivot_price,
+            "confirmedAt": confirmed_at,
+            "extremumSide": extremum_side,
         })
 
     return {
@@ -551,6 +513,7 @@ def advance_global_signal_entry_tracking(
     *,
     side: str,
     signal_time: str,
+    pivot_time: str | None = None,
     bid: object,
     ask: object,
     pip_size: object | None,
@@ -737,6 +700,7 @@ def advance_global_signal_entry_tracking(
     state.update({
         "side": side,
         "signalTime": signal_time,
+        "pivotTime": pivot_time,
         "status": "triggered" if triggered else "expired" if expired else "tracking",
         "startedAt": started_at.isoformat(),
         "expiresAt": expires_at.isoformat(),
@@ -777,13 +741,13 @@ def global_signal_transitions(
     previous_duration = 0
 
     for index, point in enumerate(points):
-        if "crossSide" in point:
-            cross_side = point.get("crossSide")
-            if isinstance(cross_side, str) and cross_side in {"LONG", "SHORT"}:
+        if "extremumSide" in point:
+            extremum_side = point.get("extremumSide")
+            if isinstance(extremum_side, str) and extremum_side in {"LONG", "SHORT"}:
                 transitions.append({
                     "index": index,
-                    "side": str(cross_side),
-                    "previous_side": "SHORT" if cross_side == "LONG" else "LONG",
+                    "side": extremum_side,
+                    "previous_side": "SHORT" if extremum_side == "LONG" else "LONG",
                 })
             side = point.get("side")
             previous_side = (
@@ -821,6 +785,10 @@ def global_signal_active_transition(
     if not isinstance(current_side, str) or current_side not in {"LONG", "SHORT"}:
         return None
     transitions = global_signal_transitions(points, min_zone_candles)
+    if any("extremumSide" in point for point in points):
+        if not transitions or transitions[-1]["side"] != current_side:
+            return None
+        return transitions[-1]
     if not transitions or transitions[-1]["side"] != current_side:
         return None
     zone_start = len(points) - 1

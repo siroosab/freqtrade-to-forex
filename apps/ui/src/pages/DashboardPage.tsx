@@ -1,6 +1,6 @@
-import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getRiskConfig, getSetupStatus, getTradePriceHistory, getSupertrendAnalysis, modifyManualPosition, modifyPendingOrder, setAutoExecution, setFastTrade, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade, type GlobalSignalEntryTracking, type TradePriceHistory } from '../api/mockApi'
+import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, getTradePriceHistory, modifyManualPosition, modifyPendingOrder, setAutoExecution, setFastTrade, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade, type GlobalSignalEntryTracking, type TradePriceHistory } from '../api/mockApi'
 import type { AccountPerformancePoint } from '../types'
 import { useForexSocket } from '../hooks/useForexSocket'
 import { useUiStore } from '../store/useUiStore'
@@ -914,9 +914,6 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
   const tradeSide = management.tradeSide ?? (position.side === 'BUY' ? 'LONG' : 'SHORT')
   const oppositeSide = tradeSide === 'LONG' ? 'SHORT' : 'LONG'
   const approvedSide = management.approvedSide
-  const filterLabel = management.filterSource === 'Global Signal EMA Close position'
-    ? 'Global Signal EMA Close'
-    : 'Pair Supertrend filter'
 
   switch (management.reasonCode) {
     case 'virtual_stop_waiting':
@@ -934,21 +931,21 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
         ? `⏳ Waiting for the configured profit buffer (${activationOffset}); current favorable move: ${profit}. Historical peak data is unavailable, so the near-high rule has not been applied.`
         : `⏳ Waiting for the configured profit buffer (${activationOffset}); current favorable move: ${profit}.`
     case 'loss_trailing_active':
-      return `🛡️ ${filterLabel} approves ${approvedSide ?? oppositeSide}, opposite this ${tradeSide} trade. Broker trailing is active (${gap}); still open until its stop is reached.${stopText}`
+      return `🛡️ A confirmed ${approvedSide ?? oppositeSide} close extremum opposes this ${tradeSide} trade. Broker trailing is active (${gap}); still open until its stop is reached.${stopText}`
     case 'existing_trailing_active':
       return `🛡️ Broker trailing is active (${gap}); this trade remains open until price reaches its stop.${stopText}`
     case 'loss_filter_disabled':
-      return `⚠️ Loss trailing is waiting because ${filterLabel} is disabled for this pair.`
+      return `⚠️ Loss-side trailing requires Global Signal to be enabled for this pair. The broker stop remains in place.${stopText}`
     case 'loss_filter_unavailable':
-      return `⚠️ Loss trailing is waiting because ${filterLabel} is unavailable.`
+      return `⚠️ Global Signal extrema are unavailable; the broker stop remains in place.${stopText}`
     case 'loss_waiting_approval':
-      return `⏳ ${filterLabel} is NEUTRAL; waiting for ${oppositeSide} approval before trailing this losing trade.`
+      return `⏳ No confirmed close extremum is available yet; waiting for a confirmed ${oppositeSide} pivot before trailing this losing trade.`
     case 'loss_waiting_reversal':
-      return `⏳ ${approvedSide ?? tradeSide} entries are still approved; waiting for ${filterLabel} to switch to ${oppositeSide} before trailing this losing trade.`
+      return `⏳ The latest confirmed ${approvedSide ?? tradeSide} pivot still matches this trade; waiting for a confirmed ${oppositeSide} pivot before trailing.`
     case 'loss_limit_exceeded':
-      return `🚫 ${oppositeSide} is approved, but the loss is at or beyond the ${management.maximumLossPips ?? '50'}-pip activation limit; the trailing close was not started.${stopText}`
+      return `🚫 An opposite confirmed pivot exists, but the loss is at or beyond the ${management.maximumLossPips ?? '50'}-pip activation limit; trailing was not started.${stopText}`
     case 'loss_reversal_pending':
-      return `🔄 ${oppositeSide} is approved, but the proposed trail cannot tighten protection yet; the existing stop remains in place.${stopText}`
+      return `🔄 An opposite confirmed pivot exists, but the proposed trail cannot tighten protection yet; the existing stop remains in place.${stopText}`
     case 'peak_profit_trailing_active':
       return `🏁 Price is within ${management.distanceToBestPricePips ?? 'the broker minimum'} pips of its best favorable level (${management.bestFavorablePrice ?? 'recorded peak'}). Minimum broker trailing distance (${management.minimumTrailingDistancePips ?? gapPips} pips) is active to lock profit.${stopText}`
     case 'peak_profit_already_protected':
@@ -1162,35 +1159,6 @@ export function DashboardPage() {
   })
   const fastTradeEnabled = fastTradeSelected ?? autoExecution?.fastTradeEnabled ?? false
   const pairStatuses = autoExecution?.pairStatuses ?? []
-  const pairSupertrendQueries = useQueries({
-    queries: pairStatuses.map(({ pair }) => ({
-      queryKey: ['dashboard-pair-supertrend', pair],
-      queryFn: async () => {
-        const riskConfig = await getRiskConfig(pair)
-        if (riskConfig.side !== 'AUTO' && !riskConfig.globalSignalEnabled) return null
-        const pairKey = pair.replace(/\//g, '_').toUpperCase()
-        const primaryTimeframe = riskConfig.globalSignalEnabled
-          ? riskConfig.globalSignalPrimaryTimeframe
-          : setupQuery.data?.pairTimeframes[pairKey] ?? '15m'
-        const supertrendTimeframe = riskConfig.supertrendTimeframe
-        const analysis = await getSupertrendAnalysis(
-          pair,
-          primaryTimeframe,
-          100,
-          supertrendTimeframe,
-        )
-        return {
-          ...analysis,
-          source: riskConfig.globalSignalEnabled ? 'Global Signal' : 'Supertrend',
-        }
-      },
-      enabled: Boolean(setupQuery.data),
-      refetchInterval: 15000,
-      staleTime: 0,
-      refetchOnWindowFocus: false,
-      retry: false,
-    })),
-  })
   const runningPairCount = pairStatuses.filter((pair) => pair.status === 'running').length
   const stoppedPairCount = pairStatuses.length - runningPairCount
   const autoExecutionMutationError = autoExecutionMutation.error instanceof Error
@@ -2412,8 +2380,7 @@ export function DashboardPage() {
                 </span>
               </div>
               <div className="strategy-pair-status-list" aria-live="polite">
-                {pairStatuses.map((pair, index) => {
-                  const pairSupertrendQuery = pairSupertrendQueries[index]
+                {pairStatuses.map((pair) => {
                   const openSides = [...new Set(
                     (positionsQuery.data?.open ?? [])
                       .filter((position) => (
@@ -2433,7 +2400,7 @@ export function DashboardPage() {
                           {pair.status === 'running' ? 'Running' : 'Stopped'}
                         </span>
                       </div>
-                      {(openSides.length > 0 || pairSupertrendQuery?.data || pairSupertrendQuery?.isError) && (
+                      {openSides.length > 0 && (
                         <div className="strategy-pair-live-details">
                           {openSides.length > 0 && (
                             <div className="strategy-pair-live-detail">
@@ -2442,23 +2409,6 @@ export function DashboardPage() {
                                 {openSides.join(' / ')}
                               </strong>
                             </div>
-                          )}
-                          {pairSupertrendQuery?.data && (
-                            <div className="strategy-pair-live-detail">
-                              <span>{pairSupertrendQuery.data.source ?? 'Supertrend'} · {pairSupertrendQuery.data.supertrendTimeframe} (ATR {pairSupertrendQuery.data.atrPeriod}, ×{pairSupertrendQuery.data.multiplier})</span>
-                              <strong className={`strategy-pair-approval${pairSupertrendQuery.data.currentSide !== 'NEUTRAL' ? ` ${pairSupertrendQuery.data.currentSide.toLowerCase()}` : ' no-direction'}`}>
-                                {pairSupertrendQuery.data.currentSide === 'NEUTRAL'
-                                  ? 'NEUTRAL · no direction approved'
-                                  : `${pairSupertrendQuery.data.currentSide} entries approved`}
-                              </strong>
-                            </div>
-                          )}
-                          {pairSupertrendQuery?.isError && (
-                            <small className="strategy-pair-live-error" role="alert">
-                              Supertrend status unavailable: {pairSupertrendQuery.error instanceof Error
-                                ? pairSupertrendQuery.error.message
-                                : 'Unknown error'}
-                            </small>
                           )}
                         </div>
                       )}
@@ -2903,10 +2853,10 @@ export function DashboardPage() {
             <h3>Close {closeTarget.symbol} {closeTarget.side}?</h3>
             {Number(closeTarget.pnl) < 0 && (
               <>
-                <p>This position is currently losing ({closeTarget.pnl}). Keep it open to wait for the Pair Supertrend filter to approve the opposite direction and activate trailing protection, or close it at the broker’s current market price.</p>
+                <p>This position is currently losing ({closeTarget.pnl}). If Global Signal is enabled, loss-side trailing waits for an opposite confirmed close extremum while the broker stop remains in place. Otherwise, close it at the broker’s current market price or keep the existing stop.</p>
                 <label className="trailing-recovery-option">
                   <input type="checkbox" checked={closeFollowEnabled} onChange={(event) => setCloseFollowEnabled(event.target.checked)} />
-                  <span>Wait for Pair Supertrend reversal and trail <small>(enabled by default)</small></span>
+                  <span>Keep open for Global Signal loss-side trailing, if enabled for this pair <small>(enabled by default)</small></span>
                 </label>
               </>
             )}

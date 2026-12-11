@@ -390,11 +390,8 @@ export function RiskPage() {
   const globalSignalSettingsUnsaved = Boolean(pairConfig && form && (
     pairConfig.globalSignalEnabled !== form.globalSignalEnabled
     || pairConfig.globalSignalPrimaryTimeframe !== form.globalSignalPrimaryTimeframe
-    || pairConfig.globalSignalCrossSource !== form.globalSignalCrossSource
     || pairConfig.globalSignalExitMode !== form.globalSignalExitMode
   ))
-  const globalSignalSettingsValid = Boolean(form
-    && (!form.globalSignalEnabled || ['ema7', 'ema13', 'ema21', 'ema57'].includes(form.globalSignalCrossSource)))
   const trades = useMemo(
     () => (positionsQuery.data?.open ?? []).filter((trade) => normalizePair(trade.symbol) === normalizePair(selectedPair)),
     [selectedPair, positionsQuery.data?.open],
@@ -672,7 +669,6 @@ export function RiskPage() {
       pair: selectedPair,
       globalSignalEnabled: form.globalSignalEnabled,
       globalSignalPrimaryTimeframe: form.globalSignalPrimaryTimeframe,
-      globalSignalCrossSource: form.globalSignalCrossSource,
       globalSignalExitMode: form.globalSignalExitMode,
     })
   }
@@ -1340,7 +1336,7 @@ export function RiskPage() {
           height={546}
           onPriceGuideChange={(id, price) => setChartPrice(price, id as ProtectedValue)}
         />}
-        {supertrendSettingsUnsaved && <small className="supertrend-unsaved" role="status">Supertrend timeframe is not saved yet. Save the Risk policy to persist it; it gates automatic entries when Allowed side is Supertrend-filtered.</small>}
+        {supertrendSettingsUnsaved && <small className="supertrend-unsaved" role="status">Supertrend chart timeframe is not saved yet. Save the Risk policy to persist this chart-only setting.</small>}
         </>}
         {form && <section
           className={`global-signal-panel global-signal-panel--chart${form.globalSignalEnabled ? ' is-enabled' : ''}`}
@@ -1349,7 +1345,7 @@ export function RiskPage() {
           <div className="global-signal-heading">
             <div>
               <strong>Global Signal</strong>
-              <small>Generate entries when the selected primary-timeframe EMA crosses daily EMA(7) Close.</small>
+              <small>Use confirmed local extrema of the selected primary-timeframe close.</small>
             </div>
             <label className={`global-signal-toggle${form.globalSignalEnabled ? ' is-enabled' : ''}`}>
               <input
@@ -1387,18 +1383,6 @@ export function RiskPage() {
                 </select>
               </label>
               <label className="field-block">
-                <span>Entry cross source</span>
-                <select
-                  value={form.globalSignalCrossSource}
-                  onChange={(event) => update('globalSignalCrossSource', event.target.value as RiskConfig['globalSignalCrossSource'])}
-                >
-                  <option value="ema7">EMA 7</option>
-                  <option value="ema13">EMA 13</option>
-                  <option value="ema21">EMA 21</option>
-                  <option value="ema57">EMA 57</option>
-                </select>
-              </label>
-              <label className="field-block">
                 <span>Exit method</span>
                 <select
                   value={form.globalSignalExitMode}
@@ -1416,20 +1400,15 @@ export function RiskPage() {
               </label>
             </div>
             <p className="global-signal-rule">
-              LONG signals occur when the selected EMA calculated from primary-timeframe closes crosses above completed D1 EMA(7) Close; SHORT signals occur when it crosses below.
+              A strict local close minimum creates LONG and a strict local maximum creates SHORT, using 10 candles on each side. A pivot is actionable only after 10 later primary-timeframe candles complete; entry and exit decisions use that confirmation time, not the historical pivot price.
               {form.globalSignalExitMode === 'signal'
-                ? ' Signal exits close only profitable positions; losing positions stay under current broker risk controls. '
+                ? ' An opposite confirmed extremum closes only profitable positions; losing positions remain under the fixed broker stop. '
                 : form.globalSignalExitMode === 'signal_trailing'
-                  ? ' When the selected series moves to the opposite side of EMA Close, account-wide trailing protection activates regardless of current profit or loss; the position remains open until that trailing stop is reached. '
+                  ? ' An opposite confirmed extremum requests account-wide trailing protection; the position remains open until that trailing stop is reached. '
                   : ' Normal strategy and ROI exits remain in control. '}
               {' '}Entry confirmation is controlled account-wide in Portfolio risk. When enabled, a completed 1-minute Supertrend direction must agree with the signal before an order is submitted.
             </p>
           </>}
-          {!globalSignalSettingsValid && (
-            <small className="risk-trade-status--error" role="alert">
-              Select a supported EMA Close cross source.
-            </small>
-          )}
           {globalSignalEmaBandQuery.isLoading && (
             <small className="global-signal-band-status" role="status">
               Loading completed daily EMA(7) Close values…
@@ -1439,7 +1418,7 @@ export function RiskPage() {
             <small className="risk-trade-status--error" role="alert">
               {globalSignalEmaBandQuery.error instanceof Error
                 ? globalSignalEmaBandQuery.error.message
-                : 'Daily EMA(7) Close is unavailable; Global Signal crosses cannot be evaluated.'}
+                : 'Daily EMA(7) Close chart overlay is unavailable. Extrema signals are unaffected.'}
             </small>
           )}
           <small className="global-signal-save-note">
@@ -1472,7 +1451,6 @@ export function RiskPage() {
                 || !selectedPair
                 || applyGlobalSignalMutation.isPending
                 || saveMutation.isPending
-                || !globalSignalSettingsValid
               }
             >
               {applyGlobalSignalMutation.isPending
@@ -1487,7 +1465,6 @@ export function RiskPage() {
                 !form
                 || saveMutation.isPending
                 || applyGlobalSignalMutation.isPending
-                || !globalSignalSettingsValid
               }
             >
               {saveMutation.isPending ? '⏳ Saving…' : '💾 Save risk policy'}
@@ -1605,7 +1582,7 @@ export function RiskPage() {
                     { value: 'LONG', label: 'Long only', icon: '🟢', detail: 'Buy / LONG' },
                     { value: 'SHORT', label: 'Short only', icon: '🔴', detail: 'Sell / SHORT' },
                     { value: 'NONE', label: 'Pause entries', icon: '⏸️', detail: 'No new trades' },
-                    { value: 'AUTO', label: 'Supertrend-filtered', icon: '🧭', detail: 'Supertrend direction' },
+                    { value: 'AUTO', label: 'Signal-directed', icon: '🧭', detail: 'No Supertrend direction gate' },
                   ] as const).map((option) => (
                     <button
                       key={option.value}
@@ -1622,30 +1599,8 @@ export function RiskPage() {
                   ))}
                 </div>
               </fieldset>
-              {form.side === 'AUTO' && !form.globalSignalEnabled && <section className="supertrend-settings" aria-label="Supertrend filter settings">
-                <div className="supertrend-settings-heading">
-                  <strong>Supertrend direction filter</strong>
-                  <small>Uses the standard Supertrend (ATR 10, multiplier 3). Uptrend approves LONG, downtrend approves SHORT, and unavailable warm-up history is neutral.</small>
-                </div>
-                <div className="supertrend-settings-fields">
-                  <label className="field-block">
-                    <span>Supertrend timeframe</span>
-                    <select value={supertrendTimeframe} onChange={(event) => update('supertrendTimeframe', event.target.value as RiskConfig['supertrendTimeframe'])}>
-                      <option value="M15">15 minutes</option>
-                      <option value="M30">30 minutes</option>
-                      <option value="H1">1 hour</option>
-                      <option value="H4">4 hours</option>
-                      <option value="H12">12 hours</option>
-                      <option value="D">1 day</option>
-                      <option value="W">1 week</option>
-                      <option value="M">1 month</option>
-                    </select>
-                  </label>
-                </div>
-                {supertrendSettingsUnsaved && <small className="supertrend-unsaved" role="status">Supertrend timeframe is not saved yet. Save the Risk policy to apply it to automatic entries.</small>}
-              </section>}
             </div>
-            <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. Exposure and direction limits apply before an automatic order. Open-trade trailing is managed independently of approved Hyperopt settings for all OANDA open trades. Profit trailing uses the account-wide activation and gap settings; loss-side trailing also requires the pair's Supertrend filter to be set to AUTO and approve the direction opposite to the trade.</p>
+            <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. Allowed side and account exposure limits apply before an automatic order; AUTO no longer adds a Supertrend direction gate. Profit trailing uses the account-wide activation and gap settings. With Global Signal enabled, loss-side trailing starts on an opposite confirmed close extremum while the existing broker stop remains in place. The plotted Supertrend is visual only; inverse entry confirmation still uses its separate account-wide 1-minute setting.</p>
             <section className="risk-margin-panel" aria-label="OANDA margin usage">
               <div className="risk-margin-heading">
                 <div><span>Account margin</span><small>Live OANDA account · {quote?.accountCurrency ?? '—'}</small></div>
@@ -1682,7 +1637,7 @@ export function RiskPage() {
               type="button"
               className="risk-action-button"
               onClick={saveRiskPolicy}
-              disabled={!form || saveMutation.isPending || !globalSignalSettingsValid}
+              disabled={!form || saveMutation.isPending}
             >
               {saveMutation.isPending ? '⏳ Saving…' : '💾 Save risk policy'}
             </button>

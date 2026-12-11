@@ -827,13 +827,17 @@ def _candles(direction: str) -> list[OandaCandle]:
     ]
 
 
-def _global_signal_candles(direction: str) -> list[OandaCandle]:
+def _global_signal_candles(
+    direction: str,
+    *,
+    start: datetime | None = None,
+) -> list[OandaCandle]:
     closes = (
-        [Decimal("1.0")] * 7 + [Decimal("1.1")] * 3
+        [Decimal("1.1")] * 10 + [Decimal("1.0")] + [Decimal("1.1")] * 10
         if direction == "long"
-        else [Decimal("1.1")] * 7 + [Decimal("1.0")] * 3
+        else [Decimal("1.0")] * 10 + [Decimal("1.1")] + [Decimal("1.0")] * 10
     )
-    start = datetime(2026, 10, 3, 17, tzinfo=UTC)
+    start = start or datetime(2026, 10, 3, 12, 45, tzinfo=UTC)
     return [
         OandaCandle(
             time=(start + timedelta(minutes=15 * index)).isoformat().replace("+00:00", "Z"),
@@ -909,12 +913,128 @@ def test_global_signal_gap_entry_is_eligible_on_following_primary_candle() -> No
         "LONG",
         "2026-10-03T17:00:00+00:00",
         "M15",
-        "close",
     )
 
     assert executor.global_signal_pending_entries["EUR_USD"]["eligibleAfter"] == (
         "2026-10-03T17:30:00+00:00"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("wait_minutes", "has_followup_candle", "expected_status"),
+    [
+        (15, False, "entry_tracking"),
+        (5, False, "no_entry"),
+        (15, True, "entry_tracking"),
+        (5, True, "no_entry"),
+    ],
+)
+async def test_global_signal_recovers_only_recent_confirmed_extrema(
+    monkeypatch,
+    wait_minutes,
+    has_followup_candle,
+    expected_status,
+) -> None:
+    start = datetime(2026, 10, 13, 0, 0, tzinfo=UTC)
+    closes = [Decimal("1.1")] * 10 + [Decimal("1.0")] + [Decimal("1.1")] * (
+        11 if has_followup_candle else 10
+    )
+    candles = [
+        OandaCandle(
+            time=(start + timedelta(minutes=5 * index)).isoformat(),
+            complete=True,
+            open=close,
+            high=close,
+            low=close,
+            close=close,
+            volume=0,
+        )
+        for index, close in enumerate(closes)
+    ]
+    client = FakeOandaClient(candles)
+    executor = _executor(client)
+    executor.risk_configs["EUR/USD"].update({
+        "side": "BOTH",
+        "globalSignalEnabled": True,
+        "globalSignalPrimaryTimeframe": "M5",
+        "globalSignalEntryMode": "trailing",
+    })
+    executor.inverse_trailing_entry_wait_minutes = wait_minutes
+    recorded: list[dict[str, object]] = []
+
+    async def strategy_adapter(instrument, pair, timeframe, revision, frame):
+        del instrument, pair, timeframe, revision, frame
+
+        class Adapter:
+            def signal(self, frame):
+                del frame
+                return Signal.FLAT
+
+        return Adapter()
+
+    async def get_prices(instruments):
+        assert instruments == ("EUR_USD",)
+        return [
+            OandaPrice(
+                instrument="EUR_USD",
+                time="2026-10-13T01:51:00Z",
+                bid=Decimal("1.1000"),
+                ask=Decimal("1.1002"),
+                bids=((Decimal("1.1000"), Decimal(4000)),),
+                asks=((Decimal("1.1002"), Decimal(2500)),),
+            )
+        ]
+
+    async def advance_tracking(
+        instrument,
+        pair,
+        side,
+        signal_time,
+        price,
+        settings,
+        *,
+        pivot_time=None,
+    ):
+        del price, settings
+        recorded.append({
+            "instrument": instrument,
+            "pair": pair,
+            "side": side,
+            "signalTime": signal_time,
+            "pivotTime": pivot_time,
+        })
+        return {"status": "tracking", "side": side}, False
+
+    monkeypatch.setattr(executor, "_strategy_adapter", strategy_adapter)
+    monkeypatch.setattr(client, "get_prices", get_prices)
+    monkeypatch.setattr(
+        executor,
+        "_advance_global_signal_entry_tracking",
+        advance_tracking,
+    )
+
+    result = await executor._run_pair(
+        "EUR_USD",
+        "EUR/USD",
+        "M5",
+        {"hyperopt": {}},
+        SimpleNamespace(),
+        [],
+        [],
+    )
+
+    assert result["status"] == expected_status
+    if expected_status == "entry_tracking":
+        assert recorded == [{
+            "instrument": "EUR_USD",
+            "pair": "EUR/USD",
+            "side": "LONG",
+            "signalTime": "2026-10-13T01:45:00+00:00",
+            "pivotTime": "2026-10-13T00:50:00+00:00",
+        }]
+    else:
+        assert recorded == []
 
 
 @pytest.mark.asyncio
@@ -930,7 +1050,10 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
     monkeypatch,
     scenario,
 ) -> None:
-    client = FakeOandaClient(_global_signal_candles("long"))
+    client = FakeOandaClient(_global_signal_candles(
+        "long",
+        start=datetime(2026, 10, 13, 6, 45, tzinfo=UTC),
+    ))
     client.daily_candles = [
         replace(candle, high=Decimal("1.18"))
         for candle in client.daily_candles
@@ -978,7 +1101,6 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
         "globalSignalExitMode": "normal",
-        "globalSignalCrossSource": "ema7",
         "globalSignalEntryMode": "trailing",
         "globalSignalEntryTrackingSeconds": 180,
     })
@@ -1140,7 +1262,6 @@ async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
         "globalSignalExitMode": "normal",
-        "globalSignalCrossSource": "ema7",
         "globalSignalEntryMode": "immediate",
     })
 
@@ -1231,7 +1352,6 @@ async def test_global_signal_exit_modes_close_or_trail_without_confusing_the_act
         "side": "BOTH",
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
-        "globalSignalCrossSource": "ema7",
         "globalSignalExitMode": exit_mode,
         "globalSignalEntryMode": "immediate",
     })
@@ -1244,18 +1364,18 @@ async def test_global_signal_exit_modes_close_or_trail_without_confusing_the_act
             "tradeClientExtensions": {"tag": "auto"},
         }
     ]
-    base_time = datetime(2026, 10, 3, 17, tzinfo=UTC)
+    base_time = datetime(2026, 10, 3, 12, 45, tzinfo=UTC)
     global_candles = [
         OandaCandle(
             time=(base_time + timedelta(minutes=15 * index)).isoformat(),
             complete=True,
-            open=Decimal("1.1") if index >= 17 else Decimal("1"),
-            high=Decimal("1.1") if index >= 17 else Decimal("1"),
-            low=Decimal("1.1") if index >= 17 else Decimal("1"),
-            close=Decimal("1.1") if index >= 17 else Decimal("1"),
+            open=Decimal("0.9") if index == 10 else Decimal("1.1"),
+            high=Decimal("0.9") if index == 10 else Decimal("1.1"),
+            low=Decimal("0.9") if index == 10 else Decimal("1.1"),
+            close=Decimal("0.9") if index == 10 else Decimal("1.1"),
             volume=0,
         )
-        for index in range(20)
+        for index in range(21)
     ]
 
     async def get_candles(instrument, granularity, *, count):
@@ -2388,11 +2508,11 @@ async def test_none_side_blocks_new_automatic_entries(
     [
         ("long", "up", "filled", "LONG"),
         ("short", "down", "filled", "SHORT"),
-        ("long", "warmup", "blocked", "NEUTRAL"),
-        ("long", "down", "blocked", "SHORT"),
+        ("long", "warmup", "filled", "LONG"),
+        ("long", "down", "filled", "LONG"),
     ],
 )
-async def test_auto_supertrend_filter_gates_entries_using_completed_filter_candles(
+async def test_auto_entries_ignore_pair_supertrend_direction_filter(
     tmp_path,
     monkeypatch,
     direction,
@@ -2446,7 +2566,7 @@ async def test_auto_supertrend_filter_gates_entries_using_completed_filter_candl
     else:
         assert expected_side == direction.upper()
         assert client.orders[0][0] == ("EUR_USD", 1500 if direction == "long" else -1800)
-    assert [granularity for _, granularity, _ in client.candle_requests] == ["M5", "H1"]
+    assert [granularity for _, granularity, _ in client.candle_requests] == ["M5"]
 
 
 @pytest.mark.asyncio
@@ -3427,7 +3547,6 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "supertrendTimeframe": "H12",
                 "globalSignalEnabled": True,
                 "globalSignalPrimaryTimeframe": "M5",
-                "globalSignalCrossSource": "ema57",
                 "globalSignalExitMode": "signal",
                 "globalSignalEntryMode": "trailing",
                 "globalSignalEntryTrackingSeconds": 240,
@@ -3446,14 +3565,6 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "globalSignalPrimaryTimeframe": "M1",
             },
         )
-        invalid_cross_source = client.post(
-            "/api/v1/account/risk/config",
-            headers=headers,
-            json={
-                "pair": "EUR/USD",
-                "globalSignalCrossSource": "ema",
-            },
-        )
         invalid_tracking_duration = client.post(
             "/api/v1/account/risk/config",
             headers=headers,
@@ -3466,7 +3577,7 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
 
     assert default.json()["supertrendTimeframe"] == "H1"
     assert default.json()["globalSignalEnabled"] is False
-    assert default.json()["globalSignalCrossSource"] == "ema7"
+    assert "globalSignalCrossSource" not in default.json()
     assert default.json()["globalSignalEntryMode"] == "trailing"
     assert default.json()["globalSignalEntryTrackingSeconds"] == 900
     assert "globalSignalAuxiliaryTimeframe" not in default.json()
@@ -3478,18 +3589,17 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
     assert saved.json()["supertrendTimeframe"] == "H12"
     assert saved.json()["globalSignalEnabled"] is True
     assert saved.json()["globalSignalPrimaryTimeframe"] == "M5"
-    assert saved.json()["globalSignalCrossSource"] == "ema57"
+    assert "globalSignalCrossSource" not in saved.json()
     assert saved.json()["globalSignalExitMode"] == "signal"
     assert saved.json()["globalSignalEntryMode"] == "trailing"
     assert saved.json()["globalSignalEntryTrackingSeconds"] == 240
     assert "globalSignalEntryRetracementPips" not in saved.json()
     assert invalid_timeframe.status_code == 400
     assert invalid_global_timeframe.status_code == 400
-    assert invalid_cross_source.status_code == 400
     assert invalid_tracking_duration.status_code == 400
     assert reloaded.json()["supertrendTimeframe"] == "H12"
     assert reloaded.json()["globalSignalEnabled"] is True
-    assert reloaded.json()["globalSignalCrossSource"] == "ema57"
+    assert "globalSignalCrossSource" not in reloaded.json()
     assert reloaded.json()["globalSignalPrimaryTimeframe"] == "M5"
     assert reloaded.json()["globalSignalEntryMode"] == "trailing"
     assert reloaded.json()["globalSignalEntryTrackingSeconds"] == 240

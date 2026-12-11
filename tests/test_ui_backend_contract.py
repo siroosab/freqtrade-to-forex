@@ -1825,14 +1825,6 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
                 "supertrendTimeframe": "H4",
             },
         )
-        invalid_settings = client.post(
-            "/api/v1/account/risk/config",
-            headers=_auth_headers(client),
-            json={
-                "pair": "EUR/USD",
-                "globalSignalCrossSource": "ema",
-            },
-        )
         gbp = client.post(
             "/api/v1/account/risk/config",
             headers=_auth_headers(client),
@@ -1852,7 +1844,7 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
 
     assert default.json()["trailingProfitBufferPips"] == "2"
     assert default.json()["supertrendTimeframe"] == "H1"
-    assert default.json()["globalSignalCrossSource"] == "ema7"
+    assert "globalSignalCrossSource" not in default.json()
     assert "globalSignalAuxiliaryTimeframe" not in default.json()
     assert "globalSignalLongThresholdPercent" not in default.json()
     assert "globalSignalShortThresholdPercent" not in default.json()
@@ -1860,7 +1852,6 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
     assert "smaFilterPeriod" not in default.json()
     assert eur.json()["trailingProfitBufferPips"] == "2"
     assert eur.json()["supertrendTimeframe"] == "H4"
-    assert invalid_settings.status_code == 400
     assert gbp.json()["trailingProfitBufferPips"] == "2"
     assert global_save.json()["trailingProfitBufferPips"] == "4.25"
     assert eur_after_gbp_save.json()["trailingProfitBufferPips"] == "4.25"
@@ -1871,7 +1862,7 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
     assert restored_eur.json()["supertrendTimeframe"] == "H4"
 
 
-def test_invalid_persisted_global_signal_cross_source_is_safely_recovered(
+def test_legacy_global_signal_cross_source_is_removed_without_disabling_signal(
     tmp_path,
     monkeypatch,
 ):
@@ -1897,30 +1888,28 @@ def test_invalid_persisted_global_signal_cross_source_is_safely_recovered(
             json={
                 "pair": "EUR/USD",
                 "globalSignalEnabled": True,
-                "globalSignalCrossSource": "ema57",
             },
         )
         after_save = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
 
     assert recovered.status_code == 200, recovered.text
     recovered_config = recovered.json()
-    assert recovered_config["globalSignalEnabled"] is False
-    assert recovered_config["globalSignalCrossSource"] == "ema7"
+    assert recovered_config["globalSignalEnabled"] is True
+    assert "globalSignalCrossSource" not in recovered_config
     assert recovered_config["maxExposure"] == "25"
-    assert "disabled" in recovered_config["globalSignalConfigWarning"]
+    assert "confirmed close extrema" in recovered_config["globalSignalConfigWarning"]
     assert persisted_before_save == original_config
 
     assert saved.status_code == 200, saved.text
     assert after_save.status_code == 200, after_save.text
     assert after_save.json()["globalSignalEnabled"] is True
-    assert after_save.json()["globalSignalCrossSource"] == "ema57"
     assert "globalSignalConfigWarning" not in after_save.json()
-    assert json.loads(risk_path.read_text(encoding="utf-8"))["EUR/USD"][
-        "globalSignalCrossSource"
-    ] == "ema57"
+    assert "globalSignalCrossSource" not in json.loads(
+        risk_path.read_text(encoding="utf-8")
+    )["EUR/USD"]
 
 
-def test_legacy_global_signal_cross_source_migrates_to_ema7(
+def test_legacy_global_signal_cross_source_is_removed_from_disabled_pair(
     tmp_path,
     monkeypatch,
 ):
@@ -1928,7 +1917,7 @@ def test_legacy_global_signal_cross_source_migrates_to_ema7(
     original_config = {
         "EUR/USD": {
             "pair": "EUR/USD",
-            "globalSignalEnabled": True,
+            "globalSignalEnabled": False,
             "globalSignalCrossSource": "sma14",
         }
     }
@@ -1939,9 +1928,9 @@ def test_legacy_global_signal_cross_source_migrates_to_ema7(
         migrated = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
 
     assert migrated.status_code == 200, migrated.text
-    assert migrated.json()["globalSignalEnabled"] is True
-    assert migrated.json()["globalSignalCrossSource"] == "ema7"
-    assert "changed to EMA 7" in migrated.json()["globalSignalConfigWarning"]
+    assert migrated.json()["globalSignalEnabled"] is False
+    assert "globalSignalCrossSource" not in migrated.json()
+    assert "globalSignalConfigWarning" not in migrated.json()
     assert json.loads(risk_path.read_text(encoding="utf-8")) == original_config
 
 
@@ -1988,7 +1977,6 @@ def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_setting
     global_signal_settings = {
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M30",
-        "globalSignalCrossSource": "ema13",
         "globalSignalExitMode": "signal",
     }
 
@@ -2010,7 +1998,7 @@ def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_setting
             json={
                 "pair": "EUR/USD",
                 **global_signal_settings,
-                "globalSignalCrossSource": "bad",
+                "globalSignalEntryTrackingSeconds": 3601,
             },
         )
         viewer_attempt = client.post(
@@ -2383,7 +2371,7 @@ def test_websocket_market_channel_connects():
         ("signal_trailing", ["entry_long", "trailing_exit_long", "entry_long"]),
     ],
 )
-def test_global_signal_exit_modes_render_ema_close_cross_chart_markers(
+def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
     tmp_path,
     monkeypatch,
     exit_mode,
@@ -2399,7 +2387,6 @@ def test_global_signal_exit_modes_render_ema_close_cross_chart_markers(
             "EUR/USD": {
                 "globalSignalEnabled": True,
                 "globalSignalPrimaryTimeframe": "M5",
-                "globalSignalCrossSource": "ema7",
                 "globalSignalExitMode": exit_mode,
             }
         }),
@@ -2410,7 +2397,7 @@ def test_global_signal_exit_modes_render_ema_close_cross_chart_markers(
 
     candles = [
         SimpleNamespace(
-            time=(datetime(2026, 10, 13, tzinfo=UTC) + timedelta(minutes=15 * index))
+            time=(datetime(2026, 10, 13, tzinfo=UTC) + timedelta(minutes=5 * index))
             .isoformat()
             .replace("+00:00", "Z"),
             complete=True,
@@ -2418,13 +2405,11 @@ def test_global_signal_exit_modes_render_ema_close_cross_chart_markers(
             high=Decimal("1.1"),
             low=Decimal("0.9"),
             close=Decimal(
-                "0.98"
-                if 20 <= index < 30 or index % 20 < 10
-                else "1.02"
+                "0.9" if index == 10 or index == 50 else "1.1" if index == 30 else "1.0"
             ),
             volume=100,
         )
-        for index in range(40)
+        for index in range(62)
     ]
     daily_candles = [
         SimpleNamespace(
@@ -2540,8 +2525,7 @@ def test_global_signal_exit_modes_render_ema_close_cross_chart_markers(
         assert "profitPercent" not in chart["signals"][1]
     assert candle_requests[0][1:] == ("M15", 30)
     assert candle_requests[1][1:] == ("M15", 30)
-    assert candle_requests[-2][1:] == ("M5", 98)
-    assert candle_requests[-1][1] == "D"
+    assert ("EUR_USD", "M5", 110) in candle_requests
     assert all(request[1] != "H1" for request in candle_requests)
 
 
@@ -4867,7 +4851,7 @@ def test_account_trailing_monitor_responds_to_direction_and_global_signal_trigge
         )
 
 
-def test_global_stop_loss_extends_once_when_supertrend_filter_is_neutral(
+def test_global_stop_loss_extends_once_before_global_signal_extrema_confirm(
     monkeypatch,
     tmp_path,
 ):
@@ -4984,6 +4968,8 @@ def test_global_stop_loss_extends_once_when_supertrend_filter_is_neutral(
                 "pair": "EUR/USD",
                 "side": "AUTO",
                 "supertrendTimeframe": "H1",
+                "globalSignalEnabled": True,
+                "globalSignalPrimaryTimeframe": "M15",
             }
         }),
         encoding="utf-8",
@@ -5186,7 +5172,7 @@ def test_daily_virtual_stop_refreshes_once_before_trailing_activation(
     assert modifications[0][2] is not None
 
 
-def test_non_auto_trailing_does_not_use_supertrend_filter_or_change_allowed_side(
+def test_global_signal_extremum_activates_loss_trailing_without_supertrend_filter(
     monkeypatch,
     tmp_path,
 ):
@@ -5202,6 +5188,7 @@ def test_non_auto_trailing_does_not_use_supertrend_filter_or_change_allowed_side
         "clientExtensions": {"id": "manual-ui-long"},
     }
     candle_requests = []
+    modifications = []
     open_trade_polls = 0
 
     class FakeClient:
@@ -5271,7 +5258,11 @@ def test_non_auto_trailing_does_not_use_supertrend_filter_or_change_allowed_side
                         open=Decimal("1.1000"),
                         high=Decimal("1.1010"),
                         low=Decimal("1.0990"),
-                        close=Decimal("1.1000"),
+                        close=(
+                            Decimal("1.1010")
+                            if granularity == "M15" and index == count - 11
+                            else Decimal("1.1000")
+                        ),
                     )
                     for index in range(count)
                 ]
@@ -5302,6 +5293,12 @@ def test_non_auto_trailing_does_not_use_supertrend_filter_or_change_allowed_side
             trailing_stop_loss_distance=None,
             instrument=None,
         ):
+            modifications.append({
+                "tradeId": trade_id,
+                "stopLossPrice": stop_loss_price,
+                "trailingDistance": trailing_stop_loss_distance,
+                "instrument": instrument,
+            })
             return {"lastTransactionID": "trailing-activation"}
 
     class FakeStrategyAdapter:
@@ -5341,6 +5338,9 @@ def test_non_auto_trailing_does_not_use_supertrend_filter_or_change_allowed_side
             "EUR/USD": {
                 "pair": "EUR/USD",
                 "side": "BOTH",
+                "globalSignalEnabled": True,
+                "globalSignalPrimaryTimeframe": "M15",
+                "supertrendTimeframe": "H1",
             }
         }),
         encoding="utf-8",
@@ -5388,11 +5388,15 @@ def test_non_auto_trailing_does_not_use_supertrend_filter_or_change_allowed_side
             time.sleep(0.01)
 
     assert open_trade_polls >= 2
-    assert not any(granularity in {"D", "H1"} for granularity, _ in candle_requests)
-    assert json.loads(risk_path.read_text(encoding="utf-8"))["EUR/USD"] == {
-        "pair": "EUR/USD",
-        "side": "BOTH",
-    }
+    assert ("M15", 500) in candle_requests
+    assert not any(granularity == "H1" for granularity, _ in candle_requests)
+    persisted_risk = json.loads(risk_path.read_text(encoding="utf-8"))["EUR/USD"]
+    assert persisted_risk["side"] == "BOTH"
+    assert persisted_risk["globalSignalEnabled"] is True
+    assert persisted_risk["supertrendTimeframe"] == "H1"
+    assert modifications
+    assert modifications[0]["tradeId"] == "manual-long"
+    assert modifications[0]["trailingDistance"] is not None
     saved_state = json.loads(direction_state_path.read_text(encoding="utf-8"))
     assert saved_state["calculations"] == {}
 

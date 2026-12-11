@@ -7,8 +7,8 @@ from freqtrade.forex.global_signal import (
     advance_global_signal_entry_tracking,
     global_signal_active_transition,
     global_signal_ema_band_series,
-    global_signal_ema_close_cross_analysis,
     global_signal_ema_close_series,
+    global_signal_extrema_analysis,
     global_signal_history,
     global_signal_regime_allows_side,
     global_signal_transition_allowed_by_regime,
@@ -192,7 +192,6 @@ def test_signal_trailing_exit_marks_activation_without_closing_or_profit() -> No
             "must be normal, signal, or signal_trailing",
         ),
         ({"globalSignalPrimaryTimeframe": "invalid"}, "timeframe"),
-        ({"globalSignalCrossSource": "ema"}, "ema7, ema13, ema21, or ema57"),
         (
             {"globalSignalExitMode": "unknown"},
             "must be normal, signal, or signal_trailing",
@@ -211,7 +210,6 @@ def test_global_signal_settings_have_safe_defaults() -> None:
     assert validate_global_signal_settings({}) == {
         "enabled": False,
         "primary_timeframe": "M15",
-        "cross_source": "ema7",
         "exit_mode": "normal",
         "entry_mode": "trailing",
         "entry_tracking_seconds": 900,
@@ -226,49 +224,50 @@ def test_global_signal_supports_five_minute_primary_timeframe() -> None:
     assert settings["primary_timeframe"] == "M5"
 
 
-@pytest.mark.parametrize("cross_source", ["ema7", "ema13", "ema21", "ema57"])
-def test_global_signal_crosses_selected_primary_series_with_daily_ema_close(
-    cross_source: str,
-) -> None:
-    daily = [
-        {
-            "date": (datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
-            "close": 100,
-        }
-        for index in range(14)
+def test_global_signal_extrema_wait_for_ten_right_side_candles() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    closes = [100] * 10 + [90] + [100] * 10
+    times = [
+        (start + timedelta(hours=index)).isoformat()
+        for index in range(len(closes))
     ]
-    daily.append({
-        "date": "2026-01-15T00:00:00+00:00",
-        "close": 1000,
-        "complete": False,
-    })
-    closes = [90] * 100 + [110] * 100 + [90] * 100
-    analysis = global_signal_ema_close_cross_analysis(
-        closes,
-        [
-            (datetime(2026, 1, 14, tzinfo=UTC) + timedelta(hours=index)).isoformat()
-            for index in range(len(closes))
-        ],
-        "H1",
-        daily,
-        cross_source,
-    )
 
-    assert Decimal(analysis["points"][0]["emaClose"]) == Decimal(100)
-    assert analysis["points"][0]["crossSide"] is None
-    expected_crosses = {
-        "ema7": (102, 202),
-        "ema13": (104, 204),
-        "ema21": (107, 207),
-        "ema57": (119, 218),
-    }
-    long_index, short_index = expected_crosses[cross_source]
-    period = int(cross_source.removeprefix("ema"))
-    assert analysis["points"][period - 2]["sourceValue"] is None
-    assert analysis["points"][period - 1]["sourceValue"] is not None
-    assert analysis["points"][long_index]["crossSide"] == "LONG"
-    assert analysis["points"][short_index]["crossSide"] == "SHORT"
-    assert sum(point["crossSide"] is not None for point in analysis["points"]) == 2
+    analysis = global_signal_extrema_analysis(closes, times, "H1")
+
+    assert analysis["points"][19]["extremumSide"] is None
+    assert analysis["points"][20]["extremumSide"] == "LONG"
+    assert analysis["points"][20]["pivotTime"] == times[10]
+    assert analysis["points"][20]["pivotPrice"] == "90"
+    assert analysis["points"][20]["confirmedAt"] == analysis["points"][20]["endTime"]
+    assert analysis["currentSide"] == "LONG"
+
+
+def test_global_signal_records_repeated_same_direction_extrema() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    closes = [110] * 10 + [90] + [110] * 10 + [80] + [100] * 10
+    times = [
+        (start + timedelta(hours=index)).isoformat()
+        for index in range(len(closes))
+    ]
+    analysis = global_signal_extrema_analysis(closes, times, "H1")
+
+    transitions = global_signal_transitions(analysis["points"], 1)
+
+    assert [transition["side"] for transition in transitions] == ["LONG", "LONG"]
+    assert [transition["index"] for transition in transitions] == [20, 31]
+
+
+def test_global_signal_extrema_are_strict_and_do_not_confirm_equal_plateaus() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    closes = [100] * 10 + [90, 90] + [100] * 10
+    times = [
+        (start + timedelta(hours=index)).isoformat()
+        for index in range(len(closes))
+    ]
+
+    analysis = global_signal_extrema_analysis(closes, times, "H1")
+
+    assert not any(point["extremumSide"] for point in analysis["points"])
 
 
 def test_global_signal_ema_band_series_tracks_completed_band_at_each_close() -> None:

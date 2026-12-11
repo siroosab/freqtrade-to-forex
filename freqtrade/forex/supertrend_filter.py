@@ -1,4 +1,4 @@
-"""Higher-timeframe Supertrend direction filter for automatic entries."""
+"""Supertrend timeframe and chart-region analysis utilities."""
 
 from __future__ import annotations
 

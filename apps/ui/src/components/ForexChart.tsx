@@ -13,6 +13,7 @@ type ChartSignalType =
 type ChartSignal = {
   time: string
   signalTime?: string
+  pivotTime?: string | null
   side: 'BUY' | 'SELL'
   price: number
   sourceTimeframe: string
@@ -634,7 +635,7 @@ export function ForexChart({
                 )}
                 <rect x={labelX} y={signal.y - 10} width={labelWidth} height="18" rx="5" />
                 <text x={labelX + 5} y={signal.y + 3}>{label}</text>
-                <title>{isBlocked ? `${isLong ? 'Long' : 'Short'} zone signal not entered because a position is still open. ` : ''}{label}{signal.repeat ? ' (repeat: a position in this direction is already open, so no new trade)' : ''} · {signal.signalSource === 'global' ? 'Global Signal' : 'approved strategy'} {signal.sourceTimeframe}</title>
+                <title>{isBlocked ? `${isLong ? 'Long' : 'Short'} signal not entered because a position is still open. ` : ''}{label}{signal.repeat ? ' (repeat: a position in this direction is already open, so no new trade)' : ''} · {signal.signalSource === 'global' ? 'Global Signal' : 'approved strategy'} {signal.sourceTimeframe}{signal.signalSource === 'global' && signal.pivotTime ? ` · pivot ${signal.pivotTime}; confirmed ${signal.signalTime ?? signal.time}` : ''}</title>
               </g>
             )
           })}
@@ -825,18 +826,18 @@ export function ForexChart({
         <button type="button" aria-pressed={visible.ema100} className={`legend-toggle${visible.ema100 ? ' active' : ''}`} onClick={() => toggle('ema100')}><i className="legend-line ema100" />EMA 100</button>
         {dailyEmaClose.length > 0 && <button type="button" aria-pressed={visible.emaClose} className={`legend-toggle${visible.emaClose ? ' active' : ''}`} onClick={() => toggle('emaClose')}><i className="legend-line ema-close" />EMA Close</button>}
         {supertrend && <button type="button" aria-pressed={visible.supertrend} className={`legend-toggle${visible.supertrend ? ' active' : ''}`} onClick={() => toggle('supertrend')}><i className="legend-line supertrend-line" />Supertrend · {supertrend.timeframe}</button>}
-        {supertrend && <button type="button" aria-pressed={filterOppositeSignals} className={`legend-toggle${filterOppositeSignals ? ' active' : ''}`} onClick={() => setFilterOppositeSignals((current) => !current)} title="Only show LONG entries in LONG zones and SHORT entries in SHORT zones"><i className="legend-signal-filter" />Hide counter-trend entries</button>}
+        {supertrend &&         <button type="button" aria-pressed={filterOppositeSignals} className={`legend-toggle${filterOppositeSignals ? ' active' : ''}`} onClick={() => setFilterOppositeSignals((current) => !current)} title="Display only entries matching the plotted Supertrend direction; this does not filter orders"><i className="legend-signal-filter" />Hide counter-trend entries</button>}
         <button type="button" aria-pressed={visible.trades} className={`legend-toggle${visible.trades ? ' active' : ''}`} onClick={() => toggle('trades')}><i className="legend-dot trade" />Trades</button>
         <button type="button" aria-pressed={visible.buy} className={`legend-toggle${visible.buy ? ' active' : ''}`} onClick={() => toggle('buy')}><i className="legend-dot buy" />Buy</button>
         <button type="button" aria-pressed={visible.sell} className={`legend-toggle${visible.sell ? ' active' : ''}`} onClick={() => toggle('sell')}><i className="legend-dot sell" />Sell</button>
         <button type="button" aria-pressed={visible.exitLong} className={`legend-toggle${visible.exitLong ? ' active' : ''}`} onClick={() => toggle('exitLong')}><i className="legend-exit-long" />Exit long</button>
         <button type="button" aria-pressed={visible.exitShort} className={`legend-toggle${visible.exitShort ? ' active' : ''}`} onClick={() => toggle('exitShort')}><i className="legend-exit-short" />Exit short</button>
-        {supertrend && onSupertrendTimeframeChange && <section className="supertrend-chart-controls" aria-label="Supertrend filter settings">
+        {supertrend && onSupertrendTimeframeChange && <section className="supertrend-chart-controls" aria-label="Supertrend chart overlay controls">
           <div className="supertrend-chart-heading">
-            <strong>Supertrend direction filter</strong>
+            <strong>Supertrend chart overlay</strong>
             <small>{data.signalMode === 'global'
-              ? 'Global Signal entries and exits must pass their matching EMA-position thresholds. WAIT markers show qualifying reversals skipped while a position is open; TRAIL markers mean a reversal requested trailing protection, not that the trade closed. Displayed returns are price-based before spread and financing.'
-              : 'Standard Supertrend (ATR 10, multiplier 3): uptrend approves LONG and downtrend approves SHORT. Automatic entries use this filter when Allowed side is Supertrend-filtered. Hide counter-trend entries to show only entries matching the plotted direction; exit signals remain visible.'}</small>
+              ? 'Global Signal markers are confirmed close extrema. Markers are placed at confirmation time; the pivot time is shown in the tooltip. The plotted Supertrend and counter-trend display toggle do not filter orders. Account-wide inverse entry confirmation still uses its separate 1-minute Supertrend setting.'
+              : 'Standard Supertrend (ATR 10, multiplier 3) is shown as a visual reference only; it does not filter AUTO entries or activate loss-side trailing. Hide counter-trend entries changes displayed markers only.'}</small>
           </div>
           <label className="field-block">
             <span>Supertrend timeframe</span>
