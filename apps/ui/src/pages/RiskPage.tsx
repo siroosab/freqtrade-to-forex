@@ -267,7 +267,7 @@ export function RiskPage() {
     staleTime: 30000,
     refetchInterval: 60000,
     retry: false,
-    enabled: Boolean(selectedPair && form?.globalSignalEnabled),
+    enabled: Boolean(selectedPair),
   })
   const automaticTrailingPreviewQuery = useQuery({
     queryKey: ['automatic-trailing-preview', selectedPair],
@@ -634,6 +634,15 @@ export function RiskPage() {
       }
     }) ?? []
   )
+  const dailyEmaBand = globalSignalEmaBandQuery.data?.points.map((point) => {
+    const emaHigh = point.emaHigh === null ? Number.NaN : Number(point.emaHigh)
+    const emaLow = point.emaLow === null ? Number.NaN : Number(point.emaLow)
+    return {
+      time: point.time,
+      emaHigh: Number.isFinite(emaHigh) ? emaHigh : null,
+      emaLow: Number.isFinite(emaLow) ? emaLow : null,
+    }
+  }) ?? []
   const globalSignalReferenceSeries = form?.globalSignalEnabled
     && globalSignalEmaBandQuery.data
     ? [
@@ -1385,6 +1394,7 @@ export function RiskPage() {
           activePriceGuide={selection ?? undefined}
           priceGuides={priceGuides}
           referenceSeries={globalSignalReferenceSeries}
+          dailyEmaBand={dailyEmaBand}
           supertrend={form
             ? {
               timeframe: analysisSupertrendTimeframe,

@@ -4511,6 +4511,8 @@
 .legend-line.ema { background: #fbbf24; border-top: 1px dashed #fbbf24; }
 .legend-line.ema50 { background: #c084fc; border-top: 1px dashed #c084fc; }
 .legend-line.ema100 { background: #f97316; border-top: 1px dashed #f97316; }
+.legend-line.ema-high { background: #f472b6; border-top: 1px dashed #f472b6; }
+.legend-line.ema-low { background: #2dd4bf; border-top: 1px dashed #2dd4bf; }
 .chart-legend .legend-signal-filter {
   width: 14px;
   height: 12px;

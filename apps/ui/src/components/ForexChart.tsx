@@ -62,6 +62,11 @@ export type PriceReferenceSeries = {
   color: string
   points: Array<{ time: string; value: number | null }>
 }
+type DailyEmaBandPoint = {
+  time: string
+  emaHigh: number | null
+  emaLow: number | null
+}
 export type ForexChartData = {
   pair: string
   timeframe: string
@@ -145,6 +150,7 @@ export function ForexChart({
   large = false,
   priceGuides = [],
   referenceSeries = [],
+  dailyEmaBand = [],
   supertrend,
   onSupertrendTimeframeChange,
   activePriceGuide,
@@ -157,6 +163,7 @@ export function ForexChart({
   large?: boolean
   priceGuides?: PriceGuide[]
   referenceSeries?: PriceReferenceSeries[]
+  dailyEmaBand?: DailyEmaBandPoint[]
   supertrend?: {
     timeframe: 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M'
     atrPeriod: number
@@ -176,7 +183,7 @@ export function ForexChart({
   const padding = 28
   const plotRight = width - 78
   const plotWidth = plotRight - padding
-  const [visible, setVisible] = useState({ candles: true, close: false, ema20: false, ema50: false, ema100: false, supertrend: false, buy: false, sell: false, exitLong: false, exitShort: false, trades: false })
+  const [visible, setVisible] = useState({ candles: true, close: false, ema20: false, ema50: false, ema100: false, emaHigh: false, emaLow: false, supertrend: false, buy: false, sell: false, exitLong: false, exitShort: false, trades: false })
   const [filterOppositeSignals, setFilterOppositeSignals] = useState(false)
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
   const [zoomLevel, setZoomLevel] = useState(0)
@@ -231,6 +238,24 @@ export function ForexChart({
     const ema20 = data.indicators.ema.length === closes.length ? data.indicators.ema : ChartIndicatorSet.ema(closes, 20)
     const ema50 = ChartIndicatorSet.ema(closes, 50)
     const ema100 = ChartIndicatorSet.ema(closes, 100)
+    const dailyEmaByTime = new Map(dailyEmaBand.map((point) => [
+      point.time,
+      { emaHigh: point.emaHigh, emaLow: point.emaLow },
+    ]))
+    const dailyEmaBandValues = [
+      {
+        key: 'emaHigh' as const,
+        label: 'EMA High',
+        color: '#f472b6',
+        values: data.candles.map((candle) => dailyEmaByTime.get(candle.time)?.emaHigh ?? null),
+      },
+      {
+        key: 'emaLow' as const,
+        label: 'EMA Low',
+        color: '#2dd4bf',
+        values: data.candles.map((candle) => dailyEmaByTime.get(candle.time)?.emaLow ?? null),
+      },
+    ]
     const selectedSeries = selectedIndicators
       .map((name) => ({ name, ...data.indicators.strategy?.[name] }))
       .filter((indicator): indicator is { name: string; panel: 'overlay' | 'lower'; values: Array<number | null> } => Boolean(indicator.panel && indicator.values))
@@ -280,6 +305,10 @@ export function ForexChart({
       ...(visible.ema100 ? ema100.slice(visibleStartIndex, visibleEndIndex + 1) : []),
       ...(visible.supertrend
         ? supertrendValues.slice(visibleStartIndex, visibleEndIndex + 1)
+          .filter((value): value is number => value !== null && Number.isFinite(value))
+        : []),
+      ...dailyEmaBandValues.flatMap(({ key, values }) => visible[key]
+        ? values.slice(visibleStartIndex, visibleEndIndex + 1)
           .filter((value): value is number => value !== null && Number.isFinite(value))
         : []),
       ...overlaySeries.flatMap((indicator) => indicator.values.slice(visibleStartIndex, visibleEndIndex + 1).filter((value): value is number => value !== null && Number.isFinite(value))),
@@ -349,8 +378,8 @@ export function ForexChart({
         isRsi,
       }]
     })
-    return { line, ema20, ema50, ema100, supertrendLongValues, supertrendShortValues, signalMarkers, tradeMarkers, scaleX, scaleY, priceAtY, percentageTicks, min, max, candleWidth, overlaySeries, lowerPanels, nearestCandleIndex, referenceSeriesValues }
-  }, [data, filterOppositeSignals, height, plotWidth, referenceSeries, selectedIndicators, supertrend, supertrendDirectionByTime, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex])
+    return { line, ema20, ema50, ema100, dailyEmaBandValues, supertrendLongValues, supertrendShortValues, signalMarkers, tradeMarkers, scaleX, scaleY, priceAtY, percentageTicks, min, max, candleWidth, overlaySeries, lowerPanels, nearestCandleIndex, referenceSeriesValues }
+  }, [data, dailyEmaBand, filterOppositeSignals, height, plotWidth, referenceSeries, selectedIndicators, supertrend, supertrendDirectionByTime, visible, visibleCount, visibleEndIndex, visibleReferencePrice, visibleStartIndex])
 
   const hoveredCandle = hoveredIndex === null ? null : data.candles[hoveredIndex]
   const hoveredSupertrendPoint = hoveredCandle
@@ -557,6 +586,26 @@ export function ForexChart({
           {visible.ema20 && <polyline points={chart.line(chart.ema20.slice(visibleStartIndex, visibleEndIndex + 1), visibleStartIndex)} fill="none" stroke="#fbbf24" strokeWidth="1.5" strokeDasharray="5 4" />}
           {visible.ema50 && <polyline points={chart.line(chart.ema50.slice(visibleStartIndex, visibleEndIndex + 1), visibleStartIndex)} fill="none" stroke="#c084fc" strokeWidth="1.5" strokeDasharray="5 4" />}
           {visible.ema100 && <polyline points={chart.line(chart.ema100.slice(visibleStartIndex, visibleEndIndex + 1), visibleStartIndex)} fill="none" stroke="#f97316" strokeWidth="1.5" strokeDasharray="5 4" />}
+          {chart.dailyEmaBandValues.filter(({ key }) => visible[key]).map(({ key, label, color, values }) => {
+            const visibleValues = values.slice(visibleStartIndex, visibleEndIndex + 1)
+            let lastValue: number | null = null
+            for (let index = visibleValues.length - 1; index >= 0; index -= 1) {
+              const value = visibleValues[index]
+              if (value !== null && Number.isFinite(value)) {
+                lastValue = value
+                break
+              }
+            }
+            if (lastValue === null) return null
+            const y = chart.scaleY(lastValue)
+            const labelWidth = label.length * 6 + 12
+            return <g key={key} className="chart-reference-line" pointerEvents="none">
+              <path d={stepIndicatorPath(visibleValues, visibleStartIndex, chart.scaleX, chart.scaleY, plotRight)} fill="none" stroke={color} strokeWidth="1.8" strokeDasharray="5 5" />
+              <rect x={plotRight - labelWidth} y={y - 11} width={labelWidth} height="22" rx="6" fill="#0f172a" stroke={color} strokeWidth="1.25" />
+              <text x={plotRight - labelWidth / 2} y={y + 4} textAnchor="middle" fill={color} fontSize="10" fontWeight="700">{label}</text>
+              <title>{`Daily EMA(7) ${label} · latest visible value ${formatValue(lastValue)}`}</title>
+            </g>
+          })}
           {visible.supertrend && supertrend && <>
             <path d={indicatorPath(chart.supertrendLongValues, visibleStartIndex, chart.scaleX, chart.scaleY)} fill="none" stroke="#34d399" strokeWidth="2"><title>{`Supertrend LONG · ${supertrend.timeframe}`}</title></path>
             <path d={indicatorPath(chart.supertrendShortValues, visibleStartIndex, chart.scaleX, chart.scaleY)} fill="none" stroke="#fb7185" strokeWidth="2"><title>{`Supertrend SHORT · ${supertrend.timeframe}`}</title></path>
@@ -684,6 +733,8 @@ export function ForexChart({
             {visible.ema20 && <span><i className="tooltip-color" style={{ background: '#fbbf24' }} />EMA 20 {formatValue(chart.ema20[hoveredIndex])}</span>}
             {visible.ema50 && <span><i className="tooltip-color" style={{ background: '#c084fc' }} />EMA 50 {formatValue(chart.ema50[hoveredIndex])}</span>}
             {visible.ema100 && <span><i className="tooltip-color" style={{ background: '#f97316' }} />EMA 100 {formatValue(chart.ema100[hoveredIndex])}</span>}
+            {visible.emaHigh && <span><i className="tooltip-color" style={{ background: '#f472b6' }} />Daily EMA High(7) {formatValue(chart.dailyEmaBandValues[0].values[hoveredIndex])}</span>}
+            {visible.emaLow && <span><i className="tooltip-color" style={{ background: '#2dd4bf' }} />Daily EMA Low(7) {formatValue(chart.dailyEmaBandValues[1].values[hoveredIndex])}</span>}
             {hoveredIndicatorValues.map((indicator) => (
               <span key={indicator.name}><i className="tooltip-color" style={{ background: indicator.color }} />{indicator.name} {formatValue(indicator.value)}</span>
             ))}
@@ -790,6 +841,10 @@ export function ForexChart({
         <button type="button" aria-pressed={visible.ema20} className={`legend-toggle${visible.ema20 ? ' active' : ''}`} onClick={() => toggle('ema20')}><i className="legend-line ema" />EMA 20</button>
         <button type="button" aria-pressed={visible.ema50} className={`legend-toggle${visible.ema50 ? ' active' : ''}`} onClick={() => toggle('ema50')}><i className="legend-line ema50" />EMA 50</button>
         <button type="button" aria-pressed={visible.ema100} className={`legend-toggle${visible.ema100 ? ' active' : ''}`} onClick={() => toggle('ema100')}><i className="legend-line ema100" />EMA 100</button>
+        {dailyEmaBand.length > 0 && <>
+          <button type="button" aria-pressed={visible.emaHigh} className={`legend-toggle${visible.emaHigh ? ' active' : ''}`} onClick={() => toggle('emaHigh')}><i className="legend-line ema-high" />EMA High</button>
+          <button type="button" aria-pressed={visible.emaLow} className={`legend-toggle${visible.emaLow ? ' active' : ''}`} onClick={() => toggle('emaLow')}><i className="legend-line ema-low" />EMA Low</button>
+        </>}
         {supertrend && <button type="button" aria-pressed={visible.supertrend} className={`legend-toggle${visible.supertrend ? ' active' : ''}`} onClick={() => toggle('supertrend')}><i className="legend-line supertrend-line" />Supertrend · {supertrend.timeframe}</button>}
         {supertrend && <button type="button" aria-pressed={filterOppositeSignals} className={`legend-toggle${filterOppositeSignals ? ' active' : ''}`} onClick={() => setFilterOppositeSignals((current) => !current)} title="Only show LONG entries in LONG zones and SHORT entries in SHORT zones"><i className="legend-signal-filter" />Hide counter-trend entries</button>}
         <button type="button" aria-pressed={visible.trades} className={`legend-toggle${visible.trades ? ' active' : ''}`} onClick={() => toggle('trades')}><i className="legend-dot trade" />Trades</button>
