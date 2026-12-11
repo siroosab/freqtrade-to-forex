@@ -1086,29 +1086,8 @@
 }
 
 .global-signal-panel--chart .global-signal-fields {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: start;
-}
-
-.global-signal-threshold-control {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-}
-
-.global-signal-threshold-control input[type="range"] {
-  width: 100%;
-  min-width: 0;
-  accent-color: #22d3ee;
-}
-
-.global-signal-threshold-control output {
-  min-width: 4ch;
-  color: #e2e8f0;
-  font-variant-numeric: tabular-nums;
-  font-weight: 700;
-  text-align: right;
 }
 
 .global-signal-save-note,

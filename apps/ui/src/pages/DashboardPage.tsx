@@ -914,8 +914,8 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
   const tradeSide = management.tradeSide ?? (position.side === 'BUY' ? 'LONG' : 'SHORT')
   const oppositeSide = tradeSide === 'LONG' ? 'SHORT' : 'LONG'
   const approvedSide = management.approvedSide
-  const filterLabel = management.filterSource === 'Global Signal Supertrend'
-    ? 'Global Signal'
+  const filterLabel = management.filterSource === 'Global Signal EMA Close position'
+    ? 'Global Signal EMA Close'
     : 'Pair Supertrend filter'
 
   switch (management.reasonCode) {
@@ -1172,14 +1172,12 @@ export function DashboardPage() {
         const primaryTimeframe = riskConfig.globalSignalEnabled
           ? riskConfig.globalSignalPrimaryTimeframe
           : setupQuery.data?.pairTimeframes[pairKey] ?? '15m'
-        const auxiliaryTimeframe = riskConfig.globalSignalEnabled
-          ? riskConfig.globalSignalAuxiliaryTimeframe
-          : riskConfig.supertrendTimeframe
+        const supertrendTimeframe = riskConfig.supertrendTimeframe
         const analysis = await getSupertrendAnalysis(
           pair,
           primaryTimeframe,
           100,
-          auxiliaryTimeframe,
+          supertrendTimeframe,
         )
         return {
           ...analysis,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, ROUND_UP, Decimal, InvalidOperation
 from typing import Any
@@ -12,15 +12,13 @@ import pandas as pd
 
 from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.global_signal import (
+    INVERSE_ENTRY_TRACKING_ALGORITHM,
+    GlobalSignalAnalysis,
     GlobalSignalSettings,
     GlobalSignalTransition,
-    INVERSE_ENTRY_TRACKING_ALGORITHM,
     advance_global_signal_entry_tracking,
     global_signal_active_transition,
-    global_signal_ema_band_positions,
-    global_signal_ema_gate_points,
-    global_signal_regime_allows_side,
-    global_signal_transition_allowed_by_regime,
+    global_signal_ema_close_cross_analysis,
     global_signal_transitions,
     validate_global_signal_settings,
 )
@@ -45,16 +43,15 @@ from freqtrade.forex.strategy_execution import (
     strategy_required_informative_timeframes,
 )
 from freqtrade.forex.strategy_loop import Signal
-from freqtrade.forex.trailing_manager import (
-    emergency_stop_price,
-    virtual_stop_order_comment,
-)
 from freqtrade.forex.supertrend_filter import (
-    SupertrendAnalysis,
     analyze_supertrend_filter,
     required_supertrend_candle_count,
     supertrend_filter_settings,
     supertrend_granularity,
+)
+from freqtrade.forex.trailing_manager import (
+    emergency_stop_price,
+    virtual_stop_order_comment,
 )
 from freqtrade.timeframe import timeframe_to_seconds
 
@@ -673,108 +670,61 @@ class OandaAutoStrategyExecutor:
         candle_time = strategy_candle_time
         entry_candles = candles
         entry_candle = last_candle
-        global_analysis: SupertrendAnalysis | None = None
-        global_ema_gate_points: Sequence[Mapping[str, object]] | None = None
+        global_analysis: GlobalSignalAnalysis | None = None
         global_transition: GlobalSignalTransition | None = None
         active_global_transition: GlobalSignalTransition | None = None
         active_entry_transition: GlobalSignalTransition | None = None
-        global_transition_rejected_by_ema_position = False
         global_signal_entry_triggered = False
         if global_settings["enabled"]:
             entry_timeframe = global_settings["primary_timeframe"]
-            primary_count = min(
-                max(500, global_settings["min_zone_candles"] + 5),
-                1500,
-            )
             primary_raw = await self.client.get_candles(
                 instrument,
-                supertrend_granularity(entry_timeframe),
-                count=primary_count,
+                oanda_granularity(freqtrade_timeframe(entry_timeframe)),
+                count=500,
             )
             entry_candles = _candle_frame(primary_raw)
             if entry_candles.empty:
                 raise AutoExecutionError(
                     f"No completed Global Signal candles returned for {pair}"
                 )
-            auxiliary_count = min(
-                required_supertrend_candle_count(
-                    entry_timeframe,
-                    global_settings["auxiliary_timeframe"],
-                    len(entry_candles),
-                ),
-                5000,
-            )
-            auxiliary_raw = await self.client.get_candles(
-                instrument,
-                supertrend_granularity(global_settings["auxiliary_timeframe"]),
-                count=auxiliary_count,
-            )
-            auxiliary_candles = _candle_frame(auxiliary_raw)
-            global_analysis = analyze_supertrend_filter(
-                entry_candles,
-                auxiliary_candles,
-                entry_timeframe,
-                global_settings["auxiliary_timeframe"],
-            )
             daily_raw = await self.client.get_candles(instrument, "D", count=60)
             daily_candles = _candle_frame(daily_raw)
             if len(daily_candles) < 7:
                 raise AutoExecutionError(
                     f"At least seven completed daily candles are required for "
-                    f"the Global Signal EMA band on {pair}"
+                    f"the Global Signal EMA Close on {pair}"
                 )
-            points = global_analysis["points"]
             try:
-                ema_band_positions = global_signal_ema_band_positions(
+                global_analysis = global_signal_ema_close_cross_analysis(
                     entry_candles["close"].tolist(),
-                    [point["endTime"] for point in points],
+                    entry_candles["date"].tolist(),
+                    entry_timeframe,
                     daily_candles.to_dict("records"),
+                    global_settings["cross_source"],
                 )
             except ValueError as exc:
                 raise AutoExecutionError(
-                    f"Global Signal EMA band is unavailable for {pair}: {exc}"
+                    f"Global Signal EMA Close crossover is unavailable for {pair}: {exc}"
                 ) from exc
-            global_ema_gate_points = global_signal_ema_gate_points(
-                ema_band_positions,
-                global_settings["long_threshold_percent"],
-                global_settings["short_threshold_percent"],
-            )
             entry_candle = entry_candles.iloc[-1]
             candle_time = pd.Timestamp(entry_candle["date"]).isoformat()
+            points = global_analysis["points"]
             transitions = global_signal_transitions(
-                points, global_settings["min_zone_candles"]
+                points, 1
             )
             active_global_transition = global_signal_active_transition(
-                points, global_settings["min_zone_candles"]
+                points, 1
             )
             if transitions and transitions[-1]["index"] == len(points) - 1:
-                candidate_transition = transitions[-1]
-                if global_signal_transition_allowed_by_regime(
-                    candidate_transition,
-                    global_ema_gate_points,
-                ):
-                    global_transition = candidate_transition
-                    signal = (
-                        Signal.LONG
-                        if global_transition["side"] == "LONG"
-                        else Signal.SHORT
-                    )
-                else:
-                    global_transition_rejected_by_ema_position = True
-                    signal = Signal.FLAT
+                global_transition = transitions[-1]
+                signal = (
+                    Signal.LONG
+                    if global_transition["side"] == "LONG"
+                    else Signal.SHORT
+                )
             else:
                 signal = Signal.FLAT
-            if (
-                active_global_transition is not None
-                and global_signal_transition_allowed_by_regime(
-                    active_global_transition,
-                    global_ema_gate_points,
-                )
-                and global_signal_regime_allows_side(
-                    global_ema_gate_points,
-                    active_global_transition["side"],
-                )
-            ):
+            if active_global_transition is not None:
                 active_entry_transition = active_global_transition
         panel_stop_loss = risk.get("stopLoss")
         if (
@@ -826,7 +776,7 @@ class OandaAutoStrategyExecutor:
         existing_retry = self.entry_retries.get(instrument)
         if (
             global_settings["enabled"]
-            and global_ema_gate_points is not None
+            and global_analysis is not None
             and existing_retry is not None
             and existing_retry.get("signalSource") == "global"
             and not strategy_trades
@@ -836,10 +786,7 @@ class OandaAutoStrategyExecutor:
             ).upper()
             if (
                 retry_side in {"LONG", "SHORT"}
-                and not global_signal_regime_allows_side(
-                    global_ema_gate_points,
-                    retry_side,
-                )
+                and global_analysis["currentSide"] != retry_side
             ):
                 order_id = str(existing_retry.get("orderId", ""))
                 if any(str(order.get("id", "")) == order_id for order in pending_orders):
@@ -871,8 +818,8 @@ class OandaAutoStrategyExecutor:
                     "orderId": order_id,
                     "signalSource": "global",
                     "reason": (
-                        "The completed D1 EMA band position changed against the "
-                        "pending Global Signal entry."
+                        "The selected primary-timeframe series crossed back over "
+                        "the D1 EMA Close against the pending Global Signal entry."
                     ),
                 }
         retry_result = await self._process_existing_order_book_entry(
@@ -952,10 +899,7 @@ class OandaAutoStrategyExecutor:
                             active_entry_transition["side"],
                             candle_time,
                             entry_timeframe,
-                            global_settings["auxiliary_timeframe"],
-                            global_settings["long_threshold_percent"],
-                            global_settings["short_threshold_percent"],
-                            global_settings["min_zone_candles"],
+                            global_settings["cross_source"],
                         )
                 self._mark_global_processed(instrument, candle_time)
             return close_result
@@ -1015,14 +959,8 @@ class OandaAutoStrategyExecutor:
                 if pending_entry is not None:
                     if (
                         pending_entry.get("timeframe") != entry_timeframe
-                        or pending_entry.get("auxiliaryTimeframe")
-                        != global_settings["auxiliary_timeframe"]
-                        or pending_entry.get("longThresholdPercent")
-                        != global_settings["long_threshold_percent"]
-                        or pending_entry.get("shortThresholdPercent")
-                        != global_settings["short_threshold_percent"]
-                        or pending_entry.get("minZoneCandles")
-                        != global_settings["min_zone_candles"]
+                        or pending_entry.get("crossSource")
+                        != global_settings["cross_source"]
                     ):
                         self.global_signal_pending_entries.pop(instrument, None)
                         pending_entry = None
@@ -1030,12 +968,6 @@ class OandaAutoStrategyExecutor:
                     pending_side = str(pending_entry.get("side", "")).upper()
                     eligible_after = str(pending_entry.get("eligibleAfter", ""))
                     if current_side not in {"LONG", "SHORT"}:
-                        self.global_signal_pending_entries.pop(instrument, None)
-                        signal = Signal.FLAT
-                    elif not global_signal_regime_allows_side(
-                        global_ema_gate_points,
-                        pending_side,
-                    ):
                         self.global_signal_pending_entries.pop(instrument, None)
                         signal = Signal.FLAT
                     elif pending_side != current_side:
@@ -1063,22 +995,12 @@ class OandaAutoStrategyExecutor:
                     for trade in automated_trades
                     if _trade_side(trade) != reversed_side
                 ]
-                reversal_allowed = (
-                    global_signal_transition_allowed_by_regime(
-                        active_global_transition,
-                        global_ema_gate_points,
-                    )
-                    and global_signal_regime_allows_side(
-                        global_ema_gate_points,
-                        str(active_global_transition["side"]),
-                    )
-                )
                 should_process_reversal = (
                     bool(reversed_trades)
                     if global_settings["exit_mode"] == "signal_trailing"
                     else automated_side != reversed_side
                 )
-                if should_process_reversal and reversal_allowed:
+                if should_process_reversal:
                     if global_settings["exit_mode"] == "signal_trailing":
                         transition_index = int(active_global_transition["index"])
                         reversal_time = str(
@@ -1207,10 +1129,7 @@ class OandaAutoStrategyExecutor:
                                 str(active_entry_transition["side"]),
                                 candle_time,
                                 entry_timeframe,
-                                global_settings["auxiliary_timeframe"],
-                                global_settings["long_threshold_percent"],
-                                global_settings["short_threshold_percent"],
-                                global_settings["min_zone_candles"],
+                                global_settings["cross_source"],
                             )
                         return close_result
                     signal = Signal.FLAT
@@ -1243,23 +1162,15 @@ class OandaAutoStrategyExecutor:
                         tracking_state is not None
                         and tracking_state.get("status") == "tracking"
                     ):
-                        regime_rejected = (
+                        cross_reversed = (
                             active_global_transition is not None
-                            and (
-                                not global_signal_transition_allowed_by_regime(
-                                    active_global_transition,
-                                    global_ema_gate_points,
-                                )
-                                or not global_signal_regime_allows_side(
-                                    global_ema_gate_points,
-                                    active_global_transition["side"],
-                                )
-                            )
+                            and active_global_transition["side"]
+                            != tracking_state.get("side")
                         )
                         tracking_state = self._cancel_global_signal_entry_tracking(
                             instrument,
-                            "regime_changed"
-                            if regime_rejected
+                            "cross_reversed"
+                            if cross_reversed
                             else "signal_no_longer_qualified",
                         )
                     elif (
@@ -1272,7 +1183,7 @@ class OandaAutoStrategyExecutor:
                             "status": "cancelled",
                             "replacementRequested": False,
                             "completedAt": datetime.now(UTC).isoformat(),
-                            "cancelReason": "regime_changed",
+                            "cancelReason": "cross_reversed",
                         })
                         self.global_signal_entry_tracking[instrument] = tracking_state
                         if self.checkpoint:
@@ -1292,9 +1203,9 @@ class OandaAutoStrategyExecutor:
                             "status": "entry_tracking_cancelled",
                             "entryTracking": tracking_state,
                             "reason": (
-                                "The completed D1 EMA band position moved against the "
-                                "pending Global Signal entry."
-                                if cancel_reason == "regime_changed"
+                                "The selected primary-timeframe series crossed EMA Close "
+                                "against the pending Global Signal entry."
+                                if cancel_reason == "cross_reversed"
                                 else "The Global Signal entry is no longer qualified."
                             ),
                         }
@@ -1509,12 +1420,6 @@ class OandaAutoStrategyExecutor:
                     "signalPrice": str(entry_candle["close"]),
                     "status": "no_entry",
                 }
-                if global_transition_rejected_by_ema_position:
-                    no_entry_result["reason"] = (
-                        "The completed primary close does not meet the configured "
-                        "D1 EMA(7) band-position threshold; the entry and "
-                        "inverse-trailing setup were skipped."
-                    )
                 return no_entry_result
 
         entry_candle_time = (
@@ -2501,10 +2406,7 @@ class OandaAutoStrategyExecutor:
         side: str,
         candle_time: str,
         timeframe: str,
-        auxiliary_timeframe: str,
-        long_threshold_percent: float,
-        short_threshold_percent: float,
-        min_zone_candles: int,
+        cross_source: str,
     ) -> None:
         duration = timeframe_to_seconds(freqtrade_timeframe(timeframe))
         eligible_after = (
@@ -2514,10 +2416,7 @@ class OandaAutoStrategyExecutor:
             "side": side,
             "eligibleAfter": eligible_after,
             "timeframe": timeframe,
-            "auxiliaryTimeframe": auxiliary_timeframe,
-            "longThresholdPercent": long_threshold_percent,
-            "shortThresholdPercent": short_threshold_percent,
-            "minZoneCandles": min_zone_candles,
+            "crossSource": cross_source,
         }
         if self.checkpoint:
             self.checkpoint()
@@ -2582,11 +2481,8 @@ class OandaAutoStrategyExecutor:
                 tracking_seconds=settings["entry_tracking_seconds"],
                 settings_key="|".join((
                     settings["primary_timeframe"],
-                    settings["auxiliary_timeframe"],
-                    str(settings["long_threshold_percent"]),
-                    str(settings["short_threshold_percent"]),
+                    settings["cross_source"],
                     settings["exit_mode"],
-                    str(settings["min_zone_candles"]),
                     settings["entry_mode"],
                     str(settings["entry_tracking_seconds"]),
                     INVERSE_ENTRY_TRACKING_ALGORITHM,

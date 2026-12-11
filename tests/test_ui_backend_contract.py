@@ -1830,8 +1830,7 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
             headers=_auth_headers(client),
             json={
                 "pair": "EUR/USD",
-                "globalSignalLongThresholdPercent": 40,
-                "globalSignalShortThresholdPercent": 45,
+                "globalSignalCrossSource": "ema",
             },
         )
         gbp = client.post(
@@ -1853,8 +1852,10 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
 
     assert default.json()["trailingProfitBufferPips"] == "2"
     assert default.json()["supertrendTimeframe"] == "H1"
-    assert default.json()["globalSignalLongThresholdPercent"] == 55
-    assert default.json()["globalSignalShortThresholdPercent"] == 45
+    assert default.json()["globalSignalCrossSource"] == "close"
+    assert "globalSignalAuxiliaryTimeframe" not in default.json()
+    assert "globalSignalLongThresholdPercent" not in default.json()
+    assert "globalSignalShortThresholdPercent" not in default.json()
     assert "smaFilterTimeframe" not in default.json()
     assert "smaFilterPeriod" not in default.json()
     assert eur.json()["trailingProfitBufferPips"] == "2"
@@ -1870,7 +1871,7 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
     assert restored_eur.json()["supertrendTimeframe"] == "H4"
 
 
-def test_invalid_persisted_global_signal_thresholds_are_safely_recovered(
+def test_invalid_persisted_global_signal_cross_source_is_safely_recovered(
     tmp_path,
     monkeypatch,
 ):
@@ -1879,8 +1880,7 @@ def test_invalid_persisted_global_signal_thresholds_are_safely_recovered(
         "EUR/USD": {
             "pair": "EUR/USD",
             "globalSignalEnabled": True,
-            "globalSignalLongThresholdPercent": 40,
-            "globalSignalShortThresholdPercent": 45,
+            "globalSignalCrossSource": "invalid",
             "maxExposure": "25",
             "maxExposureMode": "margin_percent",
         }
@@ -1897,8 +1897,7 @@ def test_invalid_persisted_global_signal_thresholds_are_safely_recovered(
             json={
                 "pair": "EUR/USD",
                 "globalSignalEnabled": True,
-                "globalSignalLongThresholdPercent": 60,
-                "globalSignalShortThresholdPercent": 40,
+                "globalSignalCrossSource": "sma14",
             },
         )
         after_save = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
@@ -1906,8 +1905,7 @@ def test_invalid_persisted_global_signal_thresholds_are_safely_recovered(
     assert recovered.status_code == 200, recovered.text
     recovered_config = recovered.json()
     assert recovered_config["globalSignalEnabled"] is False
-    assert recovered_config["globalSignalLongThresholdPercent"] == 55
-    assert recovered_config["globalSignalShortThresholdPercent"] == 45
+    assert recovered_config["globalSignalCrossSource"] == "close"
     assert recovered_config["maxExposure"] == "25"
     assert "disabled" in recovered_config["globalSignalConfigWarning"]
     assert persisted_before_save == original_config
@@ -1915,12 +1913,11 @@ def test_invalid_persisted_global_signal_thresholds_are_safely_recovered(
     assert saved.status_code == 200, saved.text
     assert after_save.status_code == 200, after_save.text
     assert after_save.json()["globalSignalEnabled"] is True
-    assert after_save.json()["globalSignalLongThresholdPercent"] == 60
-    assert after_save.json()["globalSignalShortThresholdPercent"] == 40
+    assert after_save.json()["globalSignalCrossSource"] == "sma14"
     assert "globalSignalConfigWarning" not in after_save.json()
     assert json.loads(risk_path.read_text(encoding="utf-8"))["EUR/USD"][
-        "globalSignalLongThresholdPercent"
-    ] == 60
+        "globalSignalCrossSource"
+    ] == "sma14"
 
 
 def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_settings(
@@ -1966,11 +1963,8 @@ def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_setting
     global_signal_settings = {
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M30",
-        "globalSignalAuxiliaryTimeframe": "H4",
-        "globalSignalLongThresholdPercent": 62.5,
-        "globalSignalShortThresholdPercent": 37.5,
+        "globalSignalCrossSource": "sma7",
         "globalSignalExitMode": "signal",
-        "globalSignalMinZoneCandles": 22,
     }
 
     with TestClient(create_app(tmp_path / "global-signal-bulk.sqlite")) as client:
@@ -1991,7 +1985,7 @@ def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_setting
             json={
                 "pair": "EUR/USD",
                 **global_signal_settings,
-                "globalSignalLongThresholdPercent": 35,
+                "globalSignalCrossSource": "bad",
             },
         )
         viewer_attempt = client.post(
@@ -2364,7 +2358,7 @@ def test_websocket_market_channel_connects():
         ("signal_trailing", ["entry_long", "trailing_exit_long", "entry_long"]),
     ],
 )
-def test_global_signal_exit_modes_render_threshold_qualified_chart_markers(
+def test_global_signal_exit_modes_render_ema_close_cross_chart_markers(
     tmp_path,
     monkeypatch,
     exit_mode,
@@ -2380,9 +2374,8 @@ def test_global_signal_exit_modes_render_threshold_qualified_chart_markers(
             "EUR/USD": {
                 "globalSignalEnabled": True,
                 "globalSignalPrimaryTimeframe": "M5",
-                "globalSignalAuxiliaryTimeframe": "H1",
+                "globalSignalCrossSource": "close",
                 "globalSignalExitMode": exit_mode,
-                "globalSignalMinZoneCandles": 10,
             }
         }),
         encoding="utf-8",
@@ -2460,23 +2453,6 @@ def test_global_signal_exit_modes_render_threshold_qualified_chart_markers(
             result["exit_short"] = False
             return result
 
-    def analyze_global_filter(primary, auxiliary, primary_timeframe, auxiliary_timeframe):
-        del auxiliary, primary_timeframe, auxiliary_timeframe
-        sides = ["SHORT"] * 10 + ["LONG"] * 10 + ["SHORT"] * 10 + ["LONG"] * 10
-        return {
-            "points": [
-                {
-                    "time": row.date.isoformat(),
-                    "endTime": (row.date + timedelta(minutes=15)).isoformat(),
-                    "side": sides[index],
-                    "supertrend": None,
-                }
-                for index, row in enumerate(primary.itertuples(index=False))
-            ],
-            "currentSide": sides[-1],
-            "currentSupertrend": None,
-        }
-
     monkeypatch.setattr(
         scoped_api,
         "load_forex_config",
@@ -2516,11 +2492,6 @@ def test_global_signal_exit_modes_render_threshold_qualified_chart_markers(
         "freqtrade.forex.api.strategy_required_informative_timeframes",
         lambda strategy, pair: [],
     )
-    monkeypatch.setattr(
-        "freqtrade.forex.api.analyze_supertrend_filter",
-        analyze_global_filter,
-    )
-
     with TestClient(create_app(tmp_path / "global-chart.sqlite")) as client:
         response = client.get(
             "/api/v1/orders/chart?pair=EUR%2FUSD&timeframe=M15&count=30"
@@ -2544,9 +2515,9 @@ def test_global_signal_exit_modes_render_threshold_qualified_chart_markers(
         assert "profitPercent" not in chart["signals"][1]
     assert candle_requests[0][1:] == ("M15", 30)
     assert candle_requests[1][1:] == ("M15", 30)
-    assert candle_requests[-3][1:] == ("M5", 102)
-    assert candle_requests[-2][1] == "H1"
+    assert candle_requests[-2][1:] == ("M5", 106)
     assert candle_requests[-1][1] == "D"
+    assert all(request[1] != "H1" for request in candle_requests)
 
 
 @pytest.mark.parametrize(

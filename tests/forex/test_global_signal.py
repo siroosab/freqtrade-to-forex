@@ -6,10 +6,9 @@ import pytest
 from freqtrade.forex.global_signal import (
     advance_global_signal_entry_tracking,
     global_signal_active_transition,
-    global_signal_ema_band_positions,
     global_signal_ema_band_series,
+    global_signal_ema_close_cross_analysis,
     global_signal_ema_close_series,
-    global_signal_ema_gate_points,
     global_signal_history,
     global_signal_regime_allows_side,
     global_signal_transition_allowed_by_regime,
@@ -193,29 +192,11 @@ def test_signal_trailing_exit_marks_activation_without_closing_or_profit() -> No
             "must be normal, signal, or signal_trailing",
         ),
         ({"globalSignalPrimaryTimeframe": "invalid"}, "timeframe"),
-        (
-            {
-                "globalSignalPrimaryTimeframe": "H1",
-                "globalSignalAuxiliaryTimeframe": "M15",
-            },
-            "equal to or higher",
-        ),
-        ({"globalSignalLongThresholdPercent": True}, "number between 0 and 100"),
-        ({"globalSignalLongThresholdPercent": 100.1}, "number between 0 and 100"),
-        ({"globalSignalShortThresholdPercent": float("nan")}, "number between 0 and 100"),
-        (
-            {
-                "globalSignalLongThresholdPercent": 45,
-                "globalSignalShortThresholdPercent": 55,
-            },
-            "long threshold must be greater",
-        ),
+        ({"globalSignalCrossSource": "ema"}, "close, sma7, or sma14"),
         (
             {"globalSignalExitMode": "unknown"},
             "must be normal, signal, or signal_trailing",
         ),
-        ({"globalSignalMinZoneCandles": True}, "integer between 1 and 1000"),
-        ({"globalSignalMinZoneCandles": 1001}, "integer between 1 and 1000"),
         ({"globalSignalEntryMode": "unknown"}, "must be immediate or trailing"),
         ({"globalSignalEntryTrackingSeconds": 14}, "integer between 15 and 3600"),
         ({"globalSignalEntryTrackingSeconds": True}, "integer between 15 and 3600"),
@@ -230,79 +211,60 @@ def test_global_signal_settings_have_safe_defaults() -> None:
     assert validate_global_signal_settings({}) == {
         "enabled": False,
         "primary_timeframe": "M15",
-        "auxiliary_timeframe": "H1",
-        "long_threshold_percent": 55.0,
-        "short_threshold_percent": 45.0,
+        "cross_source": "close",
         "exit_mode": "normal",
-        "min_zone_candles": 15,
         "entry_mode": "trailing",
         "entry_tracking_seconds": 900,
     }
 
 
-@pytest.mark.parametrize(
-    ("primary", "auxiliary"),
-    [("M5", "M5"), ("M5", "M15"), ("5m", "15m")],
-)
-def test_global_signal_supports_five_minute_primary_timeframe(
-    primary: str,
-    auxiliary: str,
-) -> None:
+def test_global_signal_supports_five_minute_primary_timeframe() -> None:
     settings = validate_global_signal_settings(
-        {
-            "globalSignalPrimaryTimeframe": primary,
-            "globalSignalAuxiliaryTimeframe": auxiliary,
-        }
+        {"globalSignalPrimaryTimeframe": "5m"}
     )
 
     assert settings["primary_timeframe"] == "M5"
 
 
-def test_global_signal_ema_band_position_uses_completed_daily_ema_and_clamps() -> None:
+@pytest.mark.parametrize("cross_source", ["close", "sma7", "sma14"])
+def test_global_signal_crosses_selected_primary_series_with_daily_ema_close(
+    cross_source: str,
+) -> None:
     daily = [
         {
             "date": (datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
-            "high": 110,
-            "low": 90,
+            "close": 100,
         }
-        for index in range(7)
+        for index in range(14)
     ]
     daily.append({
-        "date": "2026-01-08T00:00:00+00:00",
-        "high": 1000,
-        "low": 1,
+        "date": "2026-01-15T00:00:00+00:00",
+        "close": 1000,
         "complete": False,
     })
-    positions = global_signal_ema_band_positions(
-        [100, 101, 99, 120, 80],
-        ["2026-01-08T00:00:00Z"] * 5,
+    closes = [90] * 20 + [110] * 20 + [90] * 20
+    analysis = global_signal_ema_close_cross_analysis(
+        closes,
+        [
+            (datetime(2026, 1, 14, tzinfo=UTC) + timedelta(hours=index)).isoformat()
+            for index in range(len(closes))
+        ],
+        "H1",
         daily,
+        cross_source,
     )
 
-    assert positions == [50, 55, 45, 120, -20]
-    assert [
-        point["side"]
-        for point in global_signal_ema_gate_points(positions, 55, 45)
-    ] == ["NEUTRAL", "NEUTRAL", "NEUTRAL", "LONG", "SHORT"]
-
-
-def test_global_signal_ema_gate_accepts_signals_beyond_the_ema_band() -> None:
-    gate_points = global_signal_ema_gate_points(
-        [-20, 1, 44.9, 45, 55, 55.1, 99, 120],
-        long_threshold_percent=55,
-        short_threshold_percent=45,
-    )
-
-    assert [point["side"] for point in gate_points] == [
-        "SHORT",
-        "SHORT",
-        "SHORT",
-        "NEUTRAL",
-        "NEUTRAL",
-        "LONG",
-        "LONG",
-        "LONG",
-    ]
+    assert Decimal(analysis["points"][0]["emaClose"]) == Decimal(100)
+    assert analysis["points"][0]["crossSide"] is None
+    expected_crosses = {
+        "close": (20, 40),
+        "sma7": (23, 43),
+        "sma14": (27, 47),
+    }
+    long_index, short_index = expected_crosses[cross_source]
+    assert analysis["points"][long_index]["crossSide"] == "LONG"
+    assert analysis["points"][short_index]["crossSide"] == "SHORT"
+    assert sum(point["crossSide"] is not None for point in analysis["points"]) == 2
 
 
 def test_global_signal_ema_band_series_tracks_completed_band_at_each_close() -> None:
@@ -361,16 +323,15 @@ def test_global_signal_ema_close_series_uses_completed_daily_closes() -> None:
     ) == [None, Decimal(100), Decimal(102)]
 
 
-def test_global_signal_ema_band_requires_seven_completed_daily_candles() -> None:
+def test_global_signal_cross_requires_seven_completed_daily_candles() -> None:
     with pytest.raises(ValueError, match="seven completed daily candles"):
-        global_signal_ema_band_positions(
-            [100],
+        global_signal_ema_close_series(
             ["2026-01-08T00:00:00Z"],
+            "D",
             [
                 {
                     "date": (datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
-                    "high": 110,
-                    "low": 90,
+                    "close": 100,
                 }
                 for index in range(6)
             ],
@@ -602,25 +563,23 @@ def test_inverse_entry_settings_change_rejects_the_active_tracker(monkeypatch) -
     assert rejected["cancelReason"] == "settings_changed"
 
 
-def test_global_signal_ema_band_does_not_use_an_uncompleted_daily_close_early() -> None:
+def test_global_signal_ema_close_uses_only_completed_daily_closes() -> None:
     daily = [
         {
             "date": (datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
-            "high": 110,
-            "low": 90,
+            "close": 100,
         }
         for index in range(7)
     ]
     daily.append({
         "date": "2026-01-08T00:00:00+00:00",
-        "high": 130,
-        "low": 110,
+        "close": 200,
     })
 
-    positions = global_signal_ema_band_positions(
-        [100, 100],
+    values = global_signal_ema_close_series(
         ["2026-01-08T12:00:00Z", "2026-01-09T00:00:00Z"],
+        "H1",
         daily,
     )
 
-    assert positions == [50, 25]
+    assert values == [Decimal(100), Decimal(125)]

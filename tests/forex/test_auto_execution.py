@@ -888,10 +888,7 @@ def test_global_signal_gap_entry_is_eligible_on_following_primary_candle() -> No
         "LONG",
         "2026-10-03T17:00:00+00:00",
         "M15",
-        "H1",
-        55,
-        45,
-        10,
+        "close",
     )
 
     assert executor.global_signal_pending_entries["EUR_USD"]["eligibleAfter"] == (
@@ -906,9 +903,6 @@ def test_global_signal_gap_entry_is_eligible_on_following_primary_candle() -> No
         "shallow_pullback",
         "sharp",
         "replacement",
-        "regime_conflict",
-        "regime_change",
-        "regime_change_retry",
     ],
 )
 async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
@@ -958,18 +952,12 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
     executor.checkpoint = lambda: checkpointed_tracking.update(
         executor.global_signal_entry_tracking
     )
-    if scenario == "regime_conflict":
-        client.daily_candles = [
-            replace(candle, high=Decimal("1.25"))
-            for candle in client.daily_candles
-        ]
     executor.risk_configs["EUR/USD"].update({
         "side": "BOTH",
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
-        "globalSignalAuxiliaryTimeframe": "M30",
         "globalSignalExitMode": "normal",
-        "globalSignalMinZoneCandles": 1,
+        "globalSignalCrossSource": "close",
         "globalSignalEntryMode": "trailing",
         "globalSignalEntryTrackingSeconds": 180,
     })
@@ -982,29 +970,6 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
     async def strategy_adapter(instrument, pair, timeframe, revision, candles):
         del instrument, pair, timeframe, revision, candles
         return StrategyAdapter()
-
-    def analyze_global_filter(
-        primary,
-        auxiliary,
-        primary_timeframe,
-        auxiliary_timeframe,
-    ):
-        del auxiliary, primary_timeframe
-        del auxiliary_timeframe
-        sides = (["SHORT"] * max(len(primary) - 1, 0) + ["LONG"])
-        return {
-            "currentSide": sides[-1],
-            "points": [
-                {
-                    "side": side,
-                    "endTime": (
-                        datetime(2026, 10, 13, 11, 40, tzinfo=UTC)
-                        + timedelta(minutes=index)
-                    ).isoformat(),
-                }
-                for index, side in enumerate(sides)
-            ],
-        }
 
     quotes = [
         OandaPrice(
@@ -1057,10 +1022,6 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         return {"status": "filled"}
 
     monkeypatch.setattr(executor, "_strategy_adapter", strategy_adapter)
-    monkeypatch.setattr(
-        "freqtrade.forex.auto_execution.analyze_supertrend_filter",
-        analyze_global_filter,
-    )
     monkeypatch.setattr(client, "get_prices", get_prices)
     monkeypatch.setattr(executor, "_execute_signal_entry", execute_signal)
 
@@ -1074,13 +1035,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         [],
     )
 
-    if scenario == "regime_conflict":
-        assert first["status"] == "no_entry", first
-        assert "threshold" in str(first["reason"])
-        assert "D" in [request[1] for request in client.candle_requests]
-        assert ("EUR_USD", "M1", 220) not in client.candle_requests
-        assert not executor.global_signal_entry_tracking
-    elif scenario == "sharp":
+    if scenario == "sharp":
         assert first["status"] == "filled", first
         assert executed["signal"] is Signal.LONG
         assert executed["signal_price"] == "1.1009"
@@ -1114,27 +1069,6 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
             "candleTime": "2026-10-13T12:00:00Z",
             "row": 1,
         }
-    elif scenario == "regime_change_retry":
-        tracking = executor.global_signal_entry_tracking["EUR_USD"]
-        tracking.update({
-            "status": "triggered",
-            "replacementRequested": True,
-        })
-        executor.entry_retries["EUR_USD"] = {
-            "orderId": "regime-pending-order",
-            "clientOrderId": "auto-eur-usd",
-            "side": "long",
-            "signal": "long",
-            "signalSource": "global",
-            "candleTime": "2026-10-13T12:00:00Z",
-            "row": 1,
-        }
-        client.pending_orders = [{"id": "regime-pending-order"}]
-    if scenario in {"regime_change", "regime_change_retry"}:
-        client.daily_candles = [
-            replace(candle, high=Decimal("1.25"))
-            for candle in client.daily_candles
-        ]
     elif scenario == "shallow_pullback":
         quotes[0] = replace(
             quotes[0],
@@ -1142,11 +1076,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
             bid=Decimal("1.1003"),
             ask=Decimal("1.1005"),
         )
-    pending_orders = (
-        [{"id": "regime-pending-order"}]
-        if scenario == "regime_change_retry"
-        else []
-    )
+    pending_orders = []
     second = await executor._run_pair(
         "EUR_USD",
         "EUR/USD",
@@ -1161,37 +1091,12 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         assert executed["signal"] is Signal.LONG
         assert executed["signal_price"] == "1.1002"
         assert executed["candle_time"] == "2026-10-13T12:00:00Z"
-    elif scenario == "regime_conflict":
-        assert second["status"] in {"no_entry", "already_processed"}, second
-        assert "D" in [request[1] for request in client.candle_requests]
-        assert ("EUR_USD", "M1", 220) not in client.candle_requests
-        assert not executor.global_signal_entry_tracking
-        assert not executed
-    elif scenario == "regime_change":
-        assert second["status"] == "entry_tracking_cancelled", second
-        assert second["entryTracking"]["cancelReason"] == "regime_changed"
-        assert not executed
-    elif scenario == "regime_change_retry":
-        assert second["status"] == "entry_cancelled", second
-        assert second["orderId"] == "regime-pending-order"
-        assert client.cancelled_order_ids == ["regime-pending-order"]
-        assert not executor.entry_retries
-        assert (
-            executor.global_signal_entry_tracking["EUR_USD"]["cancelReason"]
-            == "regime_changed"
-        )
-        assert not executed
     else:
         assert second["status"] == "entry_tracking", second
         assert not executed
-    if scenario != "regime_conflict":
-        assert executor.global_signal_entry_tracking["EUR_USD"]["status"] == (
-            "triggered"
-            if scenario == "replacement"
-            else "cancelled"
-            if scenario in {"regime_change", "regime_change_retry"}
-            else "tracking"
-        )
+    assert executor.global_signal_entry_tracking["EUR_USD"]["status"] == (
+        "triggered" if scenario == "replacement" else "tracking"
+    )
     if scenario == "replacement":
         assert (
             executor.global_signal_entry_tracking["EUR_USD"]["replacementCount"]
@@ -1213,9 +1118,8 @@ async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None
         "side": "BOTH",
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
-        "globalSignalAuxiliaryTimeframe": "M30",
         "globalSignalExitMode": "normal",
-        "globalSignalMinZoneCandles": 1,
+        "globalSignalCrossSource": "close",
         "globalSignalEntryMode": "immediate",
     })
 
@@ -1227,17 +1131,6 @@ async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None
     async def strategy_adapter(instrument, pair, timeframe, revision, candles):
         del instrument, pair, timeframe, revision, candles
         return StrategyAdapter()
-
-    def analyze_global_filter(primary, auxiliary, primary_timeframe, auxiliary_timeframe):
-        del auxiliary, primary_timeframe, auxiliary_timeframe
-        sides = ["LONG", "SHORT", "LONG"][-len(primary):]
-        return {
-            "currentSide": sides[-1],
-            "points": [
-                {"side": side, "endTime": f"2026-10-03T18:0{index}:00Z"}
-                for index, side in enumerate(sides)
-            ],
-        }
 
     executed: dict[str, object] = {}
 
@@ -1269,10 +1162,6 @@ async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None
         return {"status": "filled"}
 
     monkeypatch.setattr(executor, "_strategy_adapter", strategy_adapter)
-    monkeypatch.setattr(
-        "freqtrade.forex.auto_execution.analyze_supertrend_filter",
-        analyze_global_filter,
-    )
     monkeypatch.setattr(executor, "_execute_signal_entry", execute_signal)
 
     result = await executor._run_pair(
@@ -1310,10 +1199,6 @@ async def test_global_signal_exit_modes_close_or_trail_without_confusing_the_act
     expected_status: str,
 ) -> None:
     client = FakeOandaClient(_candles("long"))
-    client.daily_candles = [
-        replace(candle, high=Decimal("1.10"), low=Decimal("0.90"))
-        for candle in client.daily_candles
-    ]
     trailing_trade_states: dict[str, dict[str, object]] = {}
     persisted_trailing_states: list[bool] = []
     executor = _executor(
@@ -1325,11 +1210,8 @@ async def test_global_signal_exit_modes_close_or_trail_without_confusing_the_act
         "side": "BOTH",
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
-        "globalSignalAuxiliaryTimeframe": "M30",
-        "globalSignalLongThresholdPercent": 45,
-        "globalSignalShortThresholdPercent": 35,
+        "globalSignalCrossSource": "close",
         "globalSignalExitMode": exit_mode,
-        "globalSignalMinZoneCandles": 10,
         "globalSignalEntryMode": "immediate",
     })
     client.open_trades = [
@@ -1346,10 +1228,10 @@ async def test_global_signal_exit_modes_close_or_trail_without_confusing_the_act
         OandaCandle(
             time=(base_time + timedelta(minutes=15 * index)).isoformat(),
             complete=True,
-            open=Decimal("1"),
-            high=Decimal("1"),
-            low=Decimal("1"),
-            close=Decimal("1"),
+            open=Decimal("1.1") if index == 19 else Decimal("1"),
+            high=Decimal("1.1") if index == 19 else Decimal("1"),
+            low=Decimal("1.1") if index == 19 else Decimal("1"),
+            close=Decimal("1.1") if index == 19 else Decimal("1"),
             volume=0,
         )
         for index in range(20)
@@ -1370,27 +1252,8 @@ async def test_global_signal_exit_modes_close_or_trail_without_confusing_the_act
         del instrument, pair, timeframe, revision, candles
         return StrategyAdapter()
 
-    def analyze_global_filter(primary, auxiliary, primary_timeframe, auxiliary_timeframe):
-        del primary, auxiliary, primary_timeframe, auxiliary_timeframe
-        sides = ["SHORT"] * 10 + ["LONG"] * 10
-        return {
-            "currentSide": "LONG",
-            "points": [
-                {
-                    "side": side,
-                    "endTime": (base_time + timedelta(minutes=15 * (index + 1))).isoformat(),
-                }
-                for index, side in enumerate(sides)
-            ],
-        }
-
     monkeypatch.setattr(client, "get_candles", get_candles)
     monkeypatch.setattr(executor, "_strategy_adapter", strategy_adapter)
-    monkeypatch.setattr(
-        "freqtrade.forex.auto_execution.analyze_supertrend_filter",
-        analyze_global_filter,
-    )
-
     if expected_status == "invalid":
         with pytest.raises(AutoExecutionError, match="not finite"):
             await executor._run_pair(
@@ -3543,11 +3406,8 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "supertrendTimeframe": "H12",
                 "globalSignalEnabled": True,
                 "globalSignalPrimaryTimeframe": "M5",
-                "globalSignalAuxiliaryTimeframe": "H4",
-                "globalSignalLongThresholdPercent": 60,
-                "globalSignalShortThresholdPercent": 40,
+                "globalSignalCrossSource": "sma14",
                 "globalSignalExitMode": "signal",
-                "globalSignalMinZoneCandles": 10,
                 "globalSignalEntryMode": "trailing",
                 "globalSignalEntryTrackingSeconds": 240,
             },
@@ -3562,17 +3422,15 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
             headers=headers,
             json={
                 "pair": "EUR/USD",
-                "globalSignalPrimaryTimeframe": "H4",
-                "globalSignalAuxiliaryTimeframe": "H1",
+                "globalSignalPrimaryTimeframe": "M1",
             },
         )
-        invalid_ema_threshold = client.post(
+        invalid_cross_source = client.post(
             "/api/v1/account/risk/config",
             headers=headers,
             json={
                 "pair": "EUR/USD",
-                "globalSignalLongThresholdPercent": 40,
-                "globalSignalShortThresholdPercent": 50,
+                "globalSignalCrossSource": "ema",
             },
         )
         invalid_tracking_duration = client.post(
@@ -3587,32 +3445,30 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
 
     assert default.json()["supertrendTimeframe"] == "H1"
     assert default.json()["globalSignalEnabled"] is False
-    assert default.json()["globalSignalMinZoneCandles"] == 15
+    assert default.json()["globalSignalCrossSource"] == "close"
     assert default.json()["globalSignalEntryMode"] == "trailing"
     assert default.json()["globalSignalEntryTrackingSeconds"] == 900
-    assert default.json()["globalSignalLongThresholdPercent"] == 55
-    assert default.json()["globalSignalShortThresholdPercent"] == 45
+    assert "globalSignalAuxiliaryTimeframe" not in default.json()
+    assert "globalSignalLongThresholdPercent" not in default.json()
+    assert "globalSignalShortThresholdPercent" not in default.json()
     assert "globalSignalRegimeTimeframe" not in default.json()
     assert "globalSignalEntryRetracementPips" not in default.json()
     assert saved.status_code == 200, saved.text
     assert saved.json()["supertrendTimeframe"] == "H12"
     assert saved.json()["globalSignalEnabled"] is True
     assert saved.json()["globalSignalPrimaryTimeframe"] == "M5"
-    assert saved.json()["globalSignalAuxiliaryTimeframe"] == "H4"
-    assert saved.json()["globalSignalLongThresholdPercent"] == 60
-    assert saved.json()["globalSignalShortThresholdPercent"] == 40
+    assert saved.json()["globalSignalCrossSource"] == "sma14"
     assert saved.json()["globalSignalExitMode"] == "signal"
     assert saved.json()["globalSignalEntryMode"] == "trailing"
     assert saved.json()["globalSignalEntryTrackingSeconds"] == 240
     assert "globalSignalEntryRetracementPips" not in saved.json()
     assert invalid_timeframe.status_code == 400
     assert invalid_global_timeframe.status_code == 400
-    assert invalid_ema_threshold.status_code == 400
+    assert invalid_cross_source.status_code == 400
     assert invalid_tracking_duration.status_code == 400
     assert reloaded.json()["supertrendTimeframe"] == "H12"
     assert reloaded.json()["globalSignalEnabled"] is True
-    assert reloaded.json()["globalSignalLongThresholdPercent"] == 60
-    assert reloaded.json()["globalSignalShortThresholdPercent"] == 40
+    assert reloaded.json()["globalSignalCrossSource"] == "sma14"
     assert reloaded.json()["globalSignalPrimaryTimeframe"] == "M5"
     assert reloaded.json()["globalSignalEntryMode"] == "trailing"
     assert reloaded.json()["globalSignalEntryTrackingSeconds"] == 240

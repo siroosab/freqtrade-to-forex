@@ -1,4 +1,4 @@
-"""Global, strategy-independent Supertrend signal rules."""
+"""Global, strategy-independent signal rules."""
 
 from __future__ import annotations
 
@@ -11,26 +11,20 @@ from typing import TypedDict
 import pandas as pd
 
 from freqtrade.forex.features import add_supertrend
-from freqtrade.forex.strategy_execution import freqtrade_timeframe
 from freqtrade.forex.supertrend_filter import (
     candle_end_time,
     validate_supertrend_timeframe,
 )
-from freqtrade.timeframe import timeframe_to_seconds
 
 
 GLOBAL_SIGNAL_DEFAULTS = {
     "globalSignalEnabled": False,
     "globalSignalPrimaryTimeframe": "M15",
-    "globalSignalAuxiliaryTimeframe": "H1",
-    "globalSignalLongThresholdPercent": 55.0,
-    "globalSignalShortThresholdPercent": 45.0,
+    "globalSignalCrossSource": "close",
     "globalSignalExitMode": "normal",
-    "globalSignalMinZoneCandles": 15,
     "globalSignalEntryMode": "trailing",
     "globalSignalEntryTrackingSeconds": 900,
 }
-GLOBAL_SIGNAL_MIN_ZONE_CANDLES = 1000
 GLOBAL_SIGNAL_MIN_ENTRY_TRACKING_SECONDS = 15
 GLOBAL_SIGNAL_MAX_ENTRY_TRACKING_SECONDS = 3600
 INVERSE_ENTRY_SUPERTREND_ATR_PERIOD = 10
@@ -44,36 +38,30 @@ INVERSE_ENTRY_TRACKING_ALGORITHM = "minute-supertrend-v2"
 class GlobalSignalSettings(TypedDict):
     enabled: bool
     primary_timeframe: str
-    auxiliary_timeframe: str
-    long_threshold_percent: float
-    short_threshold_percent: float
+    cross_source: str
     exit_mode: str
-    min_zone_candles: int
     entry_mode: str
     entry_tracking_seconds: int
+
+
+class GlobalSignalPoint(TypedDict):
+    time: str
+    endTime: str
+    side: str
+    sourceValue: str | None
+    emaClose: str | None
+    crossSide: str | None
+
+
+class GlobalSignalAnalysis(TypedDict):
+    currentSide: str
+    points: list[GlobalSignalPoint]
 
 
 class GlobalSignalTransition(TypedDict):
     index: int
     side: str
     previous_side: str
-
-
-def _timeframe_seconds(timeframe: str) -> int:
-    try:
-        return int(timeframe_to_seconds(freqtrade_timeframe(timeframe)))
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError(f"Unsupported Global Signal timeframe: {timeframe}") from exc
-
-
-def _threshold_percent(config: Mapping[str, object], key: str) -> float:
-    value = config.get(key, GLOBAL_SIGNAL_DEFAULTS[key])
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{key} must be a number between 0 and 100")
-    threshold = float(value)
-    if not math.isfinite(threshold) or not 0 <= threshold <= 100:
-        raise ValueError(f"{key} must be a number between 0 and 100")
-    return threshold
 
 
 def validate_global_signal_settings(
@@ -90,29 +78,18 @@ def validate_global_signal_settings(
                 GLOBAL_SIGNAL_DEFAULTS["globalSignalPrimaryTimeframe"],
             )
         )
-        auxiliary_timeframe = validate_supertrend_timeframe(
-            config.get(
-                "globalSignalAuxiliaryTimeframe",
-                GLOBAL_SIGNAL_DEFAULTS["globalSignalAuxiliaryTimeframe"],
-            )
-        )
     except ValueError as exc:
         raise ValueError(f"Global Signal {exc}") from exc
-    if _timeframe_seconds(auxiliary_timeframe) < _timeframe_seconds(primary_timeframe):
-        raise ValueError(
-            "Global Signal auxiliary timeframe must be equal to or higher than "
-            "the primary timeframe"
-        )
-
-    long_threshold_percent = _threshold_percent(
-        config, "globalSignalLongThresholdPercent"
+    cross_source = config.get(
+        "globalSignalCrossSource", GLOBAL_SIGNAL_DEFAULTS["globalSignalCrossSource"]
     )
-    short_threshold_percent = _threshold_percent(
-        config, "globalSignalShortThresholdPercent"
-    )
-    if long_threshold_percent <= short_threshold_percent:
+    if not isinstance(cross_source, str) or cross_source not in {
+        "close",
+        "sma7",
+        "sma14",
+    }:
         raise ValueError(
-            "Global Signal long threshold must be greater than the short threshold"
+            "globalSignalCrossSource must be close, sma7, or sma14"
         )
 
     exit_mode = config.get(
@@ -125,19 +102,6 @@ def validate_global_signal_settings(
     }:
         raise ValueError(
             "globalSignalExitMode must be normal, signal, or signal_trailing"
-        )
-
-    min_zone_candles = config.get(
-        "globalSignalMinZoneCandles",
-        GLOBAL_SIGNAL_DEFAULTS["globalSignalMinZoneCandles"],
-    )
-    if (
-        isinstance(min_zone_candles, bool)
-        or not isinstance(min_zone_candles, int)
-        or not 1 <= min_zone_candles <= GLOBAL_SIGNAL_MIN_ZONE_CANDLES
-    ):
-        raise ValueError(
-            "globalSignalMinZoneCandles must be an integer between 1 and 1000"
         )
 
     entry_mode = config.get(
@@ -164,11 +128,8 @@ def validate_global_signal_settings(
     return {
         "enabled": enabled,
         "primary_timeframe": primary_timeframe,
-        "auxiliary_timeframe": auxiliary_timeframe,
-        "long_threshold_percent": long_threshold_percent,
-        "short_threshold_percent": short_threshold_percent,
+        "cross_source": cross_source,
         "exit_mode": exit_mode,
-        "min_zone_candles": min_zone_candles,
         "entry_mode": entry_mode,
         "entry_tracking_seconds": entry_tracking_seconds,
     }
@@ -291,80 +252,95 @@ def global_signal_ema_close_series(
     return values
 
 
-def _ema_band_position(
-    raw_close: object,
-    raw_end_time: object,
-    ema_values: Sequence[tuple[datetime, Decimal, Decimal]],
-    daily_index: int,
-) -> tuple[float | None, int]:
-    try:
-        close = Decimal(str(raw_close))
-        end_time = _parse_utc_datetime(raw_end_time)
-    except (InvalidOperation, TypeError, ValueError) as exc:
-        raise ValueError("Global Signal primary candle data is invalid") from exc
-    if not close.is_finite() or close <= 0:
-        raise ValueError("Global Signal primary candle data is invalid")
-
-    while (
-        daily_index + 1 < len(ema_values)
-        and ema_values[daily_index + 1][0] <= end_time
-    ):
-        daily_index += 1
-    if daily_index < 6:
-        return None, daily_index
-    _, high_ema, low_ema = ema_values[daily_index]
-    width = high_ema - low_ema
-    if width <= 0:
-        return None, daily_index
-    position = (close - low_ema) * Decimal(100) / width
-    return float(min(Decimal(120), max(Decimal(-20), position))), daily_index
-
-
-def global_signal_ema_band_positions(
+def global_signal_ema_close_cross_analysis(
     primary_closes: Sequence[object],
-    primary_end_times: Sequence[object],
+    primary_candle_times: Sequence[object],
+    primary_timeframe: object,
     daily_candles: Sequence[Mapping[str, object]],
-) -> list[float | None]:
-    """Return each completed primary close's position in the completed D1 EMA band."""
-    if len(primary_closes) != len(primary_end_times):
+    cross_source: str,
+) -> GlobalSignalAnalysis:
+    if len(primary_closes) != len(primary_candle_times):
         raise ValueError(
             "Global Signal primary closes and times must have equal lengths"
         )
+    if not isinstance(cross_source, str) or cross_source not in {
+        "close",
+        "sma7",
+        "sma14",
+    }:
+        raise ValueError("Global Signal cross source must be close, sma7, or sma14")
 
-    ema_values = _daily_ema_series(_daily_ema_inputs(daily_candles))
-    positions: list[float | None] = []
-    daily_index = -1
-    for close, end_time in zip(primary_closes, primary_end_times, strict=True):
-        position, daily_index = _ema_band_position(
-            close,
-            end_time,
-            ema_values,
-            daily_index,
-        )
-        positions.append(position)
-    return positions
+    closes: list[Decimal] = []
+    for raw_close in primary_closes:
+        try:
+            close = Decimal(str(raw_close))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValueError("Global Signal primary candle data is invalid") from exc
+        if not close.is_finite() or close <= 0:
+            raise ValueError("Global Signal primary candle data is invalid")
+        closes.append(close)
 
-
-def global_signal_ema_gate_points(
-    positions: Sequence[float | None],
-    long_threshold_percent: float,
-    short_threshold_percent: float,
-) -> list[dict[str, str]]:
-    """Represent EMA-band-qualified directions in the existing signal gate shape."""
-    return [
-        {
-            "side": (
-                "LONG"
-                if position is not None and position > long_threshold_percent
-                else (
-                    "SHORT"
-                    if position is not None and position < short_threshold_percent
-                    else "NEUTRAL"
-                )
+    ema_close_values = global_signal_ema_close_series(
+        primary_candle_times,
+        primary_timeframe,
+        daily_candles,
+    )
+    sma_period = {"sma7": 7, "sma14": 14}.get(cross_source)
+    points: list[GlobalSignalPoint] = []
+    previous_relation: int | None = None
+    current_side = "NEUTRAL"
+    for index, (close, raw_time, ema_close) in enumerate(
+        zip(closes, primary_candle_times, ema_close_values, strict=True)
+    ):
+        source_value: Decimal | None = close
+        if sma_period is not None:
+            source_value = (
+                sum(closes[index - sma_period + 1:index + 1], Decimal(0))
+                / Decimal(sma_period)
+                if index + 1 >= sma_period
+                else None
             )
-        }
-        for position in positions
-    ]
+        try:
+            candle_time = _parse_utc_datetime(raw_time)
+            end_time = candle_end_time(raw_time, primary_timeframe)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Global Signal primary candle time is invalid") from exc
+
+        cross_side: str | None = None
+        if ema_close is None or source_value is None:
+            relation = None
+            current_side = "NEUTRAL"
+        else:
+            relation = (
+                1 if source_value > ema_close
+                else -1 if source_value < ema_close
+                else 0
+            )
+            if relation > 0:
+                current_side = "LONG"
+                if previous_relation is not None and previous_relation <= 0:
+                    cross_side = "LONG"
+            elif relation < 0:
+                current_side = "SHORT"
+                if previous_relation is not None and previous_relation >= 0:
+                    cross_side = "SHORT"
+            previous_relation = relation
+
+        if relation is None:
+            previous_relation = None
+        points.append({
+            "time": candle_time.isoformat(),
+            "endTime": end_time.isoformat(),
+            "side": current_side,
+            "sourceValue": format(source_value, "f") if source_value is not None else None,
+            "emaClose": format(ema_close, "f") if ema_close is not None else None,
+            "crossSide": cross_side,
+        })
+
+    return {
+        "currentSide": current_side,
+        "points": points,
+    }
 
 
 def _parse_utc_datetime(value: object) -> datetime:
@@ -788,6 +764,20 @@ def global_signal_transitions(
     previous_duration = 0
 
     for index, point in enumerate(points):
+        if "crossSide" in point:
+            cross_side = point.get("crossSide")
+            if isinstance(cross_side, str) and cross_side in {"LONG", "SHORT"}:
+                transitions.append({
+                    "index": index,
+                    "side": str(cross_side),
+                    "previous_side": "SHORT" if cross_side == "LONG" else "LONG",
+                })
+            side = point.get("side")
+            previous_side = (
+                side if isinstance(side, str) and side in {"LONG", "SHORT"} else None
+            )
+            previous_duration = 1 if previous_side is not None else 0
+            continue
         side = point.get("side")
         if not isinstance(side, str) or side not in {"LONG", "SHORT"}:
             previous_side = None

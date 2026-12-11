@@ -21,11 +21,8 @@ export type RiskConfig = {
   supertrendTimeframe: 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M'
   globalSignalEnabled: boolean
   globalSignalPrimaryTimeframe: RiskConfig['supertrendTimeframe']
-  globalSignalAuxiliaryTimeframe: RiskConfig['supertrendTimeframe']
-  globalSignalLongThresholdPercent: number
-  globalSignalShortThresholdPercent: number
+  globalSignalCrossSource: 'close' | 'sma7' | 'sma14'
   globalSignalExitMode: 'normal' | 'signal' | 'signal_trailing'
-  globalSignalMinZoneCandles: number
   globalSignalEntryMode: 'immediate' | 'trailing'
   globalSignalEntryTrackingSeconds: number
   stopLoss: string | null
@@ -45,11 +42,8 @@ export type RiskConfig = {
 export type GlobalSignalApplyInput = Pick<RiskConfig,
   | 'globalSignalEnabled'
   | 'globalSignalPrimaryTimeframe'
-  | 'globalSignalAuxiliaryTimeframe'
-  | 'globalSignalLongThresholdPercent'
-  | 'globalSignalShortThresholdPercent'
+  | 'globalSignalCrossSource'
   | 'globalSignalExitMode'
-  | 'globalSignalMinZoneCandles'
 > & { pair: string }
 export type GlobalSignalApplyResult = {
   pairCount: number

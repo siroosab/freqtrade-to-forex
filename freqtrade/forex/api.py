@@ -64,12 +64,10 @@ from freqtrade.forex.email_notifications import (
 )
 from freqtrade.forex.global_signal import (
     GLOBAL_SIGNAL_DEFAULTS,
-    global_signal_ema_band_positions,
     global_signal_ema_band_series,
+    global_signal_ema_close_cross_analysis,
     global_signal_ema_close_series,
-    global_signal_ema_gate_points,
     global_signal_history,
-    global_signal_transition_allowed_by_regime,
     global_signal_transitions,
     validate_global_signal_settings,
 )
@@ -137,9 +135,9 @@ from freqtrade.forex.trailing_manager import (
     PeakProtectionDecision,
     automatic_trailing_parameters,
     best_favorable_price,
+    emergency_stop_price,
     favorable_profit_pips,
     global_stop_loss_extension_price,
-    emergency_stop_price,
     near_peak_profit_protection,
     position_protection_update,
     trailing_direction_action,
@@ -1539,6 +1537,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 for saved_pair, config in saved_configs.items():
                     normalized_saved_pair = str(saved_pair).replace("_", "/").upper()
                     saved_config = dict(config)
+                    for obsolete_key in (
+                        "globalSignalAuxiliaryTimeframe",
+                        "globalSignalLongThresholdPercent",
+                        "globalSignalShortThresholdPercent",
+                        "globalSignalMinZoneCandles",
+                    ):
+                        saved_config.pop(obsolete_key, None)
                     if saved_config.get("trailingParameterMode") == "automatic":
                         legacy_automatic_trailing_mode_found = True
                     saved_config.pop("trailingParameterMode", None)
@@ -1564,46 +1569,32 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         saved_global_signal = validate_global_signal_settings(saved_config)
                     except ValueError as exc:
                         if str(exc) != (
-                            "Global Signal long threshold must be greater than "
-                            "the short threshold"
+                            "globalSignalCrossSource must be close, sma7, or sma14"
                         ):
                             raise HTTPException(
                                 status_code=500,
                                 detail=f"Persisted Global Signal settings are invalid: {exc}",
                             ) from exc
-                        saved_config.update({
-                            "globalSignalEnabled": False,
-                            "globalSignalLongThresholdPercent": GLOBAL_SIGNAL_DEFAULTS[
-                                "globalSignalLongThresholdPercent"
-                            ],
-                            "globalSignalShortThresholdPercent": GLOBAL_SIGNAL_DEFAULTS[
-                                "globalSignalShortThresholdPercent"
-                            ],
-                        })
+                        saved_config["globalSignalEnabled"] = False
+                        saved_config["globalSignalCrossSource"] = (
+                            GLOBAL_SIGNAL_DEFAULTS["globalSignalCrossSource"]
+                        )
                         RISK_CONFIG_RECOVERY_WARNINGS[normalized_saved_pair] = (
-                            "Saved Global Signal thresholds were invalid. Global Signal "
-                            "has been disabled and its thresholds reset to 55% / 45% in "
-                            "memory. Review the settings and save the Risk policy to "
-                            "persist the recovery."
+                            "Saved Global Signal cross source was invalid. Global Signal "
+                            "has been disabled and the source reset to Close in memory. "
+                            "Review the settings and save the Risk policy to persist recovery."
                         )
                         logger.warning(
-                            "Recovered invalid persisted Global Signal thresholds for %s; "
-                            "disabled Global Signal and reset thresholds to defaults",
+                            "Recovered invalid persisted Global Signal cross source for %s; "
+                            "disabled Global Signal and reset the source to Close",
                             normalized_saved_pair,
                         )
                         saved_global_signal = validate_global_signal_settings(saved_config)
                     saved_config.update({
                         "globalSignalEnabled": saved_global_signal["enabled"],
                         "globalSignalPrimaryTimeframe": saved_global_signal["primary_timeframe"],
-                        "globalSignalAuxiliaryTimeframe": saved_global_signal["auxiliary_timeframe"],
-                        "globalSignalLongThresholdPercent": saved_global_signal[
-                            "long_threshold_percent"
-                        ],
-                        "globalSignalShortThresholdPercent": saved_global_signal[
-                            "short_threshold_percent"
-                        ],
+                        "globalSignalCrossSource": saved_global_signal["cross_source"],
                         "globalSignalExitMode": saved_global_signal["exit_mode"],
-                        "globalSignalMinZoneCandles": saved_global_signal["min_zone_candles"],
                         "globalSignalEntryMode": saved_global_signal["entry_mode"],
                         "globalSignalEntryTrackingSeconds": saved_global_signal[
                             "entry_tracking_seconds"
@@ -1646,6 +1637,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         for key in tuple(config):
             if key.startswith("autoSide"):
                 config.pop(key)
+        for key in (
+            "globalSignalAuxiliaryTimeframe",
+            "globalSignalLongThresholdPercent",
+            "globalSignalShortThresholdPercent",
+            "globalSignalMinZoneCandles",
+        ):
+            config.pop(key, None)
         try:
             global_signal = validate_global_signal_settings(config)
         except ValueError as exc:
@@ -1656,15 +1654,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         config.update({
             "globalSignalEnabled": global_signal["enabled"],
             "globalSignalPrimaryTimeframe": global_signal["primary_timeframe"],
-            "globalSignalAuxiliaryTimeframe": global_signal["auxiliary_timeframe"],
-            "globalSignalLongThresholdPercent": global_signal[
-                "long_threshold_percent"
-            ],
-            "globalSignalShortThresholdPercent": global_signal[
-                "short_threshold_percent"
-            ],
+            "globalSignalCrossSource": global_signal["cross_source"],
             "globalSignalExitMode": global_signal["exit_mode"],
-            "globalSignalMinZoneCandles": global_signal["min_zone_candles"],
             "globalSignalEntryMode": global_signal["entry_mode"],
             "globalSignalEntryTrackingSeconds": global_signal[
                 "entry_tracking_seconds"
@@ -5153,11 +5144,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "supertrendTimeframe",
             "globalSignalEnabled",
             "globalSignalPrimaryTimeframe",
-            "globalSignalAuxiliaryTimeframe",
-            "globalSignalLongThresholdPercent",
-            "globalSignalShortThresholdPercent",
+            "globalSignalCrossSource",
             "globalSignalExitMode",
-            "globalSignalMinZoneCandles",
             "globalSignalEntryMode",
             "globalSignalEntryTrackingSeconds",
             "stopLoss",
@@ -5200,15 +5188,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         candidate.update({
             "globalSignalEnabled": global_signal["enabled"],
             "globalSignalPrimaryTimeframe": global_signal["primary_timeframe"],
-            "globalSignalAuxiliaryTimeframe": global_signal["auxiliary_timeframe"],
-            "globalSignalLongThresholdPercent": global_signal[
-                "long_threshold_percent"
-            ],
-            "globalSignalShortThresholdPercent": global_signal[
-                "short_threshold_percent"
-            ],
+            "globalSignalCrossSource": global_signal["cross_source"],
             "globalSignalExitMode": global_signal["exit_mode"],
-            "globalSignalMinZoneCandles": global_signal["min_zone_candles"],
             "globalSignalEntryMode": global_signal["entry_mode"],
             "globalSignalEntryTrackingSeconds": global_signal[
                 "entry_tracking_seconds"
@@ -5291,11 +5272,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         global_signal_fields = (
             "globalSignalEnabled",
             "globalSignalPrimaryTimeframe",
-            "globalSignalAuxiliaryTimeframe",
-            "globalSignalLongThresholdPercent",
-            "globalSignalShortThresholdPercent",
+            "globalSignalCrossSource",
             "globalSignalExitMode",
-            "globalSignalMinZoneCandles",
         )
         if not isinstance(payload.get("pair"), str) or any(
             field not in payload for field in global_signal_fields
@@ -5322,19 +5300,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "globalSignalPrimaryTimeframe": validated_global_signal[
                 "primary_timeframe"
             ],
-            "globalSignalAuxiliaryTimeframe": validated_global_signal[
-                "auxiliary_timeframe"
-            ],
-            "globalSignalLongThresholdPercent": validated_global_signal[
-                "long_threshold_percent"
-            ],
-            "globalSignalShortThresholdPercent": validated_global_signal[
-                "short_threshold_percent"
-            ],
+            "globalSignalCrossSource": validated_global_signal["cross_source"],
             "globalSignalExitMode": validated_global_signal["exit_mode"],
-            "globalSignalMinZoneCandles": validated_global_signal[
-                "min_zone_candles"
-            ],
         }
 
         risk_config_for_pair(source_pair)
@@ -6159,7 +6126,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         )
                 if global_signal_settings["enabled"]:
                     primary_timeframe = global_signal_settings["primary_timeframe"]
-                    auxiliary_timeframe = global_signal_settings["auxiliary_timeframe"]
                     primary_seconds = (
                         30 * 86400
                         if primary_timeframe == "M"
@@ -6168,9 +6134,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     global_primary_count = min(
                         max(
                             math.ceil(count * view_seconds / primary_seconds)
-                            + global_signal_settings["min_zone_candles"]
-                            + 2,
-                            global_signal_settings["min_zone_candles"] + 2,
+                            + 16,
+                            16,
                         ),
                         5000,
                     )
@@ -6187,28 +6152,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             status_code=503,
                             detail=f"No completed Global Signal candles returned for {normalized_pair}",
                         )
-                    global_auxiliary_count = min(
-                        required_supertrend_candle_count(
-                            primary_timeframe,
-                            auxiliary_timeframe,
-                            len(global_primary),
-                        ),
-                        5000,
-                    )
-                    global_auxiliary_raw = await client.get_candles(
-                        instrument_name,
-                        supertrend_granularity(auxiliary_timeframe),
-                        count=global_auxiliary_count,
-                    )
-                    global_auxiliary = df_from_raw_candles(
-                        [candle for candle in global_auxiliary_raw if candle.complete]
-                    )
-                    global_analysis = analyze_supertrend_filter(
-                        global_primary,
-                        global_auxiliary,
-                        primary_timeframe,
-                        auxiliary_timeframe,
-                    )
                     global_daily_span = (
                         pd.Timestamp(global_primary.iloc[-1]["date"])
                         - pd.Timestamp(global_primary.iloc[0]["date"])
@@ -6234,30 +6177,24 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             status_code=503,
                             detail=(
                                 "At least seven completed daily candles are required "
-                                f"for the Global Signal EMA band on {normalized_pair}"
+                                f"for Global Signal EMA Close on {normalized_pair}"
                             ),
                         )
                     try:
-                        ema_band_positions = global_signal_ema_band_positions(
-                            pd.to_numeric(
-                                global_primary["close"], errors="coerce"
-                            ).to_numpy(dtype=float).tolist(),
-                            [
-                                point["endTime"]
-                                for point in global_analysis["points"]
-                            ],
+                        global_analysis = global_signal_ema_close_cross_analysis(
+                            pd.to_numeric(global_primary["close"], errors="coerce")
+                            .to_numpy(dtype=float)
+                            .tolist(),
+                            global_primary["date"].tolist(),
+                            primary_timeframe,
                             global_daily.to_dict("records"),
+                            global_signal_settings["cross_source"],
                         )
                     except ValueError as exc:
                         raise HTTPException(
                             status_code=503,
-                            detail=f"Global Signal EMA band is unavailable: {exc}",
+                            detail=f"Global Signal EMA Close is unavailable: {exc}",
                         ) from exc
-                    global_regime_points = global_signal_ema_gate_points(
-                        ema_band_positions,
-                        global_signal_settings["long_threshold_percent"],
-                        global_signal_settings["short_threshold_percent"],
-                    )
                     if global_signal_settings["exit_mode"] in {
                         "signal",
                         "signal_trailing",
@@ -6267,15 +6204,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             pd.to_numeric(
                                 global_primary["close"], errors="coerce"
                             ).to_numpy(dtype=float).tolist(),
-                            global_signal_settings["min_zone_candles"],
-                            global_regime_points,
+                            1,
                             exit_mode=global_signal_settings["exit_mode"],
                         )
                         signals = []
                     else:
                         transitions = global_signal_transitions(
                             global_analysis["points"],
-                            global_signal_settings["min_zone_candles"],
+                            1,
                         )
                         global_markers = [
                             {
@@ -6298,10 +6234,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 ]["endTime"],
                             }
                             for transition in transitions
-                            if global_signal_transition_allowed_by_regime(
-                                transition,
-                                global_regime_points,
-                            )
                         ]
                         signals = [
                             item
@@ -12521,17 +12453,59 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     "enabled": False,
                     "source": "Pair Supertrend filter is not set to AUTO",
                 }
-            filter_timeframe = (
-                global_signal["auxiliary_timeframe"]
-                if global_enabled
-                else supertrend_filter_settings(risk)
-            )
-            primary_timeframe = (
-                global_signal["primary_timeframe"]
-                if global_enabled
-                else str(
-                    strategy_config_for_pair(normalize_pair(instrument_name))["timeframe"]
+            if global_enabled:
+                primary_timeframe = global_signal["primary_timeframe"]
+                primary = df_from_raw_candles(
+                    [
+                        candle
+                        for candle in await client.get_candles(
+                            instrument_name,
+                            supertrend_granularity(primary_timeframe),
+                            count=20,
+                        )
+                        if candle.complete
+                    ]
+                ).sort_values("date").reset_index(drop=True)
+                daily = df_from_raw_candles(
+                    [
+                        candle
+                        for candle in await client.get_candles(
+                            instrument_name,
+                            "D",
+                            count=70,
+                        )
+                        if candle.complete
+                    ]
+                ).sort_values("date").reset_index(drop=True)
+                if primary.empty or len(daily) < 7:
+                    raise HTTPException(
+                        status_code=503,
+                        detail=(
+                            "Completed Global Signal candles are unavailable for "
+                            f"{instrument_name}"
+                        ),
+                    )
+                analysis = global_signal_ema_close_cross_analysis(
+                    pd.to_numeric(primary["close"], errors="coerce")
+                    .to_numpy(dtype=float)
+                    .tolist(),
+                    primary["date"].tolist(),
+                    primary_timeframe,
+                    daily.to_dict("records"),
+                    global_signal["cross_source"],
                 )
+                app.state.trailing_direction_retry_after.pop(instrument_name, None)
+                return {
+                    "approvedSide": analysis["currentSide"],
+                    "isNeutral": analysis["currentSide"] == "NEUTRAL",
+                    "enabled": True,
+                    "crossSource": global_signal["cross_source"],
+                    "source": "Global Signal EMA Close position",
+                }
+
+            filter_timeframe = supertrend_filter_settings(risk)
+            primary_timeframe = str(
+                strategy_config_for_pair(normalize_pair(instrument_name))["timeframe"]
             )
             normalized_primary_timeframe = freqtrade_timeframe(primary_timeframe)
             primary = completed_candle_frame(
@@ -12566,11 +12540,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "enabled": True,
                 "supertrendTimeframe": filter_timeframe,
                 "currentSupertrend": analysis["currentSupertrend"],
-                "source": (
-                    "Global Signal Supertrend"
-                    if global_enabled
-                    else "Pair Supertrend filter"
-                ),
+                "source": "Pair Supertrend filter",
             }
 
         async def close_near_peak_profitable_trade(
