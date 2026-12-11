@@ -827,6 +827,27 @@ def _candles(direction: str) -> list[OandaCandle]:
     ]
 
 
+def _global_signal_candles(direction: str) -> list[OandaCandle]:
+    closes = (
+        [Decimal("1.0")] * 7 + [Decimal("1.1")] * 3
+        if direction == "long"
+        else [Decimal("1.1")] * 7 + [Decimal("1.0")] * 3
+    )
+    start = datetime(2026, 10, 3, 17, tzinfo=UTC)
+    return [
+        OandaCandle(
+            time=(start + timedelta(minutes=15 * index)).isoformat().replace("+00:00", "Z"),
+            complete=True,
+            open=value,
+            high=value,
+            low=value,
+            close=value,
+            volume=0,
+        )
+        for index, value in enumerate(closes)
+    ]
+
+
 def _executor(
     client: FakeOandaClient,
     *,
@@ -909,7 +930,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
     monkeypatch,
     scenario,
 ) -> None:
-    client = FakeOandaClient(_candles("long"))
+    client = FakeOandaClient(_global_signal_candles("long"))
     client.daily_candles = [
         replace(candle, high=Decimal("1.18"))
         for candle in client.daily_candles
@@ -957,7 +978,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
         "globalSignalExitMode": "normal",
-        "globalSignalCrossSource": "close",
+        "globalSignalCrossSource": "ema7",
         "globalSignalEntryMode": "trailing",
         "globalSignalEntryTrackingSeconds": 180,
     })
@@ -1107,7 +1128,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
 
 @pytest.mark.asyncio
 async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None:
-    client = FakeOandaClient(_candles("long"))
+    client = FakeOandaClient(_global_signal_candles("long"))
     client.daily_candles = [
         replace(candle, high=Decimal("1.18"))
         for candle in client.daily_candles
@@ -1119,7 +1140,7 @@ async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
         "globalSignalExitMode": "normal",
-        "globalSignalCrossSource": "close",
+        "globalSignalCrossSource": "ema7",
         "globalSignalEntryMode": "immediate",
     })
 
@@ -1210,7 +1231,7 @@ async def test_global_signal_exit_modes_close_or_trail_without_confusing_the_act
         "side": "BOTH",
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
-        "globalSignalCrossSource": "close",
+        "globalSignalCrossSource": "ema7",
         "globalSignalExitMode": exit_mode,
         "globalSignalEntryMode": "immediate",
     })
@@ -1228,10 +1249,10 @@ async def test_global_signal_exit_modes_close_or_trail_without_confusing_the_act
         OandaCandle(
             time=(base_time + timedelta(minutes=15 * index)).isoformat(),
             complete=True,
-            open=Decimal("1.1") if index == 19 else Decimal("1"),
-            high=Decimal("1.1") if index == 19 else Decimal("1"),
-            low=Decimal("1.1") if index == 19 else Decimal("1"),
-            close=Decimal("1.1") if index == 19 else Decimal("1"),
+            open=Decimal("1.1") if index >= 17 else Decimal("1"),
+            high=Decimal("1.1") if index >= 17 else Decimal("1"),
+            low=Decimal("1.1") if index >= 17 else Decimal("1"),
+            close=Decimal("1.1") if index >= 17 else Decimal("1"),
             volume=0,
         )
         for index in range(20)
@@ -3406,7 +3427,7 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
                 "supertrendTimeframe": "H12",
                 "globalSignalEnabled": True,
                 "globalSignalPrimaryTimeframe": "M5",
-                "globalSignalCrossSource": "sma14",
+                "globalSignalCrossSource": "ema57",
                 "globalSignalExitMode": "signal",
                 "globalSignalEntryMode": "trailing",
                 "globalSignalEntryTrackingSeconds": 240,
@@ -3445,7 +3466,7 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
 
     assert default.json()["supertrendTimeframe"] == "H1"
     assert default.json()["globalSignalEnabled"] is False
-    assert default.json()["globalSignalCrossSource"] == "close"
+    assert default.json()["globalSignalCrossSource"] == "ema7"
     assert default.json()["globalSignalEntryMode"] == "trailing"
     assert default.json()["globalSignalEntryTrackingSeconds"] == 900
     assert "globalSignalAuxiliaryTimeframe" not in default.json()
@@ -3457,7 +3478,7 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
     assert saved.json()["supertrendTimeframe"] == "H12"
     assert saved.json()["globalSignalEnabled"] is True
     assert saved.json()["globalSignalPrimaryTimeframe"] == "M5"
-    assert saved.json()["globalSignalCrossSource"] == "sma14"
+    assert saved.json()["globalSignalCrossSource"] == "ema57"
     assert saved.json()["globalSignalExitMode"] == "signal"
     assert saved.json()["globalSignalEntryMode"] == "trailing"
     assert saved.json()["globalSignalEntryTrackingSeconds"] == 240
@@ -3468,7 +3489,7 @@ def test_supertrend_filter_settings_default_save_and_validate(tmp_path, monkeypa
     assert invalid_tracking_duration.status_code == 400
     assert reloaded.json()["supertrendTimeframe"] == "H12"
     assert reloaded.json()["globalSignalEnabled"] is True
-    assert reloaded.json()["globalSignalCrossSource"] == "sma14"
+    assert reloaded.json()["globalSignalCrossSource"] == "ema57"
     assert reloaded.json()["globalSignalPrimaryTimeframe"] == "M5"
     assert reloaded.json()["globalSignalEntryMode"] == "trailing"
     assert reloaded.json()["globalSignalEntryTrackingSeconds"] == 240

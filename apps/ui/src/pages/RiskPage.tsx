@@ -394,7 +394,7 @@ export function RiskPage() {
     || pairConfig.globalSignalExitMode !== form.globalSignalExitMode
   ))
   const globalSignalSettingsValid = Boolean(form
-    && (!form.globalSignalEnabled || ['close', 'sma7', 'sma14'].includes(form.globalSignalCrossSource)))
+    && (!form.globalSignalEnabled || ['ema7', 'ema13', 'ema21', 'ema57'].includes(form.globalSignalCrossSource)))
   const trades = useMemo(
     () => (positionsQuery.data?.open ?? []).filter((trade) => normalizePair(trade.symbol) === normalizePair(selectedPair)),
     [selectedPair, positionsQuery.data?.open],
@@ -1349,7 +1349,7 @@ export function RiskPage() {
           <div className="global-signal-heading">
             <div>
               <strong>Global Signal</strong>
-              <small>Generate entries when the selected primary-timeframe series crosses daily EMA(7) Close.</small>
+              <small>Generate entries when the selected primary-timeframe EMA crosses daily EMA(7) Close.</small>
             </div>
             <label className={`global-signal-toggle${form.globalSignalEnabled ? ' is-enabled' : ''}`}>
               <input
@@ -1392,9 +1392,10 @@ export function RiskPage() {
                   value={form.globalSignalCrossSource}
                   onChange={(event) => update('globalSignalCrossSource', event.target.value as RiskConfig['globalSignalCrossSource'])}
                 >
-                  <option value="close">Close</option>
-                  <option value="sma7">SMA(7)</option>
-                  <option value="sma14">SMA(14)</option>
+                  <option value="ema7">EMA 7</option>
+                  <option value="ema13">EMA 13</option>
+                  <option value="ema21">EMA 21</option>
+                  <option value="ema57">EMA 57</option>
                 </select>
               </label>
               <label className="field-block">
@@ -1415,7 +1416,7 @@ export function RiskPage() {
               </label>
             </div>
             <p className="global-signal-rule">
-              LONG signals occur when the selected primary-timeframe series crosses above completed D1 EMA(7) Close; SHORT signals occur when it crosses below. SMA(7) and SMA(14) are calculated from primary-timeframe closes.
+              LONG signals occur when the selected EMA calculated from primary-timeframe closes crosses above completed D1 EMA(7) Close; SHORT signals occur when it crosses below.
               {form.globalSignalExitMode === 'signal'
                 ? ' Signal exits close only profitable positions; losing positions stay under current broker risk controls. '
                 : form.globalSignalExitMode === 'signal_trailing'

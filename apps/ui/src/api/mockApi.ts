@@ -21,7 +21,7 @@ export type RiskConfig = {
   supertrendTimeframe: 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M'
   globalSignalEnabled: boolean
   globalSignalPrimaryTimeframe: RiskConfig['supertrendTimeframe']
-  globalSignalCrossSource: 'close' | 'sma7' | 'sma14'
+  globalSignalCrossSource: 'ema7' | 'ema13' | 'ema21' | 'ema57'
   globalSignalExitMode: 'normal' | 'signal' | 'signal_trailing'
   globalSignalEntryMode: 'immediate' | 'trailing'
   globalSignalEntryTrackingSeconds: number

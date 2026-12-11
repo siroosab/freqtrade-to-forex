@@ -1852,7 +1852,7 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
 
     assert default.json()["trailingProfitBufferPips"] == "2"
     assert default.json()["supertrendTimeframe"] == "H1"
-    assert default.json()["globalSignalCrossSource"] == "close"
+    assert default.json()["globalSignalCrossSource"] == "ema7"
     assert "globalSignalAuxiliaryTimeframe" not in default.json()
     assert "globalSignalLongThresholdPercent" not in default.json()
     assert "globalSignalShortThresholdPercent" not in default.json()
@@ -1897,7 +1897,7 @@ def test_invalid_persisted_global_signal_cross_source_is_safely_recovered(
             json={
                 "pair": "EUR/USD",
                 "globalSignalEnabled": True,
-                "globalSignalCrossSource": "sma14",
+                "globalSignalCrossSource": "ema57",
             },
         )
         after_save = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
@@ -1905,7 +1905,7 @@ def test_invalid_persisted_global_signal_cross_source_is_safely_recovered(
     assert recovered.status_code == 200, recovered.text
     recovered_config = recovered.json()
     assert recovered_config["globalSignalEnabled"] is False
-    assert recovered_config["globalSignalCrossSource"] == "close"
+    assert recovered_config["globalSignalCrossSource"] == "ema7"
     assert recovered_config["maxExposure"] == "25"
     assert "disabled" in recovered_config["globalSignalConfigWarning"]
     assert persisted_before_save == original_config
@@ -1913,11 +1913,36 @@ def test_invalid_persisted_global_signal_cross_source_is_safely_recovered(
     assert saved.status_code == 200, saved.text
     assert after_save.status_code == 200, after_save.text
     assert after_save.json()["globalSignalEnabled"] is True
-    assert after_save.json()["globalSignalCrossSource"] == "sma14"
+    assert after_save.json()["globalSignalCrossSource"] == "ema57"
     assert "globalSignalConfigWarning" not in after_save.json()
     assert json.loads(risk_path.read_text(encoding="utf-8"))["EUR/USD"][
         "globalSignalCrossSource"
-    ] == "sma14"
+    ] == "ema57"
+
+
+def test_legacy_global_signal_cross_source_migrates_to_ema7(
+    tmp_path,
+    monkeypatch,
+):
+    risk_path = tmp_path / "risk-config.json"
+    original_config = {
+        "EUR/USD": {
+            "pair": "EUR/USD",
+            "globalSignalEnabled": True,
+            "globalSignalCrossSource": "sma14",
+        }
+    }
+    risk_path.write_text(json.dumps(original_config), encoding="utf-8")
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
+
+    with TestClient(create_app(tmp_path / "legacy-cross-source.sqlite")) as client:
+        migrated = client.get("/api/v1/account/risk/config?pair=EUR%2FUSD")
+
+    assert migrated.status_code == 200, migrated.text
+    assert migrated.json()["globalSignalEnabled"] is True
+    assert migrated.json()["globalSignalCrossSource"] == "ema7"
+    assert "changed to EMA 7" in migrated.json()["globalSignalConfigWarning"]
+    assert json.loads(risk_path.read_text(encoding="utf-8")) == original_config
 
 
 def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_settings(
@@ -1963,7 +1988,7 @@ def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_setting
     global_signal_settings = {
         "globalSignalEnabled": True,
         "globalSignalPrimaryTimeframe": "M30",
-        "globalSignalCrossSource": "sma7",
+        "globalSignalCrossSource": "ema13",
         "globalSignalExitMode": "signal",
     }
 
@@ -2374,7 +2399,7 @@ def test_global_signal_exit_modes_render_ema_close_cross_chart_markers(
             "EUR/USD": {
                 "globalSignalEnabled": True,
                 "globalSignalPrimaryTimeframe": "M5",
-                "globalSignalCrossSource": "close",
+                "globalSignalCrossSource": "ema7",
                 "globalSignalExitMode": exit_mode,
             }
         }),
@@ -2515,7 +2540,7 @@ def test_global_signal_exit_modes_render_ema_close_cross_chart_markers(
         assert "profitPercent" not in chart["signals"][1]
     assert candle_requests[0][1:] == ("M15", 30)
     assert candle_requests[1][1:] == ("M15", 30)
-    assert candle_requests[-2][1:] == ("M5", 106)
+    assert candle_requests[-2][1:] == ("M5", 98)
     assert candle_requests[-1][1] == "D"
     assert all(request[1] != "H1" for request in candle_requests)
 

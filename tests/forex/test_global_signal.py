@@ -192,7 +192,7 @@ def test_signal_trailing_exit_marks_activation_without_closing_or_profit() -> No
             "must be normal, signal, or signal_trailing",
         ),
         ({"globalSignalPrimaryTimeframe": "invalid"}, "timeframe"),
-        ({"globalSignalCrossSource": "ema"}, "close, sma7, or sma14"),
+        ({"globalSignalCrossSource": "ema"}, "ema7, ema13, ema21, or ema57"),
         (
             {"globalSignalExitMode": "unknown"},
             "must be normal, signal, or signal_trailing",
@@ -211,7 +211,7 @@ def test_global_signal_settings_have_safe_defaults() -> None:
     assert validate_global_signal_settings({}) == {
         "enabled": False,
         "primary_timeframe": "M15",
-        "cross_source": "close",
+        "cross_source": "ema7",
         "exit_mode": "normal",
         "entry_mode": "trailing",
         "entry_tracking_seconds": 900,
@@ -226,7 +226,7 @@ def test_global_signal_supports_five_minute_primary_timeframe() -> None:
     assert settings["primary_timeframe"] == "M5"
 
 
-@pytest.mark.parametrize("cross_source", ["close", "sma7", "sma14"])
+@pytest.mark.parametrize("cross_source", ["ema7", "ema13", "ema21", "ema57"])
 def test_global_signal_crosses_selected_primary_series_with_daily_ema_close(
     cross_source: str,
 ) -> None:
@@ -242,7 +242,7 @@ def test_global_signal_crosses_selected_primary_series_with_daily_ema_close(
         "close": 1000,
         "complete": False,
     })
-    closes = [90] * 20 + [110] * 20 + [90] * 20
+    closes = [90] * 100 + [110] * 100 + [90] * 100
     analysis = global_signal_ema_close_cross_analysis(
         closes,
         [
@@ -257,11 +257,15 @@ def test_global_signal_crosses_selected_primary_series_with_daily_ema_close(
     assert Decimal(analysis["points"][0]["emaClose"]) == Decimal(100)
     assert analysis["points"][0]["crossSide"] is None
     expected_crosses = {
-        "close": (20, 40),
-        "sma7": (23, 43),
-        "sma14": (27, 47),
+        "ema7": (102, 202),
+        "ema13": (104, 204),
+        "ema21": (107, 207),
+        "ema57": (119, 218),
     }
     long_index, short_index = expected_crosses[cross_source]
+    period = int(cross_source.removeprefix("ema"))
+    assert analysis["points"][period - 2]["sourceValue"] is None
+    assert analysis["points"][period - 1]["sourceValue"] is not None
     assert analysis["points"][long_index]["crossSide"] == "LONG"
     assert analysis["points"][short_index]["crossSide"] == "SHORT"
     assert sum(point["crossSide"] is not None for point in analysis["points"]) == 2

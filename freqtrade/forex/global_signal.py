@@ -20,10 +20,16 @@ from freqtrade.forex.supertrend_filter import (
 GLOBAL_SIGNAL_DEFAULTS = {
     "globalSignalEnabled": False,
     "globalSignalPrimaryTimeframe": "M15",
-    "globalSignalCrossSource": "close",
+    "globalSignalCrossSource": "ema7",
     "globalSignalExitMode": "normal",
     "globalSignalEntryMode": "trailing",
     "globalSignalEntryTrackingSeconds": 900,
+}
+GLOBAL_SIGNAL_CROSS_SOURCE_PERIODS = {
+    "ema7": 7,
+    "ema13": 13,
+    "ema21": 21,
+    "ema57": 57,
 }
 GLOBAL_SIGNAL_MIN_ENTRY_TRACKING_SECONDS = 15
 GLOBAL_SIGNAL_MAX_ENTRY_TRACKING_SECONDS = 3600
@@ -83,13 +89,12 @@ def validate_global_signal_settings(
     cross_source = config.get(
         "globalSignalCrossSource", GLOBAL_SIGNAL_DEFAULTS["globalSignalCrossSource"]
     )
-    if not isinstance(cross_source, str) or cross_source not in {
-        "close",
-        "sma7",
-        "sma14",
-    }:
+    if (
+        not isinstance(cross_source, str)
+        or cross_source not in GLOBAL_SIGNAL_CROSS_SOURCE_PERIODS
+    ):
         raise ValueError(
-            "globalSignalCrossSource must be close, sma7, or sma14"
+            "globalSignalCrossSource must be ema7, ema13, ema21, or ema57"
         )
 
     exit_mode = config.get(
@@ -263,12 +268,13 @@ def global_signal_ema_close_cross_analysis(
         raise ValueError(
             "Global Signal primary closes and times must have equal lengths"
         )
-    if not isinstance(cross_source, str) or cross_source not in {
-        "close",
-        "sma7",
-        "sma14",
-    }:
-        raise ValueError("Global Signal cross source must be close, sma7, or sma14")
+    if (
+        not isinstance(cross_source, str)
+        or cross_source not in GLOBAL_SIGNAL_CROSS_SOURCE_PERIODS
+    ):
+        raise ValueError(
+            "Global Signal cross source must be ema7, ema13, ema21, or ema57"
+        )
 
     closes: list[Decimal] = []
     for raw_close in primary_closes:
@@ -285,21 +291,28 @@ def global_signal_ema_close_cross_analysis(
         primary_timeframe,
         daily_candles,
     )
-    sma_period = {"sma7": 7, "sma14": 14}.get(cross_source)
+    ema_period = GLOBAL_SIGNAL_CROSS_SOURCE_PERIODS[cross_source]
+    alpha = Decimal(2) / Decimal(ema_period + 1)
+    ema_source_values: list[Decimal | None] = []
+    ema_source: Decimal | None = None
+    for index, close in enumerate(closes):
+        ema_source = (
+            close
+            if ema_source is None
+            else alpha * close + (Decimal(1) - alpha) * ema_source
+        )
+        ema_source_values.append(
+            ema_source if index + 1 >= ema_period else None
+        )
     points: list[GlobalSignalPoint] = []
     previous_relation: int | None = None
     current_side = "NEUTRAL"
-    for index, (close, raw_time, ema_close) in enumerate(
-        zip(closes, primary_candle_times, ema_close_values, strict=True)
+    for source_value, raw_time, ema_close in zip(
+        ema_source_values,
+        primary_candle_times,
+        ema_close_values,
+        strict=True,
     ):
-        source_value: Decimal | None = close
-        if sma_period is not None:
-            source_value = (
-                sum(closes[index - sma_period + 1:index + 1], Decimal(0))
-                / Decimal(sma_period)
-                if index + 1 >= sma_period
-                else None
-            )
         try:
             candle_time = _parse_utc_datetime(raw_time)
             end_time = candle_end_time(raw_time, primary_timeframe)

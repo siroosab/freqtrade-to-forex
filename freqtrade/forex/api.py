@@ -63,6 +63,7 @@ from freqtrade.forex.email_notifications import (
     validate_email_notification_settings,
 )
 from freqtrade.forex.global_signal import (
+    GLOBAL_SIGNAL_CROSS_SOURCE_PERIODS,
     GLOBAL_SIGNAL_DEFAULTS,
     global_signal_ema_band_series,
     global_signal_ema_close_cross_analysis,
@@ -1548,6 +1549,22 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         legacy_automatic_trailing_mode_found = True
                     saved_config.pop("trailingParameterMode", None)
                     saved_config.pop("trailingAutoEnabledAt", None)
+                    saved_cross_source = saved_config.get("globalSignalCrossSource")
+                    if isinstance(saved_cross_source, str) and saved_cross_source in {
+                        "close",
+                        "sma7",
+                        "sma14",
+                    }:
+                        saved_config["globalSignalCrossSource"] = "ema7"
+                        if saved_config.get("globalSignalEnabled") is True:
+                            RISK_CONFIG_RECOVERY_WARNINGS[normalized_saved_pair] = (
+                                "The legacy Global Signal cross source was changed to EMA 7. "
+                                "Review the new EMA source and save the Risk policy."
+                            )
+                            logger.warning(
+                                "Migrated legacy Global Signal cross source for %s to EMA 7",
+                                normalized_saved_pair,
+                            )
                     for key in tuple(saved_config):
                         if key.startswith("autoSide") or key in {
                             "smaFilterTimeframe",
@@ -1569,7 +1586,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         saved_global_signal = validate_global_signal_settings(saved_config)
                     except ValueError as exc:
                         if str(exc) != (
-                            "globalSignalCrossSource must be close, sma7, or sma14"
+                            "globalSignalCrossSource must be ema7, ema13, "
+                            "ema21, or ema57"
                         ):
                             raise HTTPException(
                                 status_code=500,
@@ -1581,12 +1599,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         )
                         RISK_CONFIG_RECOVERY_WARNINGS[normalized_saved_pair] = (
                             "Saved Global Signal cross source was invalid. Global Signal "
-                            "has been disabled and the source reset to Close in memory. "
+                            "has been disabled and the source reset to EMA 7 in memory. "
                             "Review the settings and save the Risk policy to persist recovery."
                         )
                         logger.warning(
                             "Recovered invalid persisted Global Signal cross source for %s; "
-                            "disabled Global Signal and reset the source to Close",
+                            "disabled Global Signal and reset the source to EMA 7",
                             normalized_saved_pair,
                         )
                         saved_global_signal = validate_global_signal_settings(saved_config)
@@ -6126,6 +6144,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         )
                 if global_signal_settings["enabled"]:
                     primary_timeframe = global_signal_settings["primary_timeframe"]
+                    cross_source_period = GLOBAL_SIGNAL_CROSS_SOURCE_PERIODS[
+                        global_signal_settings["cross_source"]
+                    ]
                     primary_seconds = (
                         30 * 86400
                         if primary_timeframe == "M"
@@ -6134,8 +6155,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     global_primary_count = min(
                         max(
                             math.ceil(count * view_seconds / primary_seconds)
-                            + 16,
-                            16,
+                            + cross_source_period
+                            + 1,
+                            cross_source_period + 1,
                         ),
                         5000,
                     )
@@ -12455,13 +12477,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 }
             if global_enabled:
                 primary_timeframe = global_signal["primary_timeframe"]
+                cross_source_period = GLOBAL_SIGNAL_CROSS_SOURCE_PERIODS[
+                    global_signal["cross_source"]
+                ]
                 primary = df_from_raw_candles(
                     [
                         candle
                         for candle in await client.get_candles(
                             instrument_name,
                             supertrend_granularity(primary_timeframe),
-                            count=20,
+                            count=cross_source_period + 1,
                         )
                         if candle.complete
                     ]
