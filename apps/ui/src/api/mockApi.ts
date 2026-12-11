@@ -1280,6 +1280,7 @@ export type GlobalSignalEmaBand = {
     time: string
     emaHigh: string | null
     emaLow: string | null
+    emaClose: string | null
   }>
 }
 

@@ -8,6 +8,7 @@ from freqtrade.forex.global_signal import (
     global_signal_active_transition,
     global_signal_ema_band_positions,
     global_signal_ema_band_series,
+    global_signal_ema_close_series,
     global_signal_ema_gate_points,
     global_signal_history,
     global_signal_regime_allows_side,
@@ -333,6 +334,31 @@ def test_global_signal_ema_band_series_tracks_completed_band_at_each_close() -> 
         (Decimal(110), Decimal(90)),
         (Decimal("112.5"), Decimal("87.5")),
     ]
+
+
+def test_global_signal_ema_close_series_uses_completed_daily_closes() -> None:
+    daily = [
+        {
+            "date": (datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=index)).isoformat(),
+            "close": 108 if index == 7 else 100,
+        }
+        for index in range(8)
+    ]
+    daily.append({
+        "date": "2026-01-09T00:00:00+00:00",
+        "close": 1000,
+        "complete": False,
+    })
+
+    assert global_signal_ema_close_series(
+        [
+            "2026-01-01T00:00:00Z",
+            "2026-01-07T00:00:00Z",
+            "2026-01-08T00:00:00Z",
+        ],
+        "D",
+        daily,
+    ) == [None, Decimal(100), Decimal(102)]
 
 
 def test_global_signal_ema_band_requires_seven_completed_daily_candles() -> None:

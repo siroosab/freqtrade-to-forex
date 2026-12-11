@@ -66,6 +66,7 @@ from freqtrade.forex.global_signal import (
     GLOBAL_SIGNAL_DEFAULTS,
     global_signal_ema_band_positions,
     global_signal_ema_band_series,
+    global_signal_ema_close_series,
     global_signal_ema_gate_points,
     global_signal_history,
     global_signal_transition_allowed_by_regime,
@@ -4838,6 +4839,18 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     for candle in daily_candles
                 ],
             )
+            ema_close_values = global_signal_ema_close_series(
+                [candle.time for candle in primary_candles],
+                primary_timeframe,
+                [
+                    {
+                        "time": candle.time,
+                        "close": candle.close,
+                        "complete": candle.complete,
+                    }
+                    for candle in daily_candles
+                ],
+            )
         except (OandaAPIError, OSError, InvalidOperation, ValueError) as exc:
             raise HTTPException(
                 status_code=503,
@@ -4852,8 +4865,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     "time": candle.time,
                     "emaHigh": str(band[0]) if band else None,
                     "emaLow": str(band[1]) if band else None,
+                    "emaClose": str(ema_close) if ema_close is not None else None,
                 }
-                for candle, band in zip(primary_candles, bands, strict=True)
+                for candle, band, ema_close in zip(
+                    primary_candles,
+                    bands,
+                    ema_close_values,
+                    strict=True,
+                )
             ],
         }
 

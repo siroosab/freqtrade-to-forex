@@ -252,6 +252,7 @@ def test_global_signal_ema_band_endpoint_uses_completed_execution_candles(
     assert result["points"][0]["emaHigh"] is None
     assert Decimal(result["points"][-1]["emaHigh"]) == Decimal("100.5")
     assert Decimal(result["points"][-1]["emaLow"]) == Decimal("99.5")
+    assert Decimal(result["points"][-1]["emaClose"]) == Decimal("100")
 
 
 def test_daily_volatility_mode_overrides_manual_stop_for_new_market_order(

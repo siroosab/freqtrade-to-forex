@@ -244,6 +244,53 @@ def global_signal_ema_band_series(
     return bands
 
 
+def global_signal_ema_close_series(
+    primary_candle_times: Sequence[object],
+    primary_timeframe: object,
+    daily_candles: Sequence[Mapping[str, object]],
+) -> list[Decimal | None]:
+    """Return display-only D1 EMA(7) close values available at each candle close."""
+    daily_values: list[tuple[datetime, Decimal]] = []
+    for candle in daily_candles:
+        if candle.get("complete") is False:
+            continue
+        raw_time = candle.get("date", candle.get("time"))
+        try:
+            candle_time = _parse_utc_datetime(raw_time)
+            close = Decimal(str(candle["close"]))
+        except (KeyError, InvalidOperation, TypeError, ValueError) as exc:
+            raise ValueError("Global Signal daily candle data is invalid") from exc
+        if not close.is_finite() or close <= 0:
+            raise ValueError("Global Signal daily candle data is invalid")
+        daily_values.append((candle_time, close))
+    daily_values.sort(key=lambda candle: candle[0])
+    if len(daily_values) < 7:
+        raise ValueError("At least seven completed daily candles are required")
+
+    alpha = Decimal(2) / Decimal(8)
+    ema_close = daily_values[0][1]
+    ema_values: list[tuple[datetime, Decimal]] = []
+    for index, (candle_time, close) in enumerate(daily_values):
+        if index:
+            ema_close = alpha * close + (Decimal(1) - alpha) * ema_close
+        ema_values.append((candle_time + timedelta(days=1), ema_close))
+
+    values: list[Decimal | None] = []
+    daily_index = -1
+    for raw_time in primary_candle_times:
+        try:
+            end_time = candle_end_time(raw_time, primary_timeframe)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Global Signal primary candle time is invalid") from exc
+        while (
+            daily_index + 1 < len(ema_values)
+            and ema_values[daily_index + 1][0] <= end_time
+        ):
+            daily_index += 1
+        values.append(ema_values[daily_index][1] if daily_index >= 6 else None)
+    return values
+
+
 def _ema_band_position(
     raw_close: object,
     raw_end_time: object,

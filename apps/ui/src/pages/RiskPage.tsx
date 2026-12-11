@@ -248,7 +248,7 @@ export function RiskPage() {
     queryFn: () => getMarketQuote(selectedPair),
     refetchInterval: 3000,
     retry: false,
-    enabled: Boolean(selectedPair),
+    enabled: Boolean(selectedPair && form?.globalSignalEnabled),
   })
   const riskStopPreviewQuery = useQuery({
     queryKey: ['risk-stop-preview', selectedPair, riskPreviewSide],
@@ -634,13 +634,11 @@ export function RiskPage() {
       }
     }) ?? []
   )
-  const dailyEmaBand = globalSignalEmaBandQuery.data?.points.map((point) => {
-    const emaHigh = point.emaHigh === null ? Number.NaN : Number(point.emaHigh)
-    const emaLow = point.emaLow === null ? Number.NaN : Number(point.emaLow)
+  const dailyEmaClose = globalSignalEmaBandQuery.data?.points.map((point) => {
+    const emaClose = point.emaClose === null ? Number.NaN : Number(point.emaClose)
     return {
       time: point.time,
-      emaHigh: Number.isFinite(emaHigh) ? emaHigh : null,
-      emaLow: Number.isFinite(emaLow) ? emaLow : null,
+      emaClose: Number.isFinite(emaClose) ? emaClose : null,
     }
   }) ?? []
   const globalSignalReferenceSeries = form?.globalSignalEnabled
@@ -1394,7 +1392,7 @@ export function RiskPage() {
           activePriceGuide={selection ?? undefined}
           priceGuides={priceGuides}
           referenceSeries={globalSignalReferenceSeries}
-          dailyEmaBand={dailyEmaBand}
+          dailyEmaClose={dailyEmaClose}
           supertrend={form
             ? {
               timeframe: analysisSupertrendTimeframe,
