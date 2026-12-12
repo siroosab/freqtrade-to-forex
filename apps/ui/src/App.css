@@ -4513,6 +4513,10 @@
 .chart-signal-marker.is-blocked { color: #fbbf24; opacity: 0.88; }
 .chart-signal-marker.is-blocked circle { stroke-dasharray: 2 2; }
 .chart-signal-marker.is-blocked rect { stroke-dasharray: 3 2; }
+.chart-signal-marker.is-ema-filtered { color: #fbbf24; }
+.chart-signal-confirmation-link { stroke: #facc15; stroke-width: 1.5; stroke-dasharray: 3 3; opacity: 0.8; }
+.chart-signal-confirmation-marker { fill: #facc15; stroke: #0f172a; stroke-width: 1.5; }
+.chart-signal-confirmation-label { fill: #fde68a; font-size: 8px; font-weight: 700; paint-order: stroke; stroke: #0f172a; stroke-width: 2px; }
 .chart-trade-marker { pointer-events: none; }
 .chart-trade-marker.is-exit text { font-weight: 700; }
 .chart-legend { gap: 8px; padding: 10px 0 3px; }

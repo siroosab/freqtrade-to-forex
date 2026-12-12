@@ -122,11 +122,16 @@ configurable **Extrema order** applies to both directions and defaults to 15
 maximum creates SHORT. A pivot is actionable only after that many later
 completed candles confirm it; the signal is timestamped at confirmation, not
 backdated for execution. Chart markers are displayed on the historical pivot
-for visual clarity and include the actual confirmation time in their tooltip.
+for visual clarity; a separate confirmation marker identifies the candle that
+made the pivot actionable. Both markers expose their time and price in the
+chart details.
 The inverse trailing entry history can recover a recent confirmed signal only
 within its configured wait window. Once tracking starts, its independent
 entry confirmation still uses ten valid completed M1 Supertrend candles.
-Daily EMA(7) Close remains a chart display and is not an entry condition.
+An entry is allowed only when the confirmation candle closes above the
+completed daily EMA(7) Close for LONG, or below it for SHORT; equality blocks
+the entry. The chart identifies entries blocked by this filter. It does not
+change reversal exits or loss-side trailing protection.
 Loss-side trailing waits for a confirmed Global Signal extremum opposite the
 open trade, while the existing broker stop remains in place; activation is
 limited to losses below 50 pips.

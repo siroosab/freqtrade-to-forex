@@ -1251,10 +1251,22 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
 
 
 @pytest.mark.asyncio
-async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("daily_close", "entry_expected"),
+    [("1.05", True), ("1.2", False)],
+)
+async def test_global_signal_replaces_strategy_entry_signal_with_daily_ema7_filter(
+    monkeypatch,
+    daily_close,
+    entry_expected,
+) -> None:
     client = FakeOandaClient(_global_signal_candles("long"))
     client.daily_candles = [
-        replace(candle, high=Decimal("1.18"))
+        replace(
+            candle,
+            high=Decimal("1.18"),
+            close=Decimal(daily_close),
+        )
         for candle in client.daily_candles
     ]
     executor = _executor(client)
@@ -1319,11 +1331,15 @@ async def test_global_signal_replaces_strategy_entry_signal(monkeypatch) -> None
         [],
     )
 
-    assert result["status"] == "filled"
-    assert executed["timeframe"] == "M15"
-    assert executed["signal"] is Signal.LONG
-    assert executed["side"] == "long"
-    assert executed["signal_source"] == "global"
+    if entry_expected:
+        assert result["status"] == "filled"
+        assert executed["timeframe"] == "M15"
+        assert executed["signal"] is Signal.LONG
+        assert executed["side"] == "long"
+        assert executed["signal_source"] == "global"
+    else:
+        assert result["signal"] == Signal.FLAT.value
+        assert executed == {}
 
 
 @pytest.mark.parametrize(

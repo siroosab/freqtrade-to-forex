@@ -2365,6 +2365,61 @@ def test_websocket_market_channel_connects():
         assert "instruments" in message["data"]
 
 
+def _assert_global_signal_chart_ema_filter(
+    chart,
+    filtered_response,
+    exit_mode,
+    expected_signal_types,
+    expected_pivots,
+    candles,
+):
+    expected_confirmation_times = [
+        (
+            pd.Timestamp(candles[index + 10].time)
+            + pd.Timedelta(minutes=5)
+        ).isoformat()
+        for index in expected_pivots
+    ]
+    assert [
+        pd.Timestamp(signal["confirmationTime"]).isoformat()
+        for signal in chart["signals"]
+    ] == expected_confirmation_times
+    assert [signal["confirmationPrice"] for signal in chart["signals"]] == [
+        1.01,
+        0.99,
+        1.01,
+    ]
+    assert [
+        Decimal(signal["ema7Value"])
+        for signal in chart["signals"]
+    ] == [Decimal("1.0")] * 3
+    assert [
+        signal["ema7Allowed"]
+        for signal in chart["signals"]
+        if signal["signalType"].startswith("entry_")
+    ] == [True] * sum(
+        signal_type.startswith("entry_")
+        for signal_type in expected_signal_types
+    )
+    if exit_mode == "normal":
+        assert filtered_response.status_code == 200, filtered_response.text
+        filtered_signals = filtered_response.json()["signals"]
+        assert [
+            signal.get("blockedReason")
+            for signal in filtered_signals
+        ] == ["ema7_position", None, "ema7_position"]
+        assert [signal["ema7Allowed"] for signal in filtered_signals] == [
+            False,
+            True,
+            False,
+        ]
+
+
+def _set_global_signal_daily_close(candles, close):
+    for candle in candles:
+        candle.close = close
+
+
 @pytest.mark.parametrize(
     ("exit_mode", "expected_signal_types", "expected_sides", "expected_pivots"),
     [
@@ -2415,6 +2470,14 @@ def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
     monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_config_path))
     monkeypatch.setenv("OANDA_CONFIG_PATH", str(tmp_path / "config.json"))
 
+    close_by_index = {
+        10: Decimal("0.9"),
+        20: Decimal("1.01"),
+        30: Decimal("1.1"),
+        40: Decimal("0.99"),
+        50: Decimal("0.9"),
+        60: Decimal("1.01"),
+    }
     candles = [
         SimpleNamespace(
             time=(datetime(2026, 10, 13, tzinfo=UTC) + timedelta(minutes=5 * index))
@@ -2424,9 +2487,7 @@ def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
             open=Decimal("1.0"),
             high=Decimal("1.1"),
             low=Decimal("0.9"),
-            close=Decimal(
-                "0.9" if index == 10 or index == 50 else "1.1" if index == 30 else "1.0"
-            ),
+            close=close_by_index.get(index, Decimal("1.0")),
             volume=100,
         )
         for index in range(62)
@@ -2526,6 +2587,10 @@ def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
         response = client.get(
             "/api/v1/orders/chart?pair=EUR%2FUSD&timeframe=M15&count=30"
         )
+        _set_global_signal_daily_close(daily_candles, Decimal("1.02"))
+        filtered_response = client.get(
+            "/api/v1/orders/chart?pair=EUR%2FUSD&timeframe=M15&count=31"
+        )
 
     assert response.status_code == 200, response.text
     chart = response.json()
@@ -2548,6 +2613,14 @@ def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
         for signal in chart["signals"]
     ] == expected_pivot_times
     assert [signal["price"] for signal in chart["signals"]] == [0.9, 1.1, 0.9]
+    _assert_global_signal_chart_ema_filter(
+        chart,
+        filtered_response,
+        exit_mode,
+        expected_signal_types,
+        expected_pivots,
+        candles,
+    )
     assert all(
         signal["signalTime"] > signal["pivotTime"]
         for signal in chart["signals"]

@@ -14,6 +14,11 @@ type ChartSignal = {
   time: string
   signalTime?: string
   pivotTime?: string | null
+  confirmationTime?: string | null
+  confirmationChartTime?: string | null
+  confirmationPrice?: number | null
+  ema7Value?: string | null
+  ema7Allowed?: boolean | null
   side: 'BUY' | 'SELL'
   price: number
   sourceTimeframe: string
@@ -21,7 +26,7 @@ type ChartSignal = {
   signalType: ChartSignalType
   repeat?: boolean
   profitPercent?: number
-  blockedReason?: 'open_position'
+  blockedReason?: 'open_position' | 'ema7_position'
 }
 
 function matchesSupertrendDirection(
@@ -298,6 +303,9 @@ export function ForexChart({
       ...overlaySeries.flatMap((indicator) => indicator.values.slice(visibleStartIndex, visibleEndIndex + 1).filter((value): value is number => value !== null && Number.isFinite(value))),
       ...visibleEntrySignals.map((signal) => signal.price),
       ...visibleExitSignals.map((signal) => signal.price),
+      ...visibleSignals
+        .map((signal) => signal.confirmationPrice)
+        .filter((price): price is number => typeof price === 'number' && Number.isFinite(price)),
       ...(visible.trades ? visibleTrades.map((trade) => trade.price).filter((price): price is number => typeof price === 'number') : []),
       ...referenceSeriesValues.flatMap(({ values }) => values
         .slice(visibleStartIndex, visibleEndIndex + 1)
@@ -329,10 +337,36 @@ export function ForexChart({
       })
       return nearestIndex
     }
+    const candleIndexAtOrBefore = (time: string) => {
+      const target = Date.parse(time)
+      let candidateIndex = -1
+      data.candles.forEach((candle, index) => {
+        if (Date.parse(candle.time) <= target) candidateIndex = index
+      })
+      return candidateIndex
+    }
     const signalMarkers = visibleSignals.map((signal) => {
       const index = data.candles.findIndex((candle) => candle.time === signal.time)
-      return index < 0 ? null : { ...signal, x: scaleX(index), y: scaleY(signal.price) }
-    }).filter(Boolean) as Array<ChartSignal & { x: number; y: number }>
+      const confirmationIndex = signal.confirmationChartTime
+        ? candleIndexAtOrBefore(signal.confirmationChartTime)
+        : -1
+      return index < 0
+        ? null
+        : {
+          ...signal,
+          x: scaleX(index),
+          y: scaleY(signal.price),
+          confirmationX: confirmationIndex < 0 ? null : scaleX(confirmationIndex),
+          confirmationY: confirmationIndex < 0 || signal.confirmationPrice == null
+            ? null
+            : scaleY(signal.confirmationPrice),
+        }
+    }).filter(Boolean) as Array<ChartSignal & {
+      x: number
+      y: number
+      confirmationX: number | null
+      confirmationY: number | null
+    }>
     const tradeMarkers = data.trades.map((trade) => {
       const time = trade.time ?? trade.createdAt
       if (!time || (trade.side !== 'BUY' && trade.side !== 'SELL')) return null
@@ -370,7 +404,10 @@ export function ForexChart({
     ? supertrend?.points.find((point) => Date.parse(point.time) === Date.parse(hoveredCandle.time))
     : undefined
   const hoveredSignal = hoveredCandle
-    ? data.signals.find((signal) => signal.time === hoveredCandle.time
+    ? data.signals.find((signal) => (
+      signal.time === hoveredCandle.time
+      || signal.confirmationChartTime === hoveredCandle.time
+    )
       && matchesSupertrendDirection(
         signal,
         filterOppositeSignals,
@@ -607,7 +644,8 @@ export function ForexChart({
             const isLong = signalType === 'entry_long'
               || signalType === 'exit_long'
               || signalType === 'trailing_exit_long'
-            const isBlocked = signal.blockedReason === 'open_position'
+            const isEmaFiltered = signal.blockedReason === 'ema7_position'
+            const isBlocked = Boolean(signal.blockedReason)
             if (isExit ? !visible[isLong ? 'exitLong' : 'exitShort'] : !visible[isLong ? 'buy' : 'sell']) return null
             const profitLabel = isExit
               && typeof signal.profitPercent === 'number'
@@ -616,7 +654,9 @@ export function ForexChart({
               : ''
             const label = isExit
               ? `${isTrailingExit ? 'TRAIL' : 'EXIT'} ${isLong ? 'LONG' : 'SHORT'}${profitLabel}`
-              : isBlocked
+              : isEmaFiltered
+                ? `EMA7 BLOCK ${isLong ? 'LONG' : 'SHORT'}`
+                : signal.blockedReason === 'open_position'
                 ? `WAIT ${isLong ? 'LONG' : 'SHORT'}`
                 : `${isLong ? 'BUY' : 'SELL'} ENTRY`
             const labelWidth = Math.max(isExit ? 68 : 72, label.length * 5.7 + 10)
@@ -624,7 +664,38 @@ export function ForexChart({
               ? signal.x - labelWidth - 11
               : signal.x + 11
             return (
-              <g key={`${signal.time}-${signalType}-${index}`} className={`chart-signal-marker ${isExit ? 'is-exit' : 'is-entry'} ${isLong ? 'is-long' : 'is-short'}${signal.repeat ? ' is-repeat' : ''}${isBlocked ? ' is-blocked' : ''}`}>
+              <g key={`${signal.time}-${signalType}-${index}`} className={`chart-signal-marker ${isExit ? 'is-exit' : 'is-entry'} ${isLong ? 'is-long' : 'is-short'}${signal.repeat ? ' is-repeat' : ''}${isBlocked ? ' is-blocked' : ''}${isEmaFiltered ? ' is-ema-filtered' : ''}`}>
+                {signal.confirmationX !== null
+                  && signal.confirmationX !== undefined
+                  && signal.confirmationY !== null
+                  && signal.confirmationY !== undefined && <>
+                    <line
+                      className="chart-signal-confirmation-link"
+                      x1={signal.x}
+                      y1={signal.y}
+                      x2={signal.confirmationX}
+                      y2={signal.confirmationY}
+                    />
+                    <polygon
+                      className="chart-signal-confirmation-marker"
+                      points={`${signal.confirmationX},${signal.confirmationY - 6} ${signal.confirmationX + 6},${signal.confirmationY} ${signal.confirmationX},${signal.confirmationY + 6} ${signal.confirmationX - 6},${signal.confirmationY}`}
+                    >
+                      <title>
+                        Confirmation candle · close {formatValue(signal.confirmationPrice)}
+                        {signal.ema7Value != null
+                          ? ` · Daily EMA(7) ${formatValue(Number(signal.ema7Value))}`
+                          : ''}
+                        {signalType.startsWith('entry_') && signal.ema7Allowed != null
+                          ? ` · EMA(7) filter ${signal.ema7Allowed ? 'allows' : 'blocks'} ${isLong ? 'LONG' : 'SHORT'}`
+                          : ''}
+                      </title>
+                    </polygon>
+                    <text
+                      className="chart-signal-confirmation-label"
+                      x={signal.confirmationX + 8}
+                      y={signal.confirmationY + 3}
+                    >CONFIRM</text>
+                  </>}
                 {isExit ? (
                   <polygon points={isLong
                     ? `${signal.x - 8},${signal.y - 7} ${signal.x + 8},${signal.y - 7} ${signal.x},${signal.y + 8}`
@@ -635,7 +706,7 @@ export function ForexChart({
                 )}
                 <rect x={labelX} y={signal.y - 10} width={labelWidth} height="18" rx="5" />
                 <text x={labelX + 5} y={signal.y + 3}>{label}</text>
-                <title>{isBlocked ? `${isLong ? 'Long' : 'Short'} signal not entered because a position is still open. ` : ''}{label}{signal.repeat ? ' (repeat: a position in this direction is already open, so no new trade)' : ''} · {signal.signalSource === 'global' ? 'Global Signal' : 'approved strategy'} {signal.sourceTimeframe}{signal.signalSource === 'global' && signal.pivotTime ? ` · pivot ${signal.pivotTime}; confirmed ${signal.signalTime ?? signal.time}` : ''}</title>
+                <title>{signal.blockedReason === 'open_position' ? `${isLong ? 'Long' : 'Short'} signal not entered because a position is still open. ` : signal.blockedReason === 'ema7_position' ? 'Entry blocked: confirmation close is on the wrong side of Daily EMA(7). ' : ''}{label}{signal.repeat ? ' (repeat: a position in this direction is already open, so no new trade)' : ''} · {signal.signalSource === 'global' ? 'Global Signal' : 'approved strategy'} {signal.sourceTimeframe}{signal.signalSource === 'global' && signal.pivotTime ? ` · pivot ${signal.pivotTime}; confirmed ${signal.confirmationTime ?? signal.signalTime ?? signal.time}; confirmation close ${formatValue(signal.confirmationPrice)}; Daily EMA(7) ${signal.ema7Value != null ? formatValue(Number(signal.ema7Value)) : 'unavailable'}` : ''}</title>
               </g>
             )
           })}
@@ -723,13 +794,18 @@ export function ForexChart({
             ))}
             {hoveredSignal && (
               <span className={hoveredSignal.side === 'BUY' ? 'tooltip-buy' : 'tooltip-sell'}>
-                {hoveredSignal.blockedReason === 'open_position'
+                {hoveredSignal.blockedReason === 'ema7_position'
+                  ? `EMA7 BLOCK ${hoveredSignal.signalType === 'entry_long' ? 'LONG' : 'SHORT'}`
+                  : hoveredSignal.blockedReason === 'open_position'
                   ? `WAIT ${hoveredSignal.signalType === 'entry_long' ? 'LONG' : 'SHORT'}`
                   : hoveredSignal.signalType?.startsWith('trailing_exit_')
                     ? `TRAILING ${hoveredSignal.signalType.endsWith('_long') ? 'LONG' : 'SHORT'} EXIT`
                     : hoveredSignal.signalType?.replace('_', ' ').toUpperCase() ?? `Strategy ${hoveredSignal.side}`}
                 {hoveredSignal.blockedReason === 'open_position' && ' · Not entered: a position is still open'}
+                {hoveredSignal.blockedReason === 'ema7_position' && ' · Confirmation close is on the wrong side of Daily EMA(7)'}
                 {' · '}{hoveredSignal.signalSource === 'global' ? 'Global Signal' : 'strategy'} {hoveredSignal.sourceTimeframe}
+                {hoveredSignal.confirmationPrice != null ? ` · confirmation close ${formatValue(hoveredSignal.confirmationPrice)}` : ''}
+                {hoveredSignal.ema7Value != null ? ` · Daily EMA(7) ${formatValue(Number(hoveredSignal.ema7Value))}` : ''}
                 {typeof hoveredSignal.profitPercent === 'number' ? ` · ${hoveredSignal.profitPercent > 0 ? '+' : ''}${hoveredSignal.profitPercent.toFixed(2)}%` : ''}
               </span>
             )}

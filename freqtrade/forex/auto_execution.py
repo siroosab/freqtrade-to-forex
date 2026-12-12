@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, ROUND_UP, Decimal, InvalidOperation
@@ -19,6 +20,8 @@ from freqtrade.forex.global_signal import (
     GlobalSignalTransition,
     advance_global_signal_entry_tracking,
     global_signal_active_transition,
+    global_signal_ema7_allows_side,
+    global_signal_ema_close_series,
     global_signal_extrema_analysis,
     global_signal_transitions,
     validate_global_signal_settings,
@@ -713,8 +716,6 @@ class OandaAutoStrategyExecutor:
                 points, 1
             )
             signal = Signal.FLAT
-            if active_global_transition is not None:
-                active_entry_transition = active_global_transition
         panel_stop_loss = risk.get("stopLoss")
         if (
             risk.get("stopLossSource") != "portfolio-daily-volatility"
@@ -768,7 +769,35 @@ class OandaAutoStrategyExecutor:
             )
             last_processed_time = self.global_signal_last_processed.get(instrument)
             points = global_analysis["points"]
-            for transition in global_signal_transitions(points, 1):
+            transitions = global_signal_transitions(points, 1)
+            primary_times = entry_candles["date"].tolist()
+            daily_span_seconds = (
+                (primary_times[-1] - primary_times[0]).total_seconds()
+                if len(primary_times) > 1
+                else 0
+            )
+            daily_count = min(
+                max(60, math.ceil(daily_span_seconds / 86400) + 60),
+                5000,
+            )
+            daily_frame = _candle_frame(
+                await self.client.get_candles(
+                    instrument,
+                    "D",
+                    count=daily_count,
+                )
+            )
+            try:
+                daily_ema_values = global_signal_ema_close_series(
+                    primary_times,
+                    entry_timeframe,
+                    daily_frame[["date", "close"]].to_dict("records"),
+                )
+            except ValueError as exc:
+                raise AutoExecutionError(
+                    f"Global Signal Daily EMA(7) filter is unavailable for {pair}: {exc}"
+                ) from exc
+            for transition in transitions:
                 transition_point = points[transition["index"]]
                 transition_start = pd.Timestamp(transition_point["time"])
                 transition_end = pd.Timestamp(transition_point["endTime"])
@@ -776,11 +805,31 @@ class OandaAutoStrategyExecutor:
                     quote_time - transition_end.tz_convert("UTC")
                 ).total_seconds()
                 if (
-                    (last_processed_time is not None
-                     and transition_start <= pd.Timestamp(last_processed_time))
-                    or transition["side"] != global_analysis["currentSide"]
+                    transition["side"] != global_analysis["currentSide"]
                     or age_seconds < 0
                     or age_seconds > global_settings["entry_tracking_seconds"]
+                ):
+                    continue
+                try:
+                    ema_allows_transition = global_signal_ema7_allows_side(
+                        transition_point["close"],
+                        daily_ema_values[transition["index"]],
+                        str(transition["side"]),
+                    )
+                except ValueError as exc:
+                    raise AutoExecutionError(
+                        f"Global Signal Daily EMA(7) filter is unavailable for {pair}: {exc}"
+                    ) from exc
+                if not ema_allows_transition:
+                    continue
+                if (
+                    active_global_transition is not None
+                    and transition["index"] == active_global_transition["index"]
+                ):
+                    active_entry_transition = transition
+                if (
+                    last_processed_time is not None
+                    and transition_start <= pd.Timestamp(last_processed_time)
                 ):
                     continue
                 recoverable_global_transition = transition

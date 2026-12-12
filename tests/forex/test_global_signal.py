@@ -6,6 +6,8 @@ import pytest
 from freqtrade.forex.global_signal import (
     advance_global_signal_entry_tracking,
     global_signal_active_transition,
+    global_signal_ema7_allows_side,
+    global_signal_ema7_position,
     global_signal_ema_band_series,
     global_signal_ema_close_series,
     global_signal_extrema_analysis,
@@ -229,6 +231,42 @@ def test_global_signal_supports_five_minute_primary_timeframe() -> None:
     )
 
     assert settings["primary_timeframe"] == "M5"
+
+
+def test_daily_ema7_filter_allows_only_matching_side() -> None:
+    assert global_signal_ema7_position("1.2", "1.1") == "LONG"
+    assert global_signal_ema7_position("1.0", "1.1") == "SHORT"
+    assert global_signal_ema7_position("1.1", "1.1") == "NEUTRAL"
+    assert global_signal_ema7_allows_side("1.2", "1.1", "LONG")
+    assert not global_signal_ema7_allows_side("1.2", "1.1", "SHORT")
+    assert global_signal_ema7_allows_side("1.0", "1.1", "SHORT")
+    assert not global_signal_ema7_allows_side("1.1", "1.1", "LONG")
+
+
+def test_daily_ema7_filter_does_not_suppress_protective_reversal_exit() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    closes = [110] * 10 + [90] + [110] * 10 + [120] + [100] * 10
+    times = [
+        (start + timedelta(hours=index)).isoformat()
+        for index in range(len(closes))
+    ]
+    analysis = global_signal_extrema_analysis(closes, times, "H1", order=10)
+    filter_points = [{"side": "LONG"} for _ in analysis["points"]]
+
+    markers = global_signal_history(
+        analysis["points"],
+        [float(close) for close in closes],
+        1,
+        exit_mode="signal_trailing",
+        entry_filter_points=filter_points,
+    )
+
+    assert [marker["signalType"] for marker in markers] == [
+        "entry_long",
+        "trailing_exit_long",
+    ]
+    assert markers[0]["pivotTime"] == times[10]
+    assert markers[0]["confirmationTime"] == analysis["points"][20]["endTime"]
 
 
 def test_global_signal_extrema_use_minimum_for_long_and_maximum_for_short() -> None:

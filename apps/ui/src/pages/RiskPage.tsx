@@ -1422,7 +1422,7 @@ export function RiskPage() {
               </label>
             </div>
             <p className="global-signal-rule">
-              A strict local close minimum creates LONG and a strict local maximum creates SHORT. A pivot is actionable only after the configured number of later primary-timeframe candles complete; entry and exit decisions use that confirmation time, not the historical pivot price. Chart markers are drawn on the pivot candle for clarity and show the later confirmation time in their tooltip.
+              A strict local close minimum creates LONG and a strict local maximum creates SHORT. A pivot is actionable only after the configured number of later primary-timeframe candles complete; entry and exit decisions use that confirmation time, not the historical pivot price. New LONG entries require the confirmation candle close above Daily EMA(7); SHORT entries require it below. Equality blocks both. Green/orange markers show the pivot; the yellow diamond and dashed connector show the later confirmation candle. Reversal exits and protective trailing are not blocked by this entry filter.
               {form.globalSignalExitMode === 'signal'
                 ? ' An opposite confirmed extremum closes only profitable positions; losing positions remain under the fixed broker stop. '
                 : form.globalSignalExitMode === 'signal_trailing'

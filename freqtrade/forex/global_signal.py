@@ -266,6 +266,38 @@ def global_signal_ema_close_series(
     return values
 
 
+def global_signal_ema7_position(close_price: object, ema7_close: object | None) -> str:
+    if ema7_close is None:
+        raise ValueError("Completed daily EMA(7) is unavailable for the signal candle")
+    try:
+        close = Decimal(str(close_price))
+        ema = Decimal(str(ema7_close))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError("Global Signal EMA(7) filter data is invalid") from exc
+    if (
+        not close.is_finite()
+        or close <= 0
+        or not ema.is_finite()
+        or ema <= 0
+    ):
+        raise ValueError("Global Signal EMA(7) filter data is invalid")
+    if close > ema:
+        return "LONG"
+    if close < ema:
+        return "SHORT"
+    return "NEUTRAL"
+
+
+def global_signal_ema7_allows_side(
+    close_price: object,
+    ema7_close: object | None,
+    side: str,
+) -> bool:
+    if side not in {"LONG", "SHORT"}:
+        raise ValueError("Global Signal EMA(7) filter side must be LONG or SHORT")
+    return global_signal_ema7_position(close_price, ema7_close) == side
+
+
 def global_signal_extrema_analysis(
     primary_closes: Sequence[object],
     primary_candle_times: Sequence[object],
@@ -924,6 +956,7 @@ def global_signal_history(
     min_zone_candles: int,
     regime_points: Sequence[Mapping[str, object]] | None = None,
     exit_mode: str = "signal",
+    entry_filter_points: Sequence[Mapping[str, object]] | None = None,
 ) -> list[dict[str, object]]:
     """Simulate Global Signal entries and exits for chart history."""
     if exit_mode not in {"signal", "signal_trailing"}:
@@ -964,6 +997,12 @@ def global_signal_history(
         if isinstance(pivot_time, str) and isinstance(pivot_price, str):
             marker["pivotTime"] = pivot_time
             marker["pivotPrice"] = pivot_price
+            confirmation_time = pivot_point.get("endTime")
+            confirmation_price = pivot_point.get("close")
+            if isinstance(confirmation_time, str):
+                marker["confirmationTime"] = confirmation_time
+            if isinstance(confirmation_price, str):
+                marker["confirmationPrice"] = confirmation_price
         markers.append(marker)
 
     for index, point in enumerate(points):
@@ -1020,6 +1059,22 @@ def global_signal_history(
 
         if transition is not None and open_side is None:
             if pending_side is not None:
+                if not global_signal_regime_allows_side(
+                    entry_filter_points,
+                    transition["side"],
+                    transition["index"],
+                ):
+                    add_marker(
+                        index,
+                        transition["side"],
+                        f"entry_{transition['side'].lower()}",
+                        price,
+                        blockedReason="ema7_position",
+                    )
+                    pending_side = None
+                    pending_index = None
+                    pending_pivot_index = None
+                    continue
                 if global_signal_transition_allowed_by_regime(
                     transition,
                     regime_points,
@@ -1030,6 +1085,19 @@ def global_signal_history(
                     pending_side = None
                     pending_index = None
                     pending_pivot_index = None
+                continue
+            if not global_signal_regime_allows_side(
+                entry_filter_points,
+                transition["side"],
+                transition["index"],
+            ):
+                add_marker(
+                    index,
+                    transition["side"],
+                    f"entry_{transition['side'].lower()}",
+                    price,
+                    blockedReason="ema7_position",
+                )
                 continue
             if not global_signal_transition_allowed_by_regime(
                 transition,

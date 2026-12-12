@@ -65,6 +65,8 @@ from freqtrade.forex.email_notifications import (
 from freqtrade.forex.global_signal import (
     GLOBAL_SIGNAL_DEFAULTS,
     GLOBAL_SIGNAL_HISTORY_CANDLES,
+    global_signal_ema7_allows_side,
+    global_signal_ema7_position,
     global_signal_ema_band_series,
     global_signal_ema_close_series,
     global_signal_extrema_analysis,
@@ -6150,6 +6152,61 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             status_code=503,
                             detail=f"Global Signal extrema analysis is unavailable: {exc}",
                         ) from exc
+                    global_primary_times = global_primary["date"].tolist()
+                    primary_span_seconds = (
+                        (
+                            global_primary_times[-1] - global_primary_times[0]
+                        ).total_seconds()
+                        if len(global_primary_times) > 1
+                        else 0
+                    )
+                    daily_count = min(
+                        max(60, math.ceil(primary_span_seconds / 86400) + 60),
+                        5000,
+                    )
+                    global_daily_raw = await client.get_candles(
+                        instrument_name,
+                        "D",
+                        count=daily_count,
+                    )
+                    try:
+                        daily_ema_values = global_signal_ema_close_series(
+                            global_primary_times,
+                            primary_timeframe,
+                            [
+                                {
+                                    "time": candle.time,
+                                    "close": candle.close,
+                                    "complete": candle.complete,
+                                }
+                                for candle in global_daily_raw
+                            ],
+                        )
+                        entry_filter_points = [
+                            {
+                                "side": global_signal_ema7_position(
+                                    point["close"],
+                                    ema_value,
+                                )
+                            }
+                            for point, ema_value in zip(
+                                global_analysis["points"],
+                                daily_ema_values,
+                                strict=True,
+                            )
+                        ]
+                    except ValueError as exc:
+                        raise HTTPException(
+                            status_code=503,
+                            detail=(
+                                "Global Signal Daily EMA(7) filter is unavailable: "
+                                f"{exc}"
+                            ),
+                        ) from exc
+                    global_point_index_by_end_time = {
+                        point["endTime"]: index
+                        for index, point in enumerate(global_analysis["points"])
+                    }
                     if global_signal_settings["exit_mode"] in {
                         "signal",
                         "signal_trailing",
@@ -6161,6 +6218,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             ).to_numpy(dtype=float).tolist(),
                             1,
                             exit_mode=global_signal_settings["exit_mode"],
+                            entry_filter_points=entry_filter_points,
                         )
                         signals = []
                     else:
@@ -6177,6 +6235,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 "pivotPrice": global_analysis["points"][
                                     transition["index"]
                                 ]["pivotPrice"],
+                                "confirmationTime": global_analysis["points"][
+                                    transition["index"]
+                                ]["endTime"],
+                                "confirmationPrice": global_analysis["points"][
+                                    transition["index"]
+                                ]["close"],
                                 "side": (
                                     "BUY"
                                     if transition["side"] == "LONG"
@@ -6193,6 +6257,14 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 "signalTime": global_analysis["points"][
                                     transition["index"]
                                 ]["endTime"],
+                                **(
+                                    {}
+                                    if entry_filter_points[transition["index"]][
+                                        "side"
+                                    ]
+                                    == transition["side"]
+                                    else {"blockedReason": "ema7_position"}
+                                ),
                             }
                             for transition in transitions
                         ]
@@ -6219,6 +6291,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         else:
                             signal_time = signal_time.tz_convert("UTC")
                         raw_pivot_time = marker.get("pivotTime")
+                        raw_confirmation_time = marker.get(
+                            "confirmationTime",
+                            global_analysis["points"][marker_index]["endTime"],
+                        )
+                        confirmation_time = pd.Timestamp(raw_confirmation_time)
+                        if confirmation_time.tzinfo is None:
+                            confirmation_time = confirmation_time.tz_localize("UTC")
+                        else:
+                            confirmation_time = confirmation_time.tz_convert("UTC")
                         marker_time = pd.Timestamp(
                             raw_pivot_time
                             if isinstance(raw_pivot_time, str)
@@ -6238,9 +6319,53 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         )
                         if chart_position < 0:
                             continue
+                        confirmation_index = global_point_index_by_end_time.get(
+                            str(raw_confirmation_time),
+                            marker_index,
+                        )
+                        confirmation_point = global_analysis["points"][
+                            confirmation_index
+                        ]
+                        confirmation_chart_position = (
+                            pd.to_datetime(view_times, utc=True).searchsorted(
+                                confirmation_time,
+                                side="right",
+                            )
+                            - 1
+                        )
                         signal_data = {
                             "time": view_times[chart_position],
                             "signalTime": signal_time.isoformat(),
+                            "confirmationTime": str(raw_confirmation_time),
+                            "confirmationPrice": float(
+                                marker.get(
+                                    "confirmationPrice",
+                                    confirmation_point["close"],
+                                )
+                            ),
+                            "ema7Value": (
+                                str(daily_ema_values[confirmation_index])
+                                if daily_ema_values[confirmation_index] is not None
+                                else None
+                            ),
+                            "ema7Allowed": (
+                                global_signal_ema7_allows_side(
+                                    confirmation_point["close"],
+                                    daily_ema_values[confirmation_index],
+                                    (
+                                        "LONG"
+                                        if marker["side"] == "BUY"
+                                        else "SHORT"
+                                    ),
+                                )
+                                if marker["signalType"].startswith("entry_")
+                                else None
+                            ),
+                            "confirmationChartTime": (
+                                view_times[confirmation_chart_position]
+                                if 0 <= confirmation_chart_position < len(view_times)
+                                else None
+                            ),
                             "pivotTime": (
                                 raw_pivot_time
                                 if isinstance(raw_pivot_time, str)
