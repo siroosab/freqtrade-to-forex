@@ -189,6 +189,7 @@ def test_signal_trailing_exit_marks_activation_without_closing_or_profit() -> No
     ("override", "message"),
     [
         ({"globalSignalEnabled": 1}, "must be a boolean"),
+        ({"globalSignalEma7FilterEnabled": 1}, "must be a boolean"),
         ({"globalSignalExtremaOrder": 0}, "integer between 1 and 100"),
         ({"globalSignalExtremaOrder": 101}, "integer between 1 and 100"),
         ({"globalSignalExtremaOrder": True}, "integer between 1 and 100"),
@@ -214,6 +215,7 @@ def test_global_signal_settings_reject_invalid_values(override, message) -> None
 def test_global_signal_settings_have_safe_defaults() -> None:
     assert validate_global_signal_settings({}) == {
         "enabled": False,
+        "ema7_filter_enabled": True,
         "primary_timeframe": "M15",
         "extrema_order": 15,
         "exit_mode": "normal",
@@ -223,6 +225,9 @@ def test_global_signal_settings_have_safe_defaults() -> None:
     assert validate_global_signal_settings(
         {"globalSignalExtremaOrder": 10}
     )["extrema_order"] == 10
+    assert validate_global_signal_settings(
+        {"globalSignalEma7FilterEnabled": False}
+    )["ema7_filter_enabled"] is False
 
 
 def test_global_signal_supports_five_minute_primary_timeframe() -> None:
@@ -266,7 +271,7 @@ def test_daily_ema7_filter_does_not_suppress_protective_reversal_exit() -> None:
         "trailing_exit_long",
     ]
     assert markers[0]["pivotTime"] == times[10]
-    assert markers[0]["confirmationTime"] == analysis["points"][20]["endTime"]
+    assert markers[0]["confirmationTime"] == analysis["points"][15]["endTime"]
 
 
 def test_global_signal_extrema_use_minimum_for_long_and_maximum_for_short() -> None:
@@ -280,30 +285,45 @@ def test_global_signal_extrema_use_minimum_for_long_and_maximum_for_short() -> N
 
     analysis = global_signal_extrema_analysis(closes, times, "H1", order=order)
 
-    assert analysis["points"][19]["extremumSide"] is None
-    assert analysis["points"][20]["extremumSide"] == "LONG"
-    assert analysis["points"][20]["pivotTime"] == times[10]
-    assert analysis["points"][20]["pivotPrice"] == "90"
-    assert analysis["points"][20]["confirmedAt"] == analysis["points"][20]["endTime"]
-    assert analysis["points"][30]["extremumSide"] is None
-    assert analysis["points"][31]["extremumSide"] == "SHORT"
-    assert analysis["points"][31]["pivotTime"] == times[21]
-    assert analysis["points"][31]["pivotPrice"] == "110"
+    assert analysis["points"][14]["extremumSide"] is None
+    assert analysis["points"][15]["extremumSide"] == "LONG"
+    assert analysis["points"][15]["pivotTime"] == times[10]
+    assert analysis["points"][15]["pivotPrice"] == "90"
+    assert analysis["points"][15]["confirmedAt"] == analysis["points"][15]["endTime"]
+    assert analysis["points"][25]["extremumSide"] is None
+    assert analysis["points"][26]["extremumSide"] == "SHORT"
+    assert analysis["points"][26]["pivotTime"] == times[21]
+    assert analysis["points"][26]["pivotPrice"] == "110"
     assert analysis["currentSide"] == "SHORT"
 
 
-def test_global_signal_default_extrema_order_confirms_after_fifteen_candles() -> None:
+def test_global_signal_order_ten_confirms_after_five_candles() -> None:
     start = datetime(2026, 1, 1, tzinfo=UTC)
-    closes = [100] * 15 + [90] + [100] * 15
+    order = 10
+    closes = [100] * order + [90] + [100] * 5
     times = [
         (start + timedelta(hours=index)).isoformat()
         for index in range(len(closes))
     ]
 
-    analysis = global_signal_extrema_analysis(closes, times, "H1")
+    analysis = global_signal_extrema_analysis(closes, times, "H1", order=order)
 
-    assert analysis["points"][29]["extremumSide"] is None
-    assert analysis["points"][30]["extremumSide"] == "LONG"
+    assert analysis["points"][14]["extremumSide"] is None
+    assert analysis["points"][15]["extremumSide"] == "LONG"
+
+
+def test_odd_extrema_order_rounds_confirmation_candles_up() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    closes = [100] * 15 + [90] + [100] * 8
+    times = [
+        (start + timedelta(hours=index)).isoformat()
+        for index in range(len(closes))
+    ]
+
+    analysis = global_signal_extrema_analysis(closes, times, "H1", order=15)
+
+    assert analysis["points"][22]["extremumSide"] is None
+    assert analysis["points"][23]["extremumSide"] == "LONG"
 
 
 def test_larger_extrema_order_only_keeps_or_removes_confirmed_pivots() -> None:
@@ -342,7 +362,7 @@ def test_global_signal_records_repeated_same_direction_extrema() -> None:
     transitions = global_signal_transitions(analysis["points"], 1)
 
     assert [transition["side"] for transition in transitions] == ["LONG", "LONG"]
-    assert [transition["index"] for transition in transitions] == [20, 31]
+    assert [transition["index"] for transition in transitions] == [15, 26]
 
 
 def test_global_signal_extrema_are_strict_and_do_not_confirm_equal_plateaus() -> None:

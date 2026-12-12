@@ -831,11 +831,17 @@ def _global_signal_candles(
     direction: str,
     *,
     start: datetime | None = None,
+    candles_before: int = 10,
+    candles_after: int = 10,
 ) -> list[OandaCandle]:
     closes = (
-        [Decimal("1.1")] * 10 + [Decimal("1.0")] + [Decimal("1.1")] * 10
+        [Decimal("1.1")] * candles_before
+        + [Decimal("1.0")]
+        + [Decimal("1.1")] * candles_after
         if direction == "long"
-        else [Decimal("1.0")] * 10 + [Decimal("1.1")] + [Decimal("1.0")] * 10
+        else [Decimal("1.0")] * candles_before
+        + [Decimal("1.1")]
+        + [Decimal("1.0")] * candles_after
     )
     start = start or datetime(2026, 10, 3, 12, 45, tzinfo=UTC)
     return [
@@ -938,7 +944,7 @@ async def test_global_signal_recovers_only_recent_confirmed_extrema(
 ) -> None:
     start = datetime(2026, 10, 13, 0, 0, tzinfo=UTC)
     closes = [Decimal("1.1")] * 10 + [Decimal("1.0")] + [Decimal("1.1")] * (
-        11 if has_followup_candle else 10
+        6 if has_followup_candle else 5
     )
     candles = [
         OandaCandle(
@@ -979,7 +985,7 @@ async def test_global_signal_recovers_only_recent_confirmed_extrema(
         return [
             OandaPrice(
                 instrument="EUR_USD",
-                time="2026-10-13T01:51:00Z",
+                time="2026-10-13T01:26:00Z",
                 bid=Decimal("1.1000"),
                 ask=Decimal("1.1002"),
                 bids=((Decimal("1.1000"), Decimal(4000)),),
@@ -1031,7 +1037,7 @@ async def test_global_signal_recovers_only_recent_confirmed_extrema(
             "instrument": "EUR_USD",
             "pair": "EUR/USD",
             "side": "LONG",
-            "signalTime": "2026-10-13T01:45:00+00:00",
+            "signalTime": "2026-10-13T01:20:00+00:00",
             "pivotTime": "2026-10-13T00:50:00+00:00",
         }]
     else:
@@ -1054,6 +1060,8 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
     client = FakeOandaClient(_global_signal_candles(
         "long",
         start=datetime(2026, 10, 13, 6, 45, tzinfo=UTC),
+        candles_before=15,
+        candles_after=5,
     ))
     client.daily_candles = [
         replace(candle, high=Decimal("1.18"))
@@ -1252,15 +1260,24 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("daily_close", "entry_expected"),
-    [("1.05", True), ("1.2", False)],
+    ("daily_close", "ema_filter_enabled", "entry_expected"),
+    [
+        ("1.05", True, True),
+        ("1.2", True, False),
+        ("1.2", False, True),
+    ],
 )
 async def test_global_signal_replaces_strategy_entry_signal_with_daily_ema7_filter(
     monkeypatch,
     daily_close,
+    ema_filter_enabled,
     entry_expected,
 ) -> None:
-    client = FakeOandaClient(_global_signal_candles("long"))
+    client = FakeOandaClient(_global_signal_candles(
+        "long",
+        candles_before=15,
+        candles_after=5,
+    ))
     client.daily_candles = [
         replace(
             candle,
@@ -1274,6 +1291,7 @@ async def test_global_signal_replaces_strategy_entry_signal_with_daily_ema7_filt
     executor.risk_configs["EUR/USD"].update({
         "side": "BOTH",
         "globalSignalEnabled": True,
+        "globalSignalEma7FilterEnabled": ema_filter_enabled,
         "globalSignalPrimaryTimeframe": "M15",
         "globalSignalExtremaOrder": 10,
         "globalSignalExitMode": "normal",

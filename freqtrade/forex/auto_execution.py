@@ -770,33 +770,35 @@ class OandaAutoStrategyExecutor:
             last_processed_time = self.global_signal_last_processed.get(instrument)
             points = global_analysis["points"]
             transitions = global_signal_transitions(points, 1)
-            primary_times = entry_candles["date"].tolist()
-            daily_span_seconds = (
-                (primary_times[-1] - primary_times[0]).total_seconds()
-                if len(primary_times) > 1
-                else 0
-            )
-            daily_count = min(
-                max(60, math.ceil(daily_span_seconds / 86400) + 60),
-                5000,
-            )
-            daily_frame = _candle_frame(
-                await self.client.get_candles(
-                    instrument,
-                    "D",
-                    count=daily_count,
+            if global_settings["ema7_filter_enabled"]:
+                primary_times = entry_candles["date"].tolist()
+                daily_span_seconds = (
+                    (primary_times[-1] - primary_times[0]).total_seconds()
+                    if len(primary_times) > 1
+                    else 0
                 )
-            )
-            try:
-                daily_ema_values = global_signal_ema_close_series(
-                    primary_times,
-                    entry_timeframe,
-                    daily_frame[["date", "close"]].to_dict("records"),
+                daily_count = min(
+                    max(60, math.ceil(daily_span_seconds / 86400) + 60),
+                    5000,
                 )
-            except ValueError as exc:
-                raise AutoExecutionError(
-                    f"Global Signal Daily EMA(7) filter is unavailable for {pair}: {exc}"
-                ) from exc
+                daily_frame = _candle_frame(
+                    await self.client.get_candles(
+                        instrument,
+                        "D",
+                        count=daily_count,
+                    )
+                )
+                try:
+                    daily_ema_values = global_signal_ema_close_series(
+                        primary_times,
+                        entry_timeframe,
+                        daily_frame[["date", "close"]].to_dict("records"),
+                    )
+                except ValueError as exc:
+                    raise AutoExecutionError(
+                        "Global Signal Daily EMA(7) filter is unavailable "
+                        f"for {pair}: {exc}"
+                    ) from exc
             for transition in transitions:
                 transition_point = points[transition["index"]]
                 transition_start = pd.Timestamp(transition_point["time"])
@@ -810,18 +812,20 @@ class OandaAutoStrategyExecutor:
                     or age_seconds > global_settings["entry_tracking_seconds"]
                 ):
                     continue
-                try:
-                    ema_allows_transition = global_signal_ema7_allows_side(
-                        transition_point["close"],
-                        daily_ema_values[transition["index"]],
-                        str(transition["side"]),
-                    )
-                except ValueError as exc:
-                    raise AutoExecutionError(
-                        f"Global Signal Daily EMA(7) filter is unavailable for {pair}: {exc}"
-                    ) from exc
-                if not ema_allows_transition:
-                    continue
+                if global_settings["ema7_filter_enabled"]:
+                    try:
+                        ema_allows_transition = global_signal_ema7_allows_side(
+                            transition_point["close"],
+                            daily_ema_values[transition["index"]],
+                            str(transition["side"]),
+                        )
+                    except ValueError as exc:
+                        raise AutoExecutionError(
+                            "Global Signal Daily EMA(7) filter is unavailable "
+                            f"for {pair}: {exc}"
+                        ) from exc
+                    if not ema_allows_transition:
+                        continue
                 if (
                     active_global_transition is not None
                     and transition["index"] == active_global_transition["index"]

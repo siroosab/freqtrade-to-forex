@@ -20,6 +20,7 @@ from freqtrade.forex.supertrend_filter import (
 GLOBAL_SIGNAL_DEFAULT_EXTREMA_ORDER = 15
 GLOBAL_SIGNAL_DEFAULTS = {
     "globalSignalEnabled": False,
+    "globalSignalEma7FilterEnabled": True,
     "globalSignalPrimaryTimeframe": "M15",
     "globalSignalExtremaOrder": GLOBAL_SIGNAL_DEFAULT_EXTREMA_ORDER,
     "globalSignalExitMode": "normal",
@@ -41,6 +42,7 @@ INVERSE_ENTRY_TRACKING_ALGORITHM = "minute-supertrend-v2"
 
 class GlobalSignalSettings(TypedDict):
     enabled: bool
+    ema7_filter_enabled: bool
     primary_timeframe: str
     extrema_order: int
     exit_mode: str
@@ -90,6 +92,12 @@ def validate_global_signal_settings(
     enabled = config.get("globalSignalEnabled", GLOBAL_SIGNAL_DEFAULTS["globalSignalEnabled"])
     if not isinstance(enabled, bool):
         raise ValueError("globalSignalEnabled must be a boolean")
+    ema7_filter_enabled = config.get(
+        "globalSignalEma7FilterEnabled",
+        GLOBAL_SIGNAL_DEFAULTS["globalSignalEma7FilterEnabled"],
+    )
+    if not isinstance(ema7_filter_enabled, bool):
+        raise ValueError("globalSignalEma7FilterEnabled must be a boolean")
 
     try:
         primary_timeframe = validate_supertrend_timeframe(
@@ -141,6 +149,7 @@ def validate_global_signal_settings(
 
     return {
         "enabled": enabled,
+        "ema7_filter_enabled": ema7_filter_enabled,
         "primary_timeframe": primary_timeframe,
         "extrema_order": extrema_order,
         "exit_mode": exit_mode,
@@ -309,6 +318,7 @@ def global_signal_extrema_analysis(
             "Global Signal primary closes and times must have equal lengths"
         )
     order = _validate_global_signal_extrema_order(order)
+    confirmation_candles = (order + 1) // 2
 
     closes: list[Decimal] = []
     for raw_close in primary_closes:
@@ -321,16 +331,24 @@ def global_signal_extrema_analysis(
         closes.append(close)
 
     confirmed_extrema: dict[int, tuple[int, str]] = {}
-    for pivot_index in range(order, len(closes) - order):
+    for pivot_index in range(order, len(closes) - confirmation_candles):
         pivot_price = closes[pivot_index]
         neighbors = (
             *closes[pivot_index - order:pivot_index],
-            *closes[pivot_index + 1:pivot_index + order + 1],
+            *closes[
+                pivot_index + 1:pivot_index + confirmation_candles + 1
+            ],
         )
         if all(pivot_price < value for value in neighbors):
-            confirmed_extrema[pivot_index + order] = (pivot_index, "LONG")
+            confirmed_extrema[pivot_index + confirmation_candles] = (
+                pivot_index,
+                "LONG",
+            )
         elif all(pivot_price > value for value in neighbors):
-            confirmed_extrema[pivot_index + order] = (pivot_index, "SHORT")
+            confirmed_extrema[pivot_index + confirmation_candles] = (
+                pivot_index,
+                "SHORT",
+            )
 
     points: list[GlobalSignalPoint] = []
     current_side = "NEUTRAL"

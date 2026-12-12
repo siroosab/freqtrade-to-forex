@@ -1081,6 +1081,19 @@
   margin: 0;
 }
 
+.global-signal-filter-setting {
+  display: grid;
+  align-content: start;
+  gap: 7px;
+  min-width: 0;
+}
+
+.global-signal-filter-setting small {
+  color: #a7b3c5;
+  font-size: 0.75rem;
+  line-height: 1.55;
+}
+
 .global-signal-panel--chart {
   margin-top: 16px;
 }

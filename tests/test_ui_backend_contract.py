@@ -1823,6 +1823,7 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
                 "pair": "EUR/USD",
                 "trailingProfitBufferPips": "2.5",
                 "supertrendTimeframe": "H4",
+                "globalSignalEma7FilterEnabled": False,
             },
         )
         gbp = client.post(
@@ -1844,6 +1845,7 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
 
     assert default.json()["trailingProfitBufferPips"] == "2"
     assert default.json()["supertrendTimeframe"] == "H1"
+    assert default.json()["globalSignalEma7FilterEnabled"] is True
     assert "globalSignalCrossSource" not in default.json()
     assert "globalSignalAuxiliaryTimeframe" not in default.json()
     assert "globalSignalLongThresholdPercent" not in default.json()
@@ -1852,6 +1854,7 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
     assert "smaFilterPeriod" not in default.json()
     assert eur.json()["trailingProfitBufferPips"] == "2"
     assert eur.json()["supertrendTimeframe"] == "H4"
+    assert eur.json()["globalSignalEma7FilterEnabled"] is False
     assert gbp.json()["trailingProfitBufferPips"] == "2"
     assert global_save.json()["trailingProfitBufferPips"] == "4.25"
     assert eur_after_gbp_save.json()["trailingProfitBufferPips"] == "4.25"
@@ -1860,6 +1863,7 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
     assert restored_eur.json()["trailingProfitBufferPips"] == "4.25"
     assert restored_gbp.json()["trailingProfitBufferPips"] == "4.25"
     assert restored_eur.json()["supertrendTimeframe"] == "H4"
+    assert restored_eur.json()["globalSignalEma7FilterEnabled"] is False
 
 
 def test_legacy_global_signal_cross_source_is_removed_without_disabling_signal(
@@ -1976,6 +1980,7 @@ def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_setting
 
     global_signal_settings = {
         "globalSignalEnabled": True,
+        "globalSignalEma7FilterEnabled": False,
         "globalSignalPrimaryTimeframe": "M30",
         "globalSignalExtremaOrder": 10,
         "globalSignalExitMode": "signal",
@@ -2369,13 +2374,14 @@ def _assert_global_signal_chart_ema_filter(
     chart,
     filtered_response,
     exit_mode,
+    ema_filter_enabled,
     expected_signal_types,
     expected_pivots,
     candles,
 ):
     expected_confirmation_times = [
         (
-            pd.Timestamp(candles[index + 10].time)
+            pd.Timestamp(candles[index + 5].time)
             + pd.Timedelta(minutes=5)
         ).isoformat()
         for index in expected_pivots
@@ -2394,6 +2400,10 @@ def _assert_global_signal_chart_ema_filter(
         for signal in chart["signals"]
     ] == [Decimal("1.0")] * 3
     assert [
+        signal["ema7FilterEnabled"]
+        for signal in chart["signals"]
+    ] == [ema_filter_enabled] * len(chart["signals"])
+    assert [
         signal["ema7Allowed"]
         for signal in chart["signals"]
         if signal["signalType"].startswith("entry_")
@@ -2404,15 +2414,26 @@ def _assert_global_signal_chart_ema_filter(
     if exit_mode == "normal":
         assert filtered_response.status_code == 200, filtered_response.text
         filtered_signals = filtered_response.json()["signals"]
-        assert [
-            signal.get("blockedReason")
-            for signal in filtered_signals
-        ] == ["ema7_position", None, "ema7_position"]
-        assert [signal["ema7Allowed"] for signal in filtered_signals] == [
-            False,
-            True,
-            False,
-        ]
+        if ema_filter_enabled:
+            assert [
+                signal.get("blockedReason")
+                for signal in filtered_signals
+            ] == ["ema7_position", None, "ema7_position"]
+            assert [signal["ema7Allowed"] for signal in filtered_signals] == [
+                False,
+                True,
+                False,
+            ]
+        else:
+            assert [
+                signal.get("blockedReason")
+                for signal in filtered_signals
+            ] == [None, None, None]
+            assert [signal["ema7Allowed"] for signal in filtered_signals] == [
+                True,
+                True,
+                True,
+            ]
 
 
 def _set_global_signal_daily_close(candles, close):
@@ -2421,24 +2442,40 @@ def _set_global_signal_daily_close(candles, close):
 
 
 @pytest.mark.parametrize(
-    ("exit_mode", "expected_signal_types", "expected_sides", "expected_pivots"),
+    (
+        "exit_mode",
+        "ema_filter_enabled",
+        "expected_signal_types",
+        "expected_sides",
+        "expected_pivots",
+    ),
     [
         (
             "normal",
+            True,
             ["entry_long", "entry_short", "entry_long"],
             ["BUY", "SELL", "BUY"],
             [10, 30, 50],
         ),
         (
             "signal",
+            True,
             ["entry_long", "entry_short", "entry_long"],
             ["BUY", "SELL", "BUY"],
             [10, 30, 50],
         ),
         (
             "signal_trailing",
+            True,
             ["entry_long", "trailing_exit_long", "entry_long"],
             ["BUY", "BUY", "BUY"],
+            [10, 30, 50],
+        ),
+        (
+            "normal",
+            False,
+            ["entry_long", "entry_short", "entry_long"],
+            ["BUY", "SELL", "BUY"],
             [10, 30, 50],
         ),
     ],
@@ -2447,6 +2484,7 @@ def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
     tmp_path,
     monkeypatch,
     exit_mode,
+    ema_filter_enabled,
     expected_signal_types,
     expected_sides,
     expected_pivots,
@@ -2460,6 +2498,7 @@ def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
         json.dumps({
             "EUR/USD": {
                 "globalSignalEnabled": True,
+                "globalSignalEma7FilterEnabled": ema_filter_enabled,
                 "globalSignalPrimaryTimeframe": "M5",
                 "globalSignalExtremaOrder": 10,
                 "globalSignalExitMode": exit_mode,
@@ -2472,11 +2511,14 @@ def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
 
     close_by_index = {
         10: Decimal("0.9"),
-        20: Decimal("1.01"),
+        14: Decimal("1.01"),
+        15: Decimal("1.01"),
         30: Decimal("1.1"),
-        40: Decimal("0.99"),
+        34: Decimal("0.99"),
+        35: Decimal("0.99"),
         50: Decimal("0.9"),
-        60: Decimal("1.01"),
+        55: Decimal("1.01"),
+        56: Decimal("1.01"),
     }
     candles = [
         SimpleNamespace(
@@ -2617,6 +2659,7 @@ def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
         chart,
         filtered_response,
         exit_mode,
+        ema_filter_enabled,
         expected_signal_types,
         expected_pivots,
         candles,
@@ -2635,7 +2678,7 @@ def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
         assert "profitPercent" not in chart["signals"][1]
     assert candle_requests[0][1:] == ("M15", 30)
     assert candle_requests[1][1:] == ("M15", 30)
-    assert ("EUR_USD", "M5", 110) in candle_requests
+    assert ("EUR_USD", "M5", 105) in candle_requests
     assert all(request[1] != "H1" for request in candle_requests)
 
 

@@ -1592,6 +1592,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         ) from exc
                     saved_config.update({
                         "globalSignalEnabled": saved_global_signal["enabled"],
+                        "globalSignalEma7FilterEnabled": saved_global_signal[
+                            "ema7_filter_enabled"
+                        ],
                         "globalSignalPrimaryTimeframe": saved_global_signal["primary_timeframe"],
                         "globalSignalExtremaOrder": saved_global_signal["extrema_order"],
                         "globalSignalExitMode": saved_global_signal["exit_mode"],
@@ -1654,6 +1657,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             ) from exc
         config.update({
             "globalSignalEnabled": global_signal["enabled"],
+            "globalSignalEma7FilterEnabled": global_signal[
+                "ema7_filter_enabled"
+            ],
             "globalSignalPrimaryTimeframe": global_signal["primary_timeframe"],
             "globalSignalExtremaOrder": global_signal["extrema_order"],
             "globalSignalExitMode": global_signal["exit_mode"],
@@ -5128,6 +5134,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "side",
             "supertrendTimeframe",
             "globalSignalEnabled",
+            "globalSignalEma7FilterEnabled",
             "globalSignalPrimaryTimeframe",
             "globalSignalExtremaOrder",
             "globalSignalExitMode",
@@ -5172,6 +5179,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         candidate.update({
             "globalSignalEnabled": global_signal["enabled"],
+            "globalSignalEma7FilterEnabled": global_signal[
+                "ema7_filter_enabled"
+            ],
             "globalSignalPrimaryTimeframe": global_signal["primary_timeframe"],
             "globalSignalExtremaOrder": global_signal["extrema_order"],
             "globalSignalExitMode": global_signal["exit_mode"],
@@ -5274,6 +5284,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         global_signal_input = {
             field: payload[field] for field in global_signal_fields
         }
+        if "globalSignalEma7FilterEnabled" in payload:
+            global_signal_input["globalSignalEma7FilterEnabled"] = payload[
+                "globalSignalEma7FilterEnabled"
+            ]
         try:
             validated_global_signal = validate_global_signal_settings({
                 **GLOBAL_SIGNAL_DEFAULTS,
@@ -5283,6 +5297,9 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         settings_to_apply = {
             "globalSignalEnabled": validated_global_signal["enabled"],
+            "globalSignalEma7FilterEnabled": validated_global_signal[
+                "ema7_filter_enabled"
+            ],
             "globalSignalPrimaryTimeframe": validated_global_signal[
                 "primary_timeframe"
             ],
@@ -6117,11 +6134,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         if primary_timeframe == "M"
                         else timeframe_to_seconds(freqtrade_timeframe(primary_timeframe))
                     )
+                    confirmation_candles = (
+                        global_signal_settings["extrema_order"] + 1
+                    ) // 2
                     global_primary_count = min(
                         max(
                             math.ceil(count * view_seconds / primary_seconds)
-                            + 2 * global_signal_settings["extrema_order"],
-                            2 * global_signal_settings["extrema_order"] + 1,
+                            + global_signal_settings["extrema_order"]
+                            + confirmation_candles,
+                            global_signal_settings["extrema_order"]
+                            + confirmation_candles
+                            + 1,
                         ),
                         5000,
                     )
@@ -6218,7 +6241,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             ).to_numpy(dtype=float).tolist(),
                             1,
                             exit_mode=global_signal_settings["exit_mode"],
-                            entry_filter_points=entry_filter_points,
+                            entry_filter_points=(
+                                entry_filter_points
+                                if global_signal_settings["ema7_filter_enabled"]
+                                else None
+                            ),
                         )
                         signals = []
                     else:
@@ -6259,10 +6286,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 ]["endTime"],
                                 **(
                                     {}
-                                    if entry_filter_points[transition["index"]][
-                                        "side"
-                                    ]
-                                    == transition["side"]
+                                    if (
+                                        not global_signal_settings[
+                                            "ema7_filter_enabled"
+                                        ]
+                                        or entry_filter_points[
+                                            transition["index"]
+                                        ]["side"]
+                                        == transition["side"]
+                                    )
                                     else {"blockedReason": "ema7_position"}
                                 ),
                             }
@@ -6348,15 +6380,24 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 if daily_ema_values[confirmation_index] is not None
                                 else None
                             ),
+                            "ema7FilterEnabled": global_signal_settings[
+                                "ema7_filter_enabled"
+                            ],
                             "ema7Allowed": (
-                                global_signal_ema7_allows_side(
-                                    confirmation_point["close"],
-                                    daily_ema_values[confirmation_index],
-                                    (
-                                        "LONG"
-                                        if marker["side"] == "BUY"
-                                        else "SHORT"
-                                    ),
+                                (
+                                    global_signal_ema7_allows_side(
+                                        confirmation_point["close"],
+                                        daily_ema_values[confirmation_index],
+                                        (
+                                            "LONG"
+                                            if marker["side"] == "BUY"
+                                            else "SHORT"
+                                        ),
+                                    )
+                                    if global_signal_settings[
+                                        "ema7_filter_enabled"
+                                    ]
+                                    else True
                                 )
                                 if marker["signalType"].startswith("entry_")
                                 else None

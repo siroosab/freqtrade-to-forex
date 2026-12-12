@@ -119,8 +119,10 @@ When **Global Signal** is enabled, it replaces the strategy entry direction
 with strict local extrema of completed primary-timeframe close prices. One
 configurable **Extrema order** applies to both directions and defaults to 15
 (valid range 1–100): a strict local minimum creates LONG and a strict local
-maximum creates SHORT. A pivot is actionable only after that many later
-completed candles confirm it; the signal is timestamped at confirmation, not
+maximum creates SHORT. The configured order counts completed candles before
+the pivot; confirmation uses half that many candles after it, rounded up
+(order 10 means 10 before and 5 after). A pivot is actionable only when those
+later candles complete; the signal is timestamped at confirmation, not
 backdated for execution. Chart markers are displayed on the historical pivot
 for visual clarity; a separate confirmation marker identifies the candle that
 made the pivot actionable. Both markers expose their time and price in the
@@ -128,10 +130,11 @@ chart details.
 The inverse trailing entry history can recover a recent confirmed signal only
 within its configured wait window. Once tracking starts, its independent
 entry confirmation still uses ten valid completed M1 Supertrend candles.
-An entry is allowed only when the confirmation candle closes above the
-completed daily EMA(7) Close for LONG, or below it for SHORT; equality blocks
-the entry. The chart identifies entries blocked by this filter. It does not
-change reversal exits or loss-side trailing protection.
+The **EMA7 BLOCK** entry filter is enabled by default and can be switched off
+in the Global Signal settings. When enabled, an entry is allowed only when
+the confirmation candle closes above the completed daily EMA(7) Close for
+LONG, or below it for SHORT; equality blocks the entry. Disabling the filter
+does not change reversal exits or loss-side trailing protection.
 Loss-side trailing waits for a confirmed Global Signal extremum opposite the
 open trade, while the existing broker stop remains in place; activation is
 limited to losses below 50 pips.

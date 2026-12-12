@@ -18,6 +18,7 @@ type ChartSignal = {
   confirmationChartTime?: string | null
   confirmationPrice?: number | null
   ema7Value?: string | null
+  ema7FilterEnabled?: boolean
   ema7Allowed?: boolean | null
   side: 'BUY' | 'SELL'
   price: number
@@ -685,9 +686,11 @@ export function ForexChart({
                         {signal.ema7Value != null
                           ? ` · Daily EMA(7) ${formatValue(Number(signal.ema7Value))}`
                           : ''}
-                        {signalType.startsWith('entry_') && signal.ema7Allowed != null
-                          ? ` · EMA(7) filter ${signal.ema7Allowed ? 'allows' : 'blocks'} ${isLong ? 'LONG' : 'SHORT'}`
-                          : ''}
+                        {signalType.startsWith('entry_') && signal.ema7FilterEnabled === false
+                          ? ' · EMA7 BLOCK filter disabled'
+                          : signalType.startsWith('entry_') && signal.ema7Allowed != null
+                            ? ` · EMA(7) filter ${signal.ema7Allowed ? 'allows' : 'blocks'} ${isLong ? 'LONG' : 'SHORT'}`
+                            : ''}
                       </title>
                     </polygon>
                     <text
@@ -803,6 +806,9 @@ export function ForexChart({
                     : hoveredSignal.signalType?.replace('_', ' ').toUpperCase() ?? `Strategy ${hoveredSignal.side}`}
                 {hoveredSignal.blockedReason === 'open_position' && ' · Not entered: a position is still open'}
                 {hoveredSignal.blockedReason === 'ema7_position' && ' · Confirmation close is on the wrong side of Daily EMA(7)'}
+                {hoveredSignal.signalType?.startsWith('entry_')
+                  && hoveredSignal.ema7FilterEnabled === false
+                  && ' · EMA7 BLOCK filter is disabled'}
                 {' · '}{hoveredSignal.signalSource === 'global' ? 'Global Signal' : 'strategy'} {hoveredSignal.sourceTimeframe}
                 {hoveredSignal.confirmationPrice != null ? ` · confirmation close ${formatValue(hoveredSignal.confirmationPrice)}` : ''}
                 {hoveredSignal.ema7Value != null ? ` · Daily EMA(7) ${formatValue(Number(hoveredSignal.ema7Value))}` : ''}
