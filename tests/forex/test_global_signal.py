@@ -268,6 +268,30 @@ def test_global_signal_default_extrema_order_confirms_after_fifteen_candles() ->
     assert analysis["points"][30]["extremumSide"] == "LONG"
 
 
+def test_larger_extrema_order_only_keeps_or_removes_confirmed_pivots() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    closes = [100 + (index * 17) % 47 for index in range(250)]
+    times = [
+        (start + timedelta(hours=index)).isoformat()
+        for index in range(len(closes))
+    ]
+
+    order_ten = global_signal_extrema_analysis(closes, times, "H1", order=10)
+    order_fifteen = global_signal_extrema_analysis(closes, times, "H1", order=15)
+    order_ten_pivots = {
+        point["pivotTime"]
+        for point in order_ten["points"]
+        if point["extremumSide"] is not None
+    }
+    order_fifteen_pivots = {
+        point["pivotTime"]
+        for point in order_fifteen["points"]
+        if point["extremumSide"] is not None
+    }
+
+    assert order_fifteen_pivots < order_ten_pivots
+
+
 def test_global_signal_records_repeated_same_direction_extrema() -> None:
     start = datetime(2026, 1, 1, tzinfo=UTC)
     closes = [110] * 10 + [90] + [110] * 10 + [80] + [100] * 10

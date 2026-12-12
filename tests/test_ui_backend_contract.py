@@ -2366,17 +2366,25 @@ def test_websocket_market_channel_connects():
 
 
 @pytest.mark.parametrize(
-    ("exit_mode", "expected_signal_types", "expected_sides"),
+    ("exit_mode", "expected_signal_types", "expected_sides", "expected_pivots"),
     [
+        (
+            "normal",
+            ["entry_long", "entry_short", "entry_long"],
+            ["BUY", "SELL", "BUY"],
+            [10, 30, 50],
+        ),
         (
             "signal",
             ["entry_long", "entry_short", "entry_long"],
             ["BUY", "SELL", "BUY"],
+            [10, 30, 50],
         ),
         (
             "signal_trailing",
             ["entry_long", "trailing_exit_long", "entry_long"],
             ["BUY", "BUY", "BUY"],
+            [10, 30, 50],
         ),
     ],
 )
@@ -2386,6 +2394,7 @@ def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
     exit_mode,
     expected_signal_types,
     expected_sides,
+    expected_pivots,
 ):
     from types import SimpleNamespace
 
@@ -2527,6 +2536,22 @@ def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
     assert chart["strategyTimeframe"] == "M15"
     assert [signal["signalType"] for signal in chart["signals"]] == expected_signal_types
     assert [signal["side"] for signal in chart["signals"]] == expected_sides
+    expected_pivot_times = [
+        datetime.fromisoformat(
+            candles[index].time.replace("Z", "+00:00")
+        ).isoformat()
+        for index in expected_pivots
+    ]
+    assert [signal["pivotTime"] for signal in chart["signals"]] == expected_pivot_times
+    assert [
+        datetime.fromisoformat(signal["time"].replace("Z", "+00:00")).isoformat()
+        for signal in chart["signals"]
+    ] == expected_pivot_times
+    assert [signal["price"] for signal in chart["signals"]] == [0.9, 1.1, 0.9]
+    assert all(
+        signal["signalTime"] > signal["pivotTime"]
+        for signal in chart["signals"]
+    )
     assert all(signal["signalSource"] == "global" for signal in chart["signals"])
     assert all(signal["sourceTimeframe"] == "M5" for signal in chart["signals"])
     if exit_mode == "signal":

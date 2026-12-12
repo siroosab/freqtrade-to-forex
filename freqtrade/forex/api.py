@@ -6171,6 +6171,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         global_markers = [
                             {
                                 "index": transition["index"],
+                                "pivotTime": global_analysis["points"][
+                                    transition["index"]
+                                ]["pivotTime"],
+                                "pivotPrice": global_analysis["points"][
+                                    transition["index"]
+                                ]["pivotPrice"],
                                 "side": (
                                     "BUY"
                                     if transition["side"] == "LONG"
@@ -6202,8 +6208,21 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     )
                     for marker in global_markers:
                         marker_index = int(marker["index"])
+                        signal_time = pd.Timestamp(
+                            marker.get(
+                                "signalTime",
+                                global_analysis["points"][marker_index]["endTime"],
+                            )
+                        )
+                        if signal_time.tzinfo is None:
+                            signal_time = signal_time.tz_localize("UTC")
+                        else:
+                            signal_time = signal_time.tz_convert("UTC")
+                        raw_pivot_time = marker.get("pivotTime")
                         marker_time = pd.Timestamp(
-                            global_analysis["points"][marker_index]["endTime"]
+                            raw_pivot_time
+                            if isinstance(raw_pivot_time, str)
+                            else global_analysis["points"][marker_index]["endTime"]
                         )
                         if marker_time.tzinfo is None:
                             marker_time = marker_time.tz_localize("UTC")
@@ -6221,9 +6240,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             continue
                         signal_data = {
                             "time": view_times[chart_position],
-                            "signalTime": marker_time.isoformat(),
+                            "signalTime": signal_time.isoformat(),
+                            "pivotTime": (
+                                raw_pivot_time
+                                if isinstance(raw_pivot_time, str)
+                                else None
+                            ),
                             "side": marker["side"],
-                            "price": marker["price"],
+                            "price": float(
+                                marker.get("pivotPrice", marker["price"])
+                            ),
                             "sourceTimeframe": primary_timeframe,
                             "signalSource": "global",
                             "signalType": marker["signalType"],

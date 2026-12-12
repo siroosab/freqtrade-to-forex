@@ -1401,7 +1401,7 @@ export function RiskPage() {
                   aria-describedby="global-signal-extrema-order-help"
                 />
                 <small id="global-signal-extrema-order-help">
-                  1–100 completed candles on each side; shared by LONG and SHORT.
+                  Checks this many completed candles before and after each Close; later candles confirm the pivot. Shared by LONG and SHORT.
                 </small>
               </label>
               <label className="field-block">
@@ -1422,7 +1422,7 @@ export function RiskPage() {
               </label>
             </div>
             <p className="global-signal-rule">
-              A strict local close minimum creates LONG and a strict local maximum creates SHORT. A pivot is actionable only after the configured number of later primary-timeframe candles complete; entry and exit decisions use that confirmation time, not the historical pivot price.
+              A strict local close minimum creates LONG and a strict local maximum creates SHORT. A pivot is actionable only after the configured number of later primary-timeframe candles complete; entry and exit decisions use that confirmation time, not the historical pivot price. Chart markers are drawn on the pivot candle for clarity and show the later confirmation time in their tooltip.
               {form.globalSignalExitMode === 'signal'
                 ? ' An opposite confirmed extremum closes only profitable positions; losing positions remain under the fixed broker stop. '
                 : form.globalSignalExitMode === 'signal_trailing'

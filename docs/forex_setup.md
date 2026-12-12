@@ -121,7 +121,8 @@ configurable **Extrema order** applies to both directions and defaults to 15
 (valid range 1–100): a strict local minimum creates LONG and a strict local
 maximum creates SHORT. A pivot is actionable only after that many later
 completed candles confirm it; the signal is timestamped at confirmation, not
-backdated to the pivot.
+backdated for execution. Chart markers are displayed on the historical pivot
+for visual clarity and include the actual confirmation time in their tooltip.
 The inverse trailing entry history can recover a recent confirmed signal only
 within its configured wait window. Once tracking starts, its independent
 entry confirmation still uses ten valid completed M1 Supertrend candles.

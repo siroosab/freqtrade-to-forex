@@ -935,20 +935,36 @@ def global_signal_history(
     entry_price: float | None = None
     pending_side: str | None = None
     pending_index: int | None = None
+    pending_pivot_index: int | None = None
     active_transition_side: str | None = None
     active_transition_allowed_by_regime = False
     trailing_exit_started = False
 
-    def add_marker(index: int, side: str, signal_type: str, price: float, **extra: object) -> None:
+    def add_marker(
+        index: int,
+        side: str,
+        signal_type: str,
+        price: float,
+        *,
+        pivot_index: int | None = None,
+        **extra: object,
+    ) -> None:
         point = points[index]
-        markers.append({
+        pivot_point = points[pivot_index] if pivot_index is not None else point
+        marker = {
             "index": index,
             "side": "BUY" if side == "LONG" else "SELL",
             "signalType": signal_type,
             "price": price,
             "signalTime": point.get("endTime"),
             **extra,
-        })
+        }
+        pivot_time = pivot_point.get("pivotTime")
+        pivot_price = pivot_point.get("pivotPrice")
+        if isinstance(pivot_time, str) and isinstance(pivot_price, str):
+            marker["pivotTime"] = pivot_time
+            marker["pivotPrice"] = pivot_price
+        markers.append(marker)
 
     for index, point in enumerate(points):
         price = _history_price(close_prices, index)
@@ -959,6 +975,7 @@ def global_signal_history(
 
         transition = transition_by_index.get(index)
         current_side = point.get("side")
+        pending_signal_pivot_index = pending_pivot_index
         pending_side, pending_index, pending_entry = _advance_pending_entry(
             index,
             current_side,
@@ -975,9 +992,18 @@ def global_signal_history(
             pending_entry = None
         opened_this_candle = pending_entry is not None
         if pending_entry is not None:
-            add_marker(index, pending_entry, f"entry_{pending_entry.lower()}", price)
+            add_marker(
+                index,
+                pending_entry,
+                f"entry_{pending_entry.lower()}",
+                price,
+                pivot_index=pending_signal_pivot_index,
+            )
             open_side = pending_entry
             entry_price = price
+            pending_pivot_index = None
+        elif pending_side is None:
+            pending_pivot_index = None
 
         active_transition_side = _active_transition_side(
             current_side,
@@ -999,9 +1025,11 @@ def global_signal_history(
                     regime_points,
                 ):
                     pending_side = transition["side"]
+                    pending_pivot_index = index
                 else:
                     pending_side = None
                     pending_index = None
+                    pending_pivot_index = None
                 continue
             if not global_signal_transition_allowed_by_regime(
                 transition,
@@ -1010,6 +1038,7 @@ def global_signal_history(
                 continue
             pending_side = transition["side"]
             pending_index = index + 1
+            pending_pivot_index = index
             continue
 
         if open_side is None or entry_price is None:
@@ -1062,6 +1091,7 @@ def global_signal_history(
             can_reenter = reversal_allowed_by_regime
             pending_side = active_transition_side if can_reenter else None
             pending_index = index + 1 if can_reenter else None
+            pending_pivot_index = index if can_reenter else None
             active_transition_side = None
             active_transition_allowed_by_regime = False
             continue
