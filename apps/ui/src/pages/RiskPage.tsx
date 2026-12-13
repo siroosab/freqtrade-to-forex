@@ -1404,9 +1404,9 @@ export function RiskPage() {
                   aria-describedby="global-signal-extrema-order-help"
                 />
                 <small id="global-signal-extrema-order-help">
-                  Checks this many completed candles before and half (rounded up)
-                  after each Close; order 10 means 10 before and 5 after. Shared
-                  by LONG and SHORT.
+                  Checks this many completed candles before and one quarter
+                  (rounded up) after each Close; order 20 means 20 before and 5
+                  after. Shared by LONG and SHORT.
                 </small>
               </label>
               <div className="global-signal-filter-setting">
@@ -1448,7 +1448,7 @@ export function RiskPage() {
               </label>
             </div>
             <p className="global-signal-rule">
-              A strict local close minimum creates LONG and a strict local maximum creates SHORT. The configured order counts completed candles before the pivot; half that many (rounded up) must complete after it to confirm. Entry and exit decisions use the confirmation time, not the historical pivot price. When EMA7 BLOCK is enabled, new LONG entries require the confirmation candle close above Daily EMA(7), and SHORT entries below; equality blocks both. Green/orange markers show the pivot; the yellow diamond and dashed connector show the later confirmation candle. Reversal exits and protective trailing are unaffected by the filter.
+              A strict local close minimum creates LONG and a strict local maximum creates SHORT. The configured order counts completed candles before the pivot; one quarter that many (rounded up) must complete after it to confirm. Entry and exit decisions use the confirmation time, not the historical pivot price. When EMA7 BLOCK is enabled, new LONG entries require the confirmation candle close above Daily EMA(7), and SHORT entries below; equality blocks both. Green/orange markers show the pivot; the yellow diamond and dashed connector show the later confirmation candle. Reversal exits and protective trailing are unaffected by the filter.
               {form.globalSignalExitMode === 'signal'
                 ? ' An opposite confirmed extremum closes only profitable positions; losing positions remain under the fixed broker stop. '
                 : form.globalSignalExitMode === 'signal_trailing'

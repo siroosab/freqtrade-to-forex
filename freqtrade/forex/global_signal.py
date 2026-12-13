@@ -318,7 +318,7 @@ def global_signal_extrema_analysis(
             "Global Signal primary closes and times must have equal lengths"
         )
     order = _validate_global_signal_extrema_order(order)
-    confirmation_candles = (order + 1) // 2
+    confirmation_candles = (order + 3) // 4
 
     closes: list[Decimal] = []
     for raw_close in primary_closes:

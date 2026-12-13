@@ -6135,8 +6135,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         else timeframe_to_seconds(freqtrade_timeframe(primary_timeframe))
                     )
                     confirmation_candles = (
-                        global_signal_settings["extrema_order"] + 1
-                    ) // 2
+                        global_signal_settings["extrema_order"] + 3
+                    ) // 4
                     global_primary_count = min(
                         max(
                             math.ceil(count * view_seconds / primary_seconds)

@@ -2381,7 +2381,7 @@ def _assert_global_signal_chart_ema_filter(
 ):
     expected_confirmation_times = [
         (
-            pd.Timestamp(candles[index + 5].time)
+            pd.Timestamp(candles[index + 3].time)
             + pd.Timedelta(minutes=5)
         ).isoformat()
         for index in expected_pivots
@@ -2511,14 +2511,16 @@ def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
 
     close_by_index = {
         10: Decimal("0.9"),
-        14: Decimal("1.01"),
-        15: Decimal("1.01"),
+        12: Decimal("1.01"),
+        13: Decimal("1.01"),
+        14: Decimal("1.02"),
+        15: Decimal("1.02"),
         30: Decimal("1.1"),
-        34: Decimal("0.99"),
-        35: Decimal("0.99"),
+        32: Decimal("0.99"),
+        33: Decimal("0.99"),
         50: Decimal("0.9"),
-        55: Decimal("1.01"),
-        56: Decimal("1.01"),
+        52: Decimal("1.01"),
+        53: Decimal("1.01"),
     }
     candles = [
         SimpleNamespace(
@@ -2678,7 +2680,8 @@ def test_global_signal_exit_modes_render_confirmed_extrema_chart_markers(
         assert "profitPercent" not in chart["signals"][1]
     assert candle_requests[0][1:] == ("M15", 30)
     assert candle_requests[1][1:] == ("M15", 30)
-    assert ("EUR_USD", "M5", 105) in candle_requests
+    assert ("EUR_USD", "M5", 103) in candle_requests
+    assert ("EUR_USD", "M5", 106) in candle_requests
     assert all(request[1] != "H1" for request in candle_requests)
 
 

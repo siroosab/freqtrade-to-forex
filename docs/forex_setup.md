@@ -120,8 +120,8 @@ with strict local extrema of completed primary-timeframe close prices. One
 configurable **Extrema order** applies to both directions and defaults to 15
 (valid range 1–100): a strict local minimum creates LONG and a strict local
 maximum creates SHORT. The configured order counts completed candles before
-the pivot; confirmation uses half that many candles after it, rounded up
-(order 10 means 10 before and 5 after). A pivot is actionable only when those
+the pivot; confirmation uses one quarter as many candles after it, rounded up
+(order 20 means 20 before and 5 after). A pivot is actionable only when those
 later candles complete; the signal is timestamped at confirmation, not
 backdated for execution. Chart markers are displayed on the historical pivot
 for visual clarity; a separate confirmation marker identifies the candle that
