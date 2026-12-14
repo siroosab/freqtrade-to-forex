@@ -74,7 +74,7 @@ export type SupertrendAnalysis = {
     endTime: string
   }>
 }
-export type PortfolioRiskConfig = { maxOpenTrades: number; maxDrawdownPercent: number; dailyLossLimitPercent: number; maxMarginUsagePercent: number; maxAccountExposurePercent: number; entryPriceSource: 'market' | 'order_book' | 'order_book_level'; orderBookLevel: number; inverseTrailingEntryEnabled: boolean; inverseTrailingEntryWaitMinutes: number; trailingActivationOffsetPips: string; trailingGapPips: string; trailingTimeCycleMinutes: number; trailingParameterMode: 'manual' | 'automatic'; trailingProfitBufferPips: string; trailingTimeCycleHours: number | string; globalStopLossEnabled: boolean; globalStopLossMode: 'off' | 'fixed_pips' | 'daily_volatility'; globalStopLossPips: string; highRiskFilterEnabled: boolean; maxAggregateStopRiskPercent: string; cancelCorrelatedOrdersOnFill: boolean; stopped: boolean; stopReason: string | null; emailSummaryEnabled: boolean }
+export type PortfolioRiskConfig = { maxOpenTrades: number; maxDrawdownPercent: number; dailyLossLimitPercent: number; maxMarginUsagePercent: number; maxAccountExposurePercent: number; entryPriceSource: 'market' | 'order_book' | 'order_book_level'; orderBookLevel: number; inverseTrailingEntryEnabled: boolean; inverseTrailingEntryWaitMinutes: number; trailingActivationOffsetPips: string; trailingGapPips: string; trailingTimeCycleMinutes: number; trailingParameterMode: 'manual' | 'automatic'; trailingProfitBufferPips: string; trailingTimeCycleHours: number | string; globalStopLossEnabled: boolean; globalStopLossMode: 'fixed_percent' | 'automatic_ema'; globalStopLossPercent: string; globalStopLossScale: string; highRiskFilterEnabled: boolean; maxAggregateStopRiskPercent: string; cancelCorrelatedOrdersOnFill: boolean; stopped: boolean; stopReason: string | null; emailSummaryEnabled: boolean }
 export type PortfolioRiskSummary = RiskSummary & { config: PortfolioRiskConfig }
 export type AggregateStopRiskSummary = {
   riskAmount: string | null
@@ -96,13 +96,15 @@ export type RiskStopPreview = {
   side: 'BUY' | 'SELL'
   entryPrice: string
   stopPrice: string
+  emergencyStopPrice: string
   pipSize: string
   pipLocation: number
   stopDistancePips: string
-  atr14Daily: string
-  emaHigh7Daily: string
-  emaLow7Daily: string
-  buffer: string
+  emergencyStopDistancePips: string
+  stopPercent: string
+  emaRangePercent: string
+  emaHigh5Daily: string
+  emaLow5Daily: string
   riskFraction: string
   riskBudget: string
   estimatedRisk: string
@@ -160,6 +162,9 @@ export type TrailingManagementStatus = {
     | 'loss_waiting_reversal'
     | 'loss_limit_exceeded'
     | 'loss_reversal_pending'
+    | 'ema_close_loss_trailing_active'
+    | 'ema_close_loss_trailing_pending'
+    | 'ema_close_loss_trailing_paused'
     | 'virtual_stop_waiting'
     | 'virtual_stop_trailing_pending'
     | 'virtual_stop_trailing_active'
@@ -198,6 +203,14 @@ export type TrailingManagementStatus = {
   stopLossPrice?: string | null
   virtualStopPrice?: string | null
   virtualStopActivated?: boolean
+  stopLossPolicyMode?: 'fixed_percent' | 'automatic_ema'
+  lossStopPercent?: string | null
+  lossTrailingGapPrice?: string | null
+  lossTrailingSource?: 'virtual_stop' | 'ema_close' | null
+  emaCloseConditionActive?: boolean
+  emaCloseValue?: string | null
+  emaCloseTimeframe?: string | null
+  emaCloseCandleTime?: string | null
   virtualStopDynamic?: boolean
   virtualStopRefreshed?: boolean
   emergencyStopPrice?: string | null

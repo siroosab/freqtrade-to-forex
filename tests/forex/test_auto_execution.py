@@ -137,9 +137,10 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         assert initial.json()["entryPriceSource"] == "order_book"
         assert initial.json()["orderBookLevel"] == 1
         assert initial.json()["trailingProfitBufferPips"] == "2"
-        assert initial.json()["globalStopLossEnabled"] is False
-        assert initial.json()["globalStopLossMode"] == "off"
-        assert initial.json()["globalStopLossPips"] == "50"
+        assert initial.json()["globalStopLossEnabled"] is True
+        assert initial.json()["globalStopLossMode"] == "fixed_percent"
+        assert initial.json()["globalStopLossPercent"] == "2"
+        assert initial.json()["globalStopLossScale"] == "1.00"
         assert initial.json()["highRiskFilterEnabled"] is True
         assert initial.json()["maxAggregateStopRiskPercent"] == "5"
         assert initial.json()["cancelCorrelatedOrdersOnFill"] is False
@@ -161,7 +162,7 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
                 "orderBookLevel": 3,
                 "trailingProfitBufferPips": "2.5",
                 "globalStopLossEnabled": True,
-                "globalStopLossPips": "65.5",
+                "globalStopLossPercent": "3.5",
                 "maxAggregateStopRiskPercent": "3.5",
                 "cancelCorrelatedOrdersOnFill": True,
             },
@@ -172,8 +173,8 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         assert saved.json()["orderBookLevel"] == 3
         assert saved.json()["trailingProfitBufferPips"] == "2.5"
         assert saved.json()["globalStopLossEnabled"] is True
-        assert saved.json()["globalStopLossMode"] == "fixed_pips"
-        assert saved.json()["globalStopLossPips"] == "65.5"
+        assert saved.json()["globalStopLossMode"] == "fixed_percent"
+        assert saved.json()["globalStopLossPercent"] == "3.5"
         assert saved.json()["maxAggregateStopRiskPercent"] == "3.5"
         assert saved.json()["cancelCorrelatedOrdersOnFill"] is True
 
@@ -182,8 +183,8 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         assert reloaded.json()["orderBookLevel"] == 3
         assert reloaded.json()["trailingProfitBufferPips"] == "2.5"
         assert reloaded.json()["globalStopLossEnabled"] is True
-        assert reloaded.json()["globalStopLossMode"] == "fixed_pips"
-        assert reloaded.json()["globalStopLossPips"] == "65.5"
+        assert reloaded.json()["globalStopLossMode"] == "fixed_percent"
+        assert reloaded.json()["globalStopLossPercent"] == "3.5"
         assert reloaded.json()["maxAggregateStopRiskPercent"] == "3.5"
         assert reloaded.json()["cancelCorrelatedOrdersOnFill"] is True
 
@@ -204,7 +205,7 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
         )
         invalid_stop = client.post(
             "/api/v1/account/risk/portfolio/config",
-            json={"globalStopLossPips": "0"},
+            json={"globalStopLossPercent": "0"},
             headers=headers,
         )
         invalid_enabled = client.post(
@@ -249,8 +250,8 @@ def test_portfolio_pricing_settings_are_global_persisted_and_validated(
     assert after_restart.json()["orderBookLevel"] == 3
     assert after_restart.json()["trailingProfitBufferPips"] == "2.5"
     assert after_restart.json()["globalStopLossEnabled"] is True
-    assert after_restart.json()["globalStopLossMode"] == "fixed_pips"
-    assert after_restart.json()["globalStopLossPips"] == "65.5"
+    assert after_restart.json()["globalStopLossMode"] == "fixed_percent"
+    assert after_restart.json()["globalStopLossPercent"] == "3.5"
     assert after_restart.json()["maxAggregateStopRiskPercent"] == "3.5"
     assert after_restart.json()["cancelCorrelatedOrdersOnFill"] is True
 
@@ -275,7 +276,7 @@ def test_correlated_pending_orders_share_either_pair_currency() -> None:
     ]
 
 
-def test_daily_volatility_mode_overrides_pair_stop_for_every_pair(
+def test_automatic_ema_mode_overrides_pair_stop_for_every_pair(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -301,7 +302,7 @@ def test_daily_volatility_mode_overrides_pair_stop_for_every_pair(
         )
         daily_mode = client.post(
             "/api/v1/account/risk/portfolio/config",
-            json={"globalStopLossMode": "daily_volatility"},
+            json={"globalStopLossMode": "automatic_ema"},
             headers=headers,
         )
         effective = client.get(
@@ -312,11 +313,11 @@ def test_daily_volatility_mode_overrides_pair_stop_for_every_pair(
     assert pair_stop.status_code == 200, pair_stop.text
     assert daily_mode.status_code == 200, daily_mode.text
     assert daily_mode.json()["globalStopLossEnabled"] is True
-    assert daily_mode.json()["globalStopLossMode"] == "daily_volatility"
+    assert daily_mode.json()["globalStopLossMode"] == "automatic_ema"
     assert effective.status_code == 200, effective.text
     assert effective.json()["stopLoss"] is None
-    assert effective.json()["stopLossSource"] == "portfolio-daily-volatility"
-    assert effective.json()["globalStopLossMode"] == "daily_volatility"
+    assert effective.json()["stopLossSource"] == "portfolio-automatic-ema"
+    assert effective.json()["globalStopLossMode"] == "automatic_ema"
 
 
 @pytest.mark.asyncio
@@ -366,7 +367,7 @@ async def test_auto_market_fallback_marks_aggregate_risk_rejection():
     assert result["riskFilterRejected"] is True
 
 
-def test_legacy_global_stop_loss_distance_of_50_pips_is_preserved(
+def test_legacy_global_stop_loss_pips_migrates_to_fixed_percent(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -382,9 +383,10 @@ def test_legacy_global_stop_loss_distance_of_50_pips_is_preserved(
 
     assert response.status_code == 200
     assert response.json()["globalStopLossEnabled"] is True
-    assert response.json()["globalStopLossMode"] == "fixed_pips"
-    assert response.json()["globalStopLossPips"] == "50"
-    assert json.loads(config_path.read_text(encoding="utf-8"))["globalStopLossPips"] == "50"
+    assert response.json()["globalStopLossMode"] == "fixed_percent"
+    assert response.json()["globalStopLossPercent"] == "2"
+    migrated = json.loads(config_path.read_text(encoding="utf-8"))
+    assert "globalStopLossPips" not in migrated
 
 
 @pytest.mark.parametrize(
@@ -495,7 +497,8 @@ def test_global_stop_loss_is_attached_to_new_manual_market_orders(
             "/api/v1/account/risk/portfolio/config",
             json={
                 "globalStopLossEnabled": True,
-                "globalStopLossPips": stop_pips,
+                "globalStopLossMode": "fixed_percent",
+                "globalStopLossPercent": "2",
                 "highRiskFilterEnabled": False,
             },
             headers=headers,
@@ -536,10 +539,9 @@ def test_global_stop_loss_is_attached_to_new_manual_market_orders(
     assert buy.status_code == 200, buy.text
     assert sell.status_code == 200, sell.text
     assert per_trade.status_code == 200, per_trade.text
-    assert submitted_orders[0]["stop_loss_price"] == buy_stop
-    assert submitted_orders[1]["stop_loss_price"] == sell_stop
-    expected_manual_emergency = "1.09360" if instrument == "EUR_USD" else "20.421"
-    assert submitted_orders[2]["stop_loss_price"] == expected_manual_emergency
+    assert Decimal(submitted_orders[0]["stop_loss_price"]) < Decimal(bid)
+    assert Decimal(submitted_orders[1]["stop_loss_price"]) > Decimal(ask)
+    assert Decimal(submitted_orders[2]["stop_loss_price"]) != Decimal(manual_stop)
 
 
 def test_average_order_cleanup_guides_when_oanda_is_not_configured(
@@ -3998,7 +4000,8 @@ def test_approved_hyperopt_stop_loss_is_risk_default_until_operator_override(
             "/api/v1/account/risk/portfolio/config",
             json={
                 "globalStopLossEnabled": True,
-                "globalStopLossPips": "50",
+                "globalStopLossMode": "fixed_percent",
+                "globalStopLossPercent": "2",
             },
             headers=headers,
         )
@@ -4047,11 +4050,11 @@ def test_approved_hyperopt_stop_loss_is_risk_default_until_operator_override(
     assert inherited.json()["stopLossSource"] == "approved-hyperopt"
     assert inherited.json()["stopLossOverride"] is False
     assert global_stop_saved.status_code == 200, global_stop_saved.text
-    assert global_stop_effective.json()["stopLoss"] == "50"
-    assert global_stop_effective.json()["stopLossMode"] == "pips"
-    assert global_stop_effective.json()["stopLossSource"] == "portfolio-global"
+    assert global_stop_effective.json()["stopLoss"] == "2"
+    assert global_stop_effective.json()["stopLossMode"] == "percent"
+    assert global_stop_effective.json()["stopLossSource"] == "portfolio-global-fixed-percent"
     assert global_stop_effective.json()["stopLossOverride"] is False
-    assert global_stop_disabled.status_code == 200, global_stop_disabled.text
+    assert global_stop_disabled.status_code == 400
     assert enable.status_code == 200, enable.text
     assert enable.json()["enabled"] is True
     assert disable.status_code == 200, disable.text

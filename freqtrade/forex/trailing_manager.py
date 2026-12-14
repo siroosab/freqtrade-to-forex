@@ -604,6 +604,7 @@ def position_protection_update(
     *,
     profile: TrailingProfile,
     trailing_active: bool = False,
+    trailing_distance_override: Decimal | None = None,
 ) -> ProtectionUpdate | None:
     units = Decimal(str(trade.get("currentUnits", "0")))
     if not units:
@@ -627,13 +628,13 @@ def position_protection_update(
             raise ValueError("OANDA returned an invalid trailing-stop price")
         if candles is None:
             raise ValueError("Candles are required to update an active trailing stop")
-        distance = adaptive_trailing_distance(
+        distance = _position_trailing_distance(
             candles,
             instrument,
-            gap_pips=profile.gap_pips,
-            profit_pips=profit_pips,
-            activation_offset_pips=activation_offset,
-            require_profit_lock=profit_pips > 0,
+            profile,
+            profit_pips,
+            activation_offset,
+            trailing_distance_override,
         )
         if distance == previous_distance:
             return None
@@ -653,13 +654,13 @@ def position_protection_update(
     if trailing_active:
         if candles is None:
             raise ValueError("Candles are required to activate an adverse-direction trailing stop")
-        distance = adaptive_trailing_distance(
+        distance = _position_trailing_distance(
             candles,
             instrument,
-            gap_pips=profile.gap_pips,
-            profit_pips=profit_pips,
-            activation_offset_pips=activation_offset,
-            require_profit_lock=profit_pips > 0,
+            profile,
+            profit_pips,
+            activation_offset,
+            trailing_distance_override,
         )
         precision_step = Decimal(1).scaleb(-instrument.display_precision)
         executable_price = quote.bid if units > 0 else quote.ask
@@ -702,6 +703,32 @@ def position_protection_update(
     stop_rounding = ROUND_FLOOR if units > 0 else ROUND_CEILING
     stop_price = stop_price.quantize(precision_step, rounding=stop_rounding)
     return ProtectionUpdate("fixed", format(stop_price, f".{instrument.display_precision}f"))
+
+
+def _position_trailing_distance(
+    candles: pd.DataFrame | None,
+    instrument: OandaInstrument,
+    profile: TrailingProfile,
+    profit_pips: Decimal,
+    activation_offset: Decimal,
+    override: Decimal | None,
+) -> Decimal:
+    if override is None:
+        if candles is None:
+            raise ValueError("Candles are required to calculate trailing-stop distance")
+        return adaptive_trailing_distance(
+            candles,
+            instrument,
+            gap_pips=profile.gap_pips,
+            profit_pips=profit_pips,
+            activation_offset_pips=activation_offset,
+            require_profit_lock=profit_pips > 0,
+        )
+    if not override.is_finite() or override <= 0:
+        raise ValueError("EMA loss-trailing distance must be positive")
+    return instrument.round_trailing_stop_distance(
+        max(override, minimum_trailing_stop_distance(instrument))
+    )
 
 
 def trailing_direction_action(

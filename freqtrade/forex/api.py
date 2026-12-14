@@ -106,7 +106,9 @@ from freqtrade.forex.portfolio_risk_filter import (
 )
 from freqtrade.forex.provider import OandaMarketDataProvider
 from freqtrade.forex.risk_preview import (
-    calculate_daily_volatility_stop,
+    DailyEmaBand,
+    calculate_daily_ema_band,
+    calculate_percent_stop_price,
     calculate_risk_stop_preview,
 )
 from freqtrade.forex.strategy_catalog import discover_strategy_files, validate_strategy_upload
@@ -140,7 +142,6 @@ from freqtrade.forex.trailing_manager import (
     best_favorable_price,
     emergency_stop_price,
     favorable_profit_pips,
-    global_stop_loss_extension_price,
     near_peak_profit_protection,
     position_protection_update,
     trailing_direction_action,
@@ -1692,22 +1693,24 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         ]
         risk["trailingTimeCycleHours"] = portfolio_risk["trailingTimeCycleHours"]
         risk["globalStopLossMode"] = portfolio_risk["globalStopLossMode"]
+        risk["globalStopLossPercent"] = portfolio_risk["globalStopLossPercent"]
+        risk["globalStopLossScale"] = portfolio_risk["globalStopLossScale"]
         risk["highRiskFilterEnabled"] = portfolio_risk["highRiskFilterEnabled"]
         risk["maxAggregateStopRiskPercent"] = portfolio_risk[
             "maxAggregateStopRiskPercent"
         ]
-        if portfolio_risk["globalStopLossMode"] == "fixed_pips":
-            risk["stopLoss"] = portfolio_risk["globalStopLossPips"]
-            risk["stopLossMode"] = "pips"
+        if portfolio_risk["globalStopLossMode"] == "fixed_percent":
+            risk["stopLoss"] = portfolio_risk["globalStopLossPercent"]
+            risk["stopLossMode"] = "percent"
             risk["stopLossOverride"] = False
-            risk["stopLossSource"] = "portfolio-global"
+            risk["stopLossSource"] = "portfolio-global-fixed-percent"
             risk.pop("stopLossIssue", None)
             return risk
-        if portfolio_risk["globalStopLossMode"] == "daily_volatility":
+        if portfolio_risk["globalStopLossMode"] == "automatic_ema":
             risk["stopLoss"] = None
             risk["stopLossMode"] = "price"
             risk["stopLossOverride"] = False
-            risk["stopLossSource"] = "portfolio-daily-volatility"
+            risk["stopLossSource"] = "portfolio-automatic-ema"
             risk.pop("stopLossIssue", None)
             return risk
         stop_loss_override = risk.get("stopLossOverride")
@@ -1751,8 +1754,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     ) -> str | None:
         config = load_portfolio_risk_state()
         stop_mode = str(config["globalStopLossMode"])
-        if stop_mode == "off":
-            return None
         instruments = await client.get_instruments((instrument,))
         if not instruments:
             raise HTTPException(
@@ -1760,8 +1761,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 detail=f"OANDA instrument metadata is unavailable for {instrument}",
             )
         metadata = instruments[0]
-        quote = None
-        if reference_price is None or stop_mode == "daily_volatility":
+        if reference_price is None:
             prices = await client.get_prices((instrument,))
             if not prices:
                 raise HTTPException(
@@ -1769,48 +1769,32 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     detail=f"OANDA market price is unavailable for {instrument}",
                 )
             quote = prices[0]
-            if reference_price is None:
-                reference_price = quote.ask if side == "BUY" else quote.bid
+            reference_price = quote.ask if side == "BUY" else quote.bid
         if not reference_price.is_finite() or reference_price <= 0:
             raise HTTPException(
                 status_code=503,
                 detail=f"OANDA returned an invalid entry price for {instrument}",
             )
-        if stop_mode == "daily_volatility":
-            if quote is None:
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"OANDA market spread is unavailable for {instrument}",
-                )
+        if stop_mode == "automatic_ema":
             try:
                 candles = await client.get_candles(instrument, "D", count=31)
-                daily_stop = calculate_daily_volatility_stop(
-                    candles=candles,
-                    instrument=metadata,
-                    side=side,
-                    entry_price=reference_price,
-                    spread=quote.spread,
-                )
+                band = calculate_daily_ema_band(candles)
             except ValueError as exc:
                 raise HTTPException(
                     status_code=503,
-                    detail=f"Daily volatility stop is unavailable for {instrument}: {exc}",
+                    detail=f"Daily EMA(5) stop is unavailable for {instrument}: {exc}",
                 ) from exc
-            return format(
-                daily_stop.stop_price,
-                f".{metadata.display_precision}f",
+            stop_percent = band.range_percent * Decimal(
+                str(config["globalStopLossScale"])
             )
-        stop_distance = Decimal(str(config["globalStopLossPips"])) * metadata.pip_size
-        stop_price = reference_price + (stop_distance if side == "SELL" else -stop_distance)
-        stop_price = stop_price.quantize(
-            Decimal(1).scaleb(-metadata.display_precision),
-            rounding=ROUND_UP if side == "SELL" else ROUND_DOWN,
+        else:
+            stop_percent = Decimal(str(config["globalStopLossPercent"]))
+        stop_price = calculate_percent_stop_price(
+            instrument=metadata,
+            side=side,
+            entry_price=reference_price,
+            stop_percent=stop_percent,
         )
-        if stop_price <= 0:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Global stop-loss distance is invalid for {instrument} at this price",
-            )
         return format(stop_price, f".{metadata.display_precision}f")
 
     async def enforce_aggregate_stop_risk_filter(
@@ -3998,9 +3982,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "trailingParameterMode": "manual",
             "trailingProfitBufferPips": "2",
             "trailingTimeCycleHours": 24,
-            "globalStopLossEnabled": False,
-            "globalStopLossMode": "off",
-            "globalStopLossPips": "50",
+            "globalStopLossEnabled": True,
+            "globalStopLossMode": "fixed_percent",
+            "globalStopLossPercent": "2",
+            "globalStopLossScale": "1.00",
             "highRiskFilterEnabled": True,
             "maxAggregateStopRiskPercent": "5",
             "cancelCorrelatedOrdersOnFill": False,
@@ -4039,12 +4024,19 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     }]
             if "_trailingAutoPeriods" not in loaded:
                 loaded["_trailingAutoPeriods"] = []
-            if "globalStopLossMode" not in loaded:
-                loaded["globalStopLossMode"] = (
-                    "fixed_pips"
-                    if loaded.get("globalStopLossEnabled") is True
-                    else "off"
-                )
+            legacy_stop_mode = loaded.get("globalStopLossMode")
+            if legacy_stop_mode in {"off", "fixed_pips", None}:
+                loaded["globalStopLossMode"] = "fixed_percent"
+                loaded.setdefault("globalStopLossPercent", defaults["globalStopLossPercent"])
+                portfolio_risk_state_migrated = True
+            elif legacy_stop_mode == "daily_volatility":
+                loaded["globalStopLossMode"] = "automatic_ema"
+                loaded.setdefault("globalStopLossScale", defaults["globalStopLossScale"])
+                portfolio_risk_state_migrated = True
+            elif legacy_stop_mode == "fixed_percent":
+                loaded.setdefault("globalStopLossPercent", defaults["globalStopLossPercent"])
+            elif legacy_stop_mode == "automatic_ema":
+                loaded.setdefault("globalStopLossScale", defaults["globalStopLossScale"])
             if "trailingActivationOffsetPips" not in loaded:
                 loaded["trailingActivationOffsetPips"] = loaded.get(
                     "trailingProfitBufferPips", defaults["trailingActivationOffsetPips"]
@@ -4124,12 +4116,48 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         merged["_trailingAutoPeriods"] = validated_periods
         if not isinstance(merged["globalStopLossMode"], str) or merged[
             "globalStopLossMode"
-        ] not in {"off", "fixed_pips", "daily_volatility"}:
+        ] not in {"fixed_percent", "automatic_ema"}:
             raise HTTPException(
                 status_code=500,
                 detail="Saved account-wide stop-loss mode is invalid",
             )
-        merged["globalStopLossEnabled"] = merged["globalStopLossMode"] != "off"
+        merged["globalStopLossEnabled"] = True
+        merged.pop("globalStopLossPips", None)
+        try:
+            global_stop_loss_percent = Decimal(str(merged["globalStopLossPercent"]))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide stop-loss percentage is invalid",
+            ) from exc
+        if (
+            not global_stop_loss_percent.is_finite()
+            or global_stop_loss_percent < Decimal("0.01")
+            or global_stop_loss_percent > Decimal(30)
+        ):
+            raise HTTPException(
+                status_code=500,
+                detail="Saved account-wide stop-loss percentage must be between 0.01 and 30%",
+            )
+        merged["globalStopLossPercent"] = format(global_stop_loss_percent, "f")
+        try:
+            global_stop_loss_scale = Decimal(str(merged["globalStopLossScale"]))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Saved automatic stop-loss scale is invalid",
+            ) from exc
+        if (
+            not global_stop_loss_scale.is_finite()
+            or global_stop_loss_scale < Decimal("0.25")
+            or global_stop_loss_scale > Decimal(3)
+            or (global_stop_loss_scale - Decimal("0.25")) % Decimal("0.05") != 0
+        ):
+            raise HTTPException(
+                status_code=500,
+                detail="Saved automatic stop-loss scale must be 0.25 to 3.00 in 0.05 steps",
+            )
+        merged["globalStopLossScale"] = format(global_stop_loss_scale, ".2f")
         if not isinstance(merged["highRiskFilterEnabled"], bool):
             raise HTTPException(
                 status_code=500,
@@ -4162,23 +4190,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 status_code=500,
                 detail="Saved correlated-order protection flag is invalid",
             )
-        try:
-            global_stop_loss_pips = Decimal(str(merged["globalStopLossPips"]))
-        except (InvalidOperation, TypeError, ValueError) as exc:
-            raise HTTPException(
-                status_code=500,
-                detail="Saved account-wide stop-loss distance is invalid",
-            ) from exc
-        if (
-            not global_stop_loss_pips.is_finite()
-            or global_stop_loss_pips <= 0
-            or global_stop_loss_pips > 10000
-        ):
-            raise HTTPException(
-                status_code=500,
-                detail="Saved account-wide stop-loss distance must be between 0 and 10000 pips",
-            )
-        merged["globalStopLossPips"] = format(global_stop_loss_pips, "f")
         if not isinstance(merged["entryPriceSource"], str) or merged[
             "entryPriceSource"
         ] not in {"market", "order_book", "order_book_level"}:
@@ -4572,35 +4583,30 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         if "globalStopLossMode" in payload:
             global_stop_mode = payload["globalStopLossMode"]
             if not isinstance(global_stop_mode, str) or global_stop_mode not in {
-                "off",
-                "fixed_pips",
-                "daily_volatility",
+                "fixed_percent",
+                "automatic_ema",
             }:
                 raise HTTPException(
                     status_code=400,
-                    detail="globalStopLossMode must be off, fixed_pips, or daily_volatility",
+                    detail="globalStopLossMode must be fixed_percent or automatic_ema",
                 )
             if "globalStopLossEnabled" in payload and (
                 not isinstance(payload["globalStopLossEnabled"], bool)
-                or payload["globalStopLossEnabled"]
-                != (global_stop_mode != "off")
+                or not payload["globalStopLossEnabled"]
             ):
                 raise HTTPException(
                     status_code=400,
-                    detail="globalStopLossEnabled must match globalStopLossMode",
+                    detail="globalStopLossEnabled must be true",
                 )
             candidate["globalStopLossMode"] = global_stop_mode
-            candidate["globalStopLossEnabled"] = global_stop_mode != "off"
+            candidate["globalStopLossEnabled"] = True
         elif "globalStopLossEnabled" in payload:
-            if not isinstance(payload["globalStopLossEnabled"], bool):
+            if payload["globalStopLossEnabled"] is not True:
                 raise HTTPException(
                     status_code=400,
-                    detail="globalStopLossEnabled must be a boolean",
+                    detail="globalStopLossEnabled must be true",
                 )
-            candidate["globalStopLossEnabled"] = payload["globalStopLossEnabled"]
-            candidate["globalStopLossMode"] = (
-                "fixed_pips" if payload["globalStopLossEnabled"] else "off"
-            )
+            candidate["globalStopLossEnabled"] = True
         if "highRiskFilterEnabled" in payload:
             if not isinstance(payload["highRiskFilterEnabled"], bool):
                 raise HTTPException(
@@ -4640,24 +4646,43 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             candidate["cancelCorrelatedOrdersOnFill"] = payload[
                 "cancelCorrelatedOrdersOnFill"
             ]
-        if "globalStopLossPips" in payload:
+        if "globalStopLossPercent" in payload:
             try:
-                global_stop_loss_pips = Decimal(str(payload["globalStopLossPips"]))
+                global_stop_loss_percent = Decimal(str(payload["globalStopLossPercent"]))
             except (InvalidOperation, TypeError, ValueError) as exc:
                 raise HTTPException(
                     status_code=400,
-                    detail="globalStopLossPips must be a number",
+                    detail="globalStopLossPercent must be a number",
                 ) from exc
             if (
-                not global_stop_loss_pips.is_finite()
-                or global_stop_loss_pips <= 0
-                or global_stop_loss_pips > 10000
+                not global_stop_loss_percent.is_finite()
+                or global_stop_loss_percent < Decimal("0.01")
+                or global_stop_loss_percent > Decimal(30)
             ):
                 raise HTTPException(
                     status_code=400,
-                    detail="globalStopLossPips must be greater than 0 and at most 10000",
+                    detail="globalStopLossPercent must be between 0.01 and 30",
                 )
-            candidate["globalStopLossPips"] = format(global_stop_loss_pips, "f")
+            candidate["globalStopLossPercent"] = format(global_stop_loss_percent, "f")
+        if "globalStopLossScale" in payload:
+            try:
+                global_stop_loss_scale = Decimal(str(payload["globalStopLossScale"]))
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="globalStopLossScale must be a number",
+                ) from exc
+            if (
+                not global_stop_loss_scale.is_finite()
+                or global_stop_loss_scale < Decimal("0.25")
+                or global_stop_loss_scale > Decimal(3)
+                or (global_stop_loss_scale - Decimal("0.25")) % Decimal("0.05") != 0
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="globalStopLossScale must be 0.25 to 3.00 in 0.05 steps",
+                )
+            candidate["globalStopLossScale"] = format(global_stop_loss_scale, ".2f")
         candidate["stopped"] = bool(payload.get("stopped", current.get("stopped", False)))
         if candidate["stopped"]:
             candidate["stopReason"] = str(payload.get("stopReason") or "Manually stopped from the risk control panel")
@@ -4858,6 +4883,37 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             ],
         }
 
+    @app.get("/api/v1/account/risk/ema-stop-preview")
+    async def risk_ema_stop_preview(pair: str = "EUR/USD") -> dict:
+        normalized_pair = normalize_pair(pair)
+        instrument = normalized_pair.replace("/", "_")
+        settings = OandaSettings.from_environment()
+        if not settings.token or not settings.account_id:
+            raise HTTPException(
+                status_code=503,
+                detail="Complete and confirm the OANDA account in Setup to load daily EMA(5).",
+            )
+        try:
+            async with OandaClient(
+                settings.token,
+                settings.account_id,
+                environment=settings.environment,
+            ) as client:
+                candles = await client.get_candles(instrument, "D", count=31)
+            band = calculate_daily_ema_band(candles)
+        except (OandaAPIError, OSError, InvalidOperation, ValueError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Daily EMA(5) band unavailable for {normalized_pair}: {exc}",
+            ) from exc
+        return {
+            "pair": normalized_pair,
+            "emaHigh5Daily": str(band.ema_high_5),
+            "emaLow5Daily": str(band.ema_low_5),
+            "rangePercent": str(band.range_percent),
+            "completedDailyCandles": band.completed_daily_candles,
+        }
+
     @app.get("/api/v1/account/risk/stop-preview")
     async def risk_stop_preview(
         pair: str = "EUR/USD",
@@ -4899,6 +4955,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     )
                 account = await client.get_account_summary()
                 candles = await client.get_candles(instrument, "D", count=31)
+                portfolio_config = load_portfolio_risk_state()
+                if portfolio_config["globalStopLossMode"] == "automatic_ema":
+                    ema_band = calculate_daily_ema_band(candles)
+                    stop_percent = ema_band.range_percent * Decimal(
+                        str(portfolio_config["globalStopLossScale"])
+                    )
+                else:
+                    stop_percent = Decimal(
+                        str(portfolio_config["globalStopLossPercent"])
+                    )
                 quote_currency = metadata.quote_currency
                 if not quote_currency:
                     raise HTTPException(
@@ -4926,10 +4992,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     side=normalized_side,
                     bid=quote.bid,
                     ask=quote.ask,
-                    spread=quote.spread,
                     account_nav=account.nav,
                     risk_fraction=Decimal(str(settings.risk_fraction)),
                     quote_to_account_rate=quote_to_account_rate,
+                    stop_percent=stop_percent,
                 )
         except HTTPException:
             raise
@@ -4944,13 +5010,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "side": preview.side,
             "entryPrice": str(preview.entry_price),
             "stopPrice": str(preview.stop_price),
+            "emergencyStopPrice": str(preview.emergency_stop_price),
             "pipSize": str(preview.pip_size),
             "pipLocation": metadata.pip_location,
             "stopDistancePips": str(preview.pip_distance),
-            "atr14Daily": str(preview.atr_14),
-            "emaHigh7Daily": str(preview.ema_high_7),
-            "emaLow7Daily": str(preview.ema_low_7),
-            "buffer": str(preview.buffer),
+            "emergencyStopDistancePips": str(preview.emergency_pip_distance),
+            "stopPercent": str(preview.stop_percent),
+            "emaRangePercent": str(preview.ema_range_percent),
+            "emaHigh5Daily": str(preview.ema_high_5),
+            "emaLow5Daily": str(preview.ema_low_5),
             "riskFraction": str(preview.risk_fraction),
             "riskBudget": str(preview.risk_budget),
             "estimatedRisk": str(preview.estimated_risk),
@@ -6789,7 +6857,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     portfolio_config = load_portfolio_risk_state()
                     entry_price = None
                     needs_entry_price = bool(stop_loss) or (
-                        portfolio_config["globalStopLossMode"] != "off"
+                        portfolio_config["globalStopLossMode"]
+                        in {"fixed_percent", "automatic_ema"}
                     ) or portfolio_config["highRiskFilterEnabled"]
                     if needs_entry_price:
                         prices = await client.get_prices((instrument,))
@@ -6805,17 +6874,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 detail=f"OANDA market is not tradeable for {instrument}",
                             )
                         entry_price = quote.ask if side == "BUY" else quote.bid
-                    if (
-                        portfolio_config["globalStopLossMode"] == "daily_volatility"
-                        or not stop_loss
-                    ):
-                        if portfolio_config["globalStopLossMode"] != "off":
-                            stop_loss = await account_global_stop_loss_price(
-                                client,
-                                instrument,
-                                side,
-                                entry_price,
-                            )
+                    stop_loss = await account_global_stop_loss_price(
+                        client,
+                        instrument,
+                        side,
+                        entry_price,
+                    )
                     instrument_values = (
                         await client.get_instruments((instrument,))
                         if stop_loss and entry_price is not None
@@ -6864,10 +6928,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 virtual_stop_order_comment(
                                     "Manual dashboard ticket",
                                     Decimal(str(stop_loss)),
-                                    refresh_daily_volatility=(
-                                        portfolio_config["globalStopLossMode"]
-                                        == "daily_volatility"
-                                    ),
+                                    refresh_daily_volatility=False,
                                 )
                                 if stop_loss
                                 else "Manual dashboard ticket"
@@ -7069,16 +7130,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 await enforce_live_portfolio_risk(client)
                 portfolio_config = load_portfolio_risk_state()
                 stop_loss = payload.get("stopLoss")
-                if (
-                    portfolio_config["globalStopLossMode"] == "daily_volatility"
-                    or not stop_loss
-                ):
-                    stop_loss = await account_global_stop_loss_price(
-                        client,
-                        symbol.replace("/", "_"),
-                        side,
-                        price,
-                    )
+                stop_loss = await account_global_stop_loss_price(
+                    client,
+                    symbol.replace("/", "_"),
+                    side,
+                    price,
+                )
                 instrument = symbol.replace("/", "_")
                 instrument_values = (
                     await client.get_instruments((instrument,)) if stop_loss else []
@@ -7131,10 +7188,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             virtual_stop_order_comment(
                                 "Manual dashboard ticket",
                                 Decimal(str(stop_loss)),
-                                refresh_daily_volatility=(
-                                    portfolio_config["globalStopLossMode"]
-                                    == "daily_volatility"
-                                ),
+                                refresh_daily_volatility=False,
                             )
                             if stop_loss
                             else "Manual dashboard ticket"
@@ -7609,10 +7663,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     set_virtual_stop_state(
                         trade_id,
                         Decimal(str(stop_loss)),
-                        refresh_daily_volatility=(
-                            load_portfolio_risk_state()["globalStopLossMode"]
-                            == "daily_volatility"
-                        ),
+                        refresh_daily_volatility=False,
                         emergency_price=(
                             emergency_price if not existing_stop and not existing_trailing else None
                         ),
@@ -7718,10 +7769,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     set_virtual_stop_state(
                         trade_id,
                         Decimal(str(stop_loss)),
-                        refresh_daily_volatility=(
-                            load_portfolio_risk_state()["globalStopLossMode"]
-                            == "daily_volatility"
-                        ),
+                        refresh_daily_volatility=False,
                         emergency_price=(
                             emergency_price if not existing_stop and not existing_trailing else None
                         ),
@@ -7861,10 +7909,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             virtual_stop_order_comment(
                                 f"average-for:{trade_id}",
                                 Decimal(str(stop_loss)),
-                                refresh_daily_volatility=(
-                                    portfolio_config["globalStopLossMode"]
-                                    == "daily_volatility"
-                                ),
+                                refresh_daily_volatility=False,
                             )
                             if stop_loss
                             else f"average-for:{trade_id}"
@@ -12650,6 +12695,62 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "source": "Global Signal confirmed close extrema",
             }
 
+        async def loss_ema_close_state(
+            client: OandaClient,
+            instrument_name: str,
+            trade_side: str,
+            primary_timeframe: str,
+        ) -> dict[str, str | bool]:
+            primary_candles = [
+                candle
+                for candle in await client.get_candles(
+                    instrument_name,
+                    supertrend_granularity(primary_timeframe),
+                    count=3,
+                )
+                if candle.complete
+            ]
+            if not primary_candles:
+                raise ValueError(
+                    f"Completed {primary_timeframe} candles are unavailable for {instrument_name}"
+                )
+            latest_candle = max(primary_candles, key=lambda candle: candle.time)
+            daily_candles = await client.get_candles(
+                instrument_name,
+                "D",
+                count=31,
+            )
+            ema_values = global_signal_ema_close_series(
+                [latest_candle.time],
+                primary_timeframe,
+                [
+                    {
+                        "time": candle.time,
+                        "close": candle.close,
+                        "complete": candle.complete,
+                    }
+                    for candle in daily_candles
+                ],
+            )
+            ema_close = ema_values[0]
+            if ema_close is None:
+                raise ValueError(
+                    f"Daily EMA(7) Close is unavailable for {instrument_name}"
+                )
+            close = latest_candle.close
+            active = (
+                close < ema_close
+                if trade_side == "LONG"
+                else close > ema_close
+            )
+            return {
+                "close": format(close, "f"),
+                "emaClose": format(ema_close, "f"),
+                "timeframe": primary_timeframe,
+                "candleTime": latest_candle.time,
+                "active": active,
+            }
+
         async def close_near_peak_profitable_trade(
             client: OandaClient,
             trade_id: str,
@@ -12794,6 +12895,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         ] = {}
                         direction_frames: dict[
                             str, dict[str, object] | None
+                        ] = {}
+                        ema_stop_band_cache: dict[str, DailyEmaBand] = {}
+                        loss_ema_state_cache: dict[
+                            tuple[str, str], dict[str, str | bool]
                         ] = {}
                         automatic_trailing_profile_cache: dict[
                             str, AutomaticTrailingParameters | None
@@ -13122,9 +13227,22 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     })
                                     persist_trailing_direction_state()
 
+                                current_loss = (
+                                    unrealized_pl is not None and unrealized_pl < 0
+                                )
                                 global_signal_exit_trailing = (
                                     trade_state.get("globalSignalExitTrailing") is True
+                                    and not current_loss
                                 )
+                                if (
+                                    current_loss
+                                    and trade_state.get("globalSignalExitTrailing") is True
+                                ):
+                                    trade_state["globalSignalExitTrailing"] = False
+                                    trade_state[
+                                        "globalSignalExitTrailingNotified"
+                                    ] = False
+                                    persist_trailing_direction_state()
                                 virtual_stop = virtual_stop_from_trade_comment(trade)
                                 if virtual_stop is not None and not isinstance(
                                     trade_state.get("virtualStopPrice"), str
@@ -13151,93 +13269,204 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     })
                                     persist_trailing_direction_state()
 
+                                policy_signature = ":".join((
+                                    str(config["globalStopLossMode"]),
+                                    str(config["globalStopLossPercent"]),
+                                    str(config["globalStopLossScale"]),
+                                ))
+                                prior_policy_signature = trade_state.get(
+                                    "globalStopLossPolicySignature"
+                                )
+                                if (
+                                    prior_policy_signature != policy_signature
+                                    or not isinstance(
+                                        trade_state.get("virtualStopPrice"), str
+                                    )
+                                    or (
+                                        unrealized_pl is not None
+                                        and unrealized_pl < 0
+                                        and trade_state.get(
+                                            "brokerStopPolicySignature"
+                                        ) != policy_signature
+                                    )
+                                ):
+                                    entry_price = Decimal(str(trade.get("price", "")))
+                                    if config["globalStopLossMode"] == "automatic_ema":
+                                        if instrument_name not in ema_stop_band_cache:
+                                            ema_stop_band_cache[instrument_name] = (
+                                                calculate_daily_ema_band(
+                                                    await client.get_candles(
+                                                        instrument_name,
+                                                        "D",
+                                                        count=31,
+                                                    )
+                                                )
+                                            )
+                                        stop_band = ema_stop_band_cache[instrument_name]
+                                        stop_percent = (
+                                            stop_band.range_percent
+                                            * Decimal(str(config["globalStopLossScale"]))
+                                        )
+                                    else:
+                                        stop_percent = Decimal(
+                                            str(config["globalStopLossPercent"])
+                                        )
+                                    stop_price = calculate_percent_stop_price(
+                                        instrument=instrument,
+                                        side="BUY" if units > 0 else "SELL",
+                                        entry_price=entry_price,
+                                        stop_percent=stop_percent,
+                                    )
+                                    emergency_price = emergency_stop_price(
+                                        entry_price,
+                                        stop_price,
+                                        "BUY" if units > 0 else "SELL",
+                                        instrument.display_precision,
+                                    )
+                                    trade_state.update({
+                                        "virtualStopPrice": format(stop_price, "f"),
+                                        "virtualStopDynamic": False,
+                                        "virtualStopRefreshed": True,
+                                        "stopLossPercent": format(stop_percent, "f"),
+                                        "stopLossGapPrice": format(
+                                            abs(entry_price - stop_price), "f"
+                                        ),
+                                        "globalStopLossPolicySignature": policy_signature,
+                                    })
+                                    if (
+                                        unrealized_pl is not None
+                                        and unrealized_pl < 0
+                                        and trade_state.get(
+                                            "brokerStopPolicySignature"
+                                        ) != policy_signature
+                                    ):
+                                        if virtual_stop_triggered(
+                                            "BUY" if units > 0 else "SELL",
+                                            quote.bid,
+                                            quote.ask,
+                                            stop_price,
+                                        ):
+                                            trade_state.update({
+                                                "brokerStopPolicySignature": policy_signature,
+                                                "virtualStopActivated": True,
+                                                "virtualStopActivatedAt": now.isoformat(),
+                                                "phase": "trailing",
+                                                "emaLossTrailActive": False,
+                                                "globalSignalExitTrailing": False,
+                                            })
+                                        else:
+                                            emergency_value = format(
+                                                emergency_price,
+                                                f".{instrument.display_precision}f",
+                                            )
+                                            await client.modify_trade_orders(
+                                                trade_id,
+                                                stop_loss_price=emergency_value,
+                                            )
+                                            trade["stopLossOrder"] = {
+                                                "price": emergency_value
+                                            }
+                                            trade.pop("trailingStopLossOrder", None)
+                                            trade_state.update({
+                                                "brokerEmergencyStopPrice": emergency_value,
+                                                "brokerStopPolicySignature": policy_signature,
+                                                "virtualStopActivated": False,
+                                                "phase": "waiting",
+                                                "emaLossTrailActive": False,
+                                                "globalSignalExitTrailing": False,
+                                            })
+                                    persist_trailing_direction_state()
+
+                                virtual_stop_activated = (
+                                    trade_state.get("virtualStopActivated") is True
+                                )
+                                virtual_stop_just_activated = False
+                                virtual_stop_price_value = trade_state.get(
+                                    "virtualStopPrice"
+                                )
+                                virtual_stop_price = None
+                                if virtual_stop_price_value is not None:
+                                    virtual_stop_price = Decimal(
+                                        str(virtual_stop_price_value)
+                                    )
+                                    if (
+                                        not virtual_stop_price.is_finite()
+                                        or virtual_stop_price <= 0
+                                    ):
+                                        raise ValueError(
+                                            "Persisted bot stop trigger is invalid"
+                                        )
+                                if (
+                                    virtual_stop_price is not None
+                                    and not virtual_stop_activated
+                                    and virtual_stop_triggered(
+                                        "BUY" if units > 0 else "SELL",
+                                        quote.bid,
+                                        quote.ask,
+                                        virtual_stop_price,
+                                    )
+                                ):
+                                    virtual_stop_activated = True
+                                    virtual_stop_just_activated = True
+                                    trade_state.update({
+                                        "virtualStopActivated": True,
+                                        "virtualStopActivatedAt": now.isoformat(),
+                                        "phase": "trailing",
+                                    })
+                                    persist_trailing_direction_state()
+
+                                loss_ema_state: dict[str, str | bool] | None = None
+                                loss_ema_trailing_active = False
+                                if (
+                                    current_loss
+                                    and virtual_stop_price is not None
+                                    and not virtual_stop_activated
+                                ):
+                                    global_signal = validate_global_signal_settings(
+                                        config
+                                    )
+                                    primary_timeframe = global_signal[
+                                        "primary_timeframe"
+                                    ]
+                                    loss_ema_key = (
+                                        instrument_name,
+                                        primary_timeframe,
+                                    )
+                                    if loss_ema_key not in loss_ema_state_cache:
+                                        loss_ema_state_cache[loss_ema_key] = (
+                                            await loss_ema_close_state(
+                                                client,
+                                                instrument_name,
+                                                trade_side,
+                                                primary_timeframe,
+                                            )
+                                        )
+                                    loss_ema_state = loss_ema_state_cache[
+                                        loss_ema_key
+                                    ]
+                                    loss_ema_trailing_active = (
+                                        loss_ema_state.get("active") is True
+                                    )
+                                    trade_state.update({
+                                        "emaCloseConditionActive": (
+                                            loss_ema_trailing_active
+                                        ),
+                                        "emaCloseValue": loss_ema_state.get(
+                                            "emaClose"
+                                        ),
+                                        "emaCloseCandleTime": loss_ema_state.get(
+                                            "candleTime"
+                                        ),
+                                        "emaCloseTimeframe": primary_timeframe,
+                                    })
+                                elif current_loss:
+                                    trade_state["emaCloseConditionActive"] = False
+
                                 if automatic_snapshot is not None:
                                     trade_state["automaticTrailingParameters"] = (
                                         automatic_snapshot
                                     )
                                     persist_trailing_direction_state()
-
-                                if (
-                                    config["globalStopLossMode"] == "fixed_pips"
-                                    and trade_state.get("virtualStopPrice") is None
-                                ):
-                                    extended_stop = global_stop_loss_extension_price(
-                                        trade,
-                                        quote,
-                                        instrument,
-                                        configured_distance_pips=Decimal(
-                                            str(config["globalStopLossPips"])
-                                        ),
-                                        filter_direction=current_direction,
-                                        daily_is_neutral=(
-                                            isinstance(filter_state, dict)
-                                            and filter_state.get("isNeutral") is True
-                                        ),
-                                        already_extended=(
-                                            trade_state.get("globalStopLossExtended") is True
-                                        ),
-                                    )
-                                    if extended_stop is not None:
-                                        await client.modify_trade_orders(
-                                            trade_id,
-                                            stop_loss_price=extended_stop,
-                                        )
-                                        extension_pips = Decimal(15)
-                                        updated_distance_pips = (
-                                            Decimal(str(config["globalStopLossPips"]))
-                                            + extension_pips
-                                        )
-                                        trade_state.update(
-                                            {
-                                                "globalStopLossExtended": True,
-                                                "globalStopLossOriginalPips": str(
-                                                    config["globalStopLossPips"]
-                                                ),
-                                                "globalStopLossExtensionPips": str(
-                                                    extension_pips
-                                                ),
-                                                "globalStopLossExtendedPips": str(
-                                                    updated_distance_pips
-                                                ),
-                                                "globalStopLossPrice": extended_stop,
-                                                "globalStopLossExtendedAt": now.isoformat(),
-                                                "fixedStopPrice": extended_stop,
-                                            }
-                                        )
-                                        trade["stopLossOrder"] = {"price": extended_stop}
-                                        persist_trailing_direction_state()
-                                        extension_details = {
-                                            "Pair": instrument_name.replace("_", "/"),
-                                            "Trade ID": trade_id,
-                                            "Side": trade_side,
-                                            "Original stop (pips)": str(
-                                                config["globalStopLossPips"]
-                                            ),
-                                            "Updated stop (pips)": str(
-                                                updated_distance_pips
-                                            ),
-                                            "Extension (pips)": str(extension_pips),
-                                            "Updated stop price": extended_stop,
-                                            "Filter direction": (
-                                                "NEUTRAL"
-                                                if isinstance(filter_state, dict)
-                                                and filter_state.get("isNeutral") is True
-                                                else current_direction
-                                            ),
-                                            "Time": now.isoformat(),
-                                        }
-                                        record_audit_event(
-                                            "positions.global_stop_loss.extended",
-                                            details=extension_details,
-                                            username="system",
-                                            role="system",
-                                            allowed=True,
-                                        )
-                                        queue_email_notification(
-                                            "global_stop_loss_extended",
-                                            "Global stop loss extended",
-                                            extension_details,
-                                        )
 
                                 previous_peak_value = trade_state.get("bestFavorablePrice")
                                 previous_peak = None
@@ -13342,87 +13571,28 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     phase,
                                     profit_pips,
                                 )
+                                previous_ema_loss_trail_active = (
+                                    trade_state.get("emaLossTrailActive") is True
+                                )
+                                if current_loss:
+                                    action = None
+                                    if not virtual_stop_activated:
+                                        if loss_ema_trailing_active:
+                                            if not previous_ema_loss_trail_active:
+                                                action = (
+                                                    "resume"
+                                                    if phase == "paused"
+                                                    else "activate"
+                                                )
+                                        elif (
+                                            previous_ema_loss_trail_active
+                                            and isinstance(trailing_order, dict)
+                                            and not profit_trailing_active
+                                        ):
+                                            action = "pause"
                                 if global_signal_exit_trailing:
                                     action = None
                                 global_signal_exit_notification_changed = False
-                                virtual_stop_activated = (
-                                    trade_state.get("virtualStopActivated") is True
-                                )
-                                virtual_stop_just_activated = False
-                                virtual_stop_price_value = trade_state.get(
-                                    "virtualStopPrice"
-                                )
-                                virtual_stop_price = None
-                                if virtual_stop_price_value is not None:
-                                    virtual_stop_price = Decimal(
-                                        str(virtual_stop_price_value)
-                                    )
-                                    if (
-                                        not virtual_stop_price.is_finite()
-                                        or virtual_stop_price <= 0
-                                    ):
-                                        raise ValueError(
-                                            "Persisted bot stop trigger is invalid"
-                                        )
-                                if (
-                                    virtual_stop_price is not None
-                                    and not virtual_stop_activated
-                                    and trade_state.get("virtualStopDynamic") is True
-                                    and trade_state.get("virtualStopRefreshed") is not True
-                                    and virtual_stop_triggered(
-                                        "BUY" if units > 0 else "SELL",
-                                        quote.bid,
-                                        quote.ask,
-                                        virtual_stop_price,
-                                    )
-                                ):
-                                    entry_price = Decimal(str(trade.get("price", "")))
-                                    daily_candles = await client.get_candles(
-                                        instrument_name,
-                                        "D",
-                                        count=31,
-                                    )
-                                    refreshed_stop = calculate_daily_volatility_stop(
-                                        candles=daily_candles,
-                                        instrument=instrument,
-                                        side="BUY" if units > 0 else "SELL",
-                                        entry_price=entry_price,
-                                        spread=quote.spread,
-                                    ).stop_price
-                                    emergency_stop_price(
-                                        entry_price,
-                                        refreshed_stop,
-                                        "BUY" if units > 0 else "SELL",
-                                        instrument.display_precision,
-                                    )
-                                    virtual_stop_price = refreshed_stop
-                                    trade_state.update({
-                                        "virtualStopPrice": format(
-                                            refreshed_stop, "f"
-                                        ),
-                                        "virtualStopRefreshed": True,
-                                        "virtualStopRefreshedAt": now.isoformat(),
-                                    })
-                                    persist_trailing_direction_state()
-                                if (
-                                    virtual_stop_price is not None
-                                    and not virtual_stop_activated
-                                    and virtual_stop_triggered(
-                                        "BUY" if units > 0 else "SELL",
-                                        quote.bid,
-                                        quote.ask,
-                                        virtual_stop_price,
-                                    )
-                                ):
-                                    virtual_stop_activated = True
-                                    virtual_stop_just_activated = True
-                                    trade_state.update({
-                                        "virtualStopActivated": True,
-                                        "virtualStopActivatedAt": now.isoformat(),
-                                        "phase": "trailing",
-                                    })
-                                    phase = "trailing"
-                                    persist_trailing_direction_state()
                                 if virtual_stop_activated:
                                     action = None
                                 if profit_trailing_active and action == "pause":
@@ -13566,6 +13736,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 should_trail = (
                                     global_signal_exit_trailing
                                     or virtual_stop_activated
+                                    or (
+                                        current_loss
+                                        and loss_ema_trailing_active
+                                        and not virtual_stop_activated
+                                    )
                                     or profit_trailing_active
                                     or action in {"activate", "resume"}
                                     or (
@@ -13585,6 +13760,27 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             )
                                         )
                                     candles = candle_frames[instrument_name]
+                                loss_trailing_distance = None
+                                if (
+                                    current_loss
+                                    and not profit_trailing_active
+                                    and (
+                                        virtual_stop_activated
+                                        or loss_ema_trailing_active
+                                    )
+                                ):
+                                    gap_value = trade_state.get("stopLossGapPrice")
+                                    if gap_value is not None:
+                                        loss_trailing_distance = Decimal(
+                                            str(gap_value)
+                                        )
+                                        if (
+                                            not loss_trailing_distance.is_finite()
+                                            or loss_trailing_distance <= 0
+                                        ):
+                                            raise ValueError(
+                                                "Persisted loss-trailing distance is invalid"
+                                            )
                                 update = position_protection_update(
                                     trade,
                                     quote,
@@ -13592,6 +13788,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     candles,
                                     profile=profile,
                                     trailing_active=should_trail,
+                                    trailing_distance_override=loss_trailing_distance,
                                 )
                                 if action == "pause" and not profit_trailing_active:
                                     if not isinstance(trailing_order, dict):
@@ -13615,7 +13812,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     )
                                     trade_state["phase"] = "paused"
                                     trade_state["fixedStopPrice"] = fixed_stop_value
-                                    action_title = "Trailing stop paused at fixed protection"
+                                    trade_state["emaLossTrailActive"] = False
+                                    action_title = (
+                                        "EMA Close loss trailing paused at fixed protection"
+                                        if current_loss
+                                        else "Trailing stop paused at fixed protection"
+                                    )
                                     action_status = "Paused"
                                 elif should_trail and update is not None:
                                     if update.kind != "trailing":
@@ -13628,8 +13830,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         instrument=instrument_name,
                                     )
                                     trade_state["phase"] = "trailing"
+                                    if current_loss and not virtual_stop_activated:
+                                        trade_state["emaLossTrailActive"] = (
+                                            loss_ema_trailing_active
+                                        )
                                     action_title = (
-                                        "Profit trailing stop activated"
+                                        "EMA Close loss trailing activated"
+                                        if current_loss
+                                        and loss_ema_trailing_active
+                                        and not virtual_stop_activated
+                                        else "Profit trailing stop activated"
                                         if profit_trailing_active and action is None
                                         else
                                         "Trailing stop resumed after adverse reversal"
@@ -13641,8 +13851,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     action_status = "Active"
                                 elif should_trail and action in {"activate", "resume"}:
                                     trade_state["phase"] = "pending"
+                                    if current_loss and loss_ema_trailing_active:
+                                        trade_state["emaLossTrailActive"] = True
                                     action_title = (
-                                        "Trailing activation waiting for protected level"
+                                        "EMA Close loss trailing waiting for safe activation"
+                                        if current_loss and loss_ema_trailing_active
+                                        else "Trailing activation waiting for protected level"
                                         if phase != "pending"
                                         else ""
                                     )
@@ -13742,6 +13956,19 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         else "global_signal_reversal_trailing_pending"
                                     )
                                 elif (
+                                    current_loss
+                                    and not profit_trailing_active
+                                    and loss_ema_state is not None
+                                ):
+                                    if loss_ema_trailing_active:
+                                        reason_code = (
+                                            "ema_close_loss_trailing_active"
+                                            if effective_trailing_active
+                                            else "ema_close_loss_trailing_pending"
+                                        )
+                                    else:
+                                        reason_code = "ema_close_loss_trailing_paused"
+                                elif (
                                     virtual_stop_price is not None
                                     and not effective_trailing_active
                                     and not profit_trailing_active
@@ -13818,6 +14045,40 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         else None
                                     ),
                                     "virtualStopActivated": virtual_stop_activated,
+                                    "stopLossPolicyMode": config[
+                                        "globalStopLossMode"
+                                    ],
+                                    "lossStopPercent": trade_state.get(
+                                        "stopLossPercent"
+                                    ),
+                                    "lossTrailingGapPrice": trade_state.get(
+                                        "stopLossGapPrice"
+                                    ),
+                                    "lossTrailingSource": (
+                                        "virtual_stop"
+                                        if virtual_stop_activated
+                                        else "ema_close"
+                                        if loss_ema_trailing_active
+                                        else None
+                                    ),
+                                    "emaCloseConditionActive": (
+                                        loss_ema_trailing_active
+                                    ),
+                                    "emaCloseValue": (
+                                        loss_ema_state.get("emaClose")
+                                        if loss_ema_state is not None
+                                        else trade_state.get("emaCloseValue")
+                                    ),
+                                    "emaCloseTimeframe": (
+                                        loss_ema_state.get("timeframe")
+                                        if loss_ema_state is not None
+                                        else trade_state.get("emaCloseTimeframe")
+                                    ),
+                                    "emaCloseCandleTime": (
+                                        loss_ema_state.get("candleTime")
+                                        if loss_ema_state is not None
+                                        else trade_state.get("emaCloseCandleTime")
+                                    ),
                                     "virtualStopDynamic": (
                                         trade_state.get("virtualStopDynamic") is True
                                     ),

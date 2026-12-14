@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from freqtrade.forex.api import create_app
 from freqtrade.forex.models import OandaCandle, OandaInstrument
 from freqtrade.forex.risk_preview import (
-    calculate_daily_volatility_stop,
+    calculate_daily_ema_band,
     calculate_risk_stop_preview,
 )
 
@@ -50,51 +50,40 @@ def _instrument(
 
 
 @pytest.mark.parametrize(
-    ("name", "pip_location", "precision", "expected_pip_size"),
+    ("side", "entry", "expected_stop", "expected_emergency"),
     [
-        ("EUR_USD", -4, 5, Decimal("0.0001")),
-        ("USD_JPY", -2, 3, Decimal("0.01")),
-        ("HKD_JPY", -2, 3, Decimal("0.01")),
+        ("BUY", Decimal("100.1"), Decimal("98.098"), Decimal("94.094")),
+        ("SELL", Decimal("99.9"), Decimal("101.898"), Decimal("105.894")),
     ],
 )
-@pytest.mark.parametrize(
-    ("side", "expected_stop"),
-    [("BUY", Decimal("98.900")), ("SELL", Decimal("101.100"))],
-)
-def test_daily_stop_preview_uses_broker_pip_metadata_and_direction(
-    name,
-    pip_location,
-    precision,
-    expected_pip_size,
+def test_percent_stop_preview_uses_entry_percentage_and_three_x_emergency_stop(
     side,
+    entry,
     expected_stop,
+    expected_emergency,
 ):
     preview = calculate_risk_stop_preview(
         candles=_candles(),
-        instrument=_instrument(name, pip_location, precision),
+        instrument=_instrument("EUR_USD", -4, 3),
         side=side,
         bid=Decimal("99.9"),
         ask=Decimal("100.1"),
-        spread=Decimal("0.2"),
         account_nav=Decimal(10000),
         risk_fraction=Decimal("0.01"),
         quote_to_account_rate=Decimal(1),
-    )
-    live_policy_stop = calculate_daily_volatility_stop(
-        candles=_candles(),
-        instrument=_instrument(name, pip_location, precision),
-        side=side,
-        entry_price=Decimal("100.1") if side == "BUY" else Decimal("99.9"),
-        spread=Decimal("0.2"),
+        stop_percent=Decimal(2),
     )
 
-    assert preview.pip_size == expected_pip_size
+    assert preview.pip_size == Decimal("0.0001")
+    assert preview.stop_percent == Decimal(2)
+    assert preview.emergency_stop_price == expected_emergency
     assert preview.stop_price == expected_stop
-    assert live_policy_stop.stop_price == preview.stop_price
     assert (
         preview.pip_distance
-        == abs((Decimal("100.1") if side == "BUY" else Decimal("99.9")) - expected_stop)
-        / expected_pip_size
+        == abs(entry - expected_stop) / Decimal("0.0001")
+    )
+    assert preview.emergency_pip_distance == (
+        abs(entry - expected_emergency) / Decimal("0.0001")
     )
     assert preview.units > 0
     assert preview.estimated_risk <= preview.risk_budget
@@ -121,10 +110,10 @@ def test_daily_stop_preview_ignores_incomplete_candles_and_requires_warmup():
             side="BUY",
             bid=Decimal("99.9"),
             ask=Decimal("100.1"),
-            spread=Decimal("0.2"),
             account_nav=Decimal(10000),
             risk_fraction=Decimal("0.01"),
             quote_to_account_rate=Decimal(1),
+            stop_percent=Decimal(2),
         )
 
 
@@ -193,11 +182,18 @@ def test_risk_stop_preview_endpoint_uses_oanda_loss_conversion_and_is_read_only(
     assert result["side"] == "SELL"
     assert result["pipSize"] == "0.01"
     assert result["pipLocation"] == -2
+    assert result["stopPercent"] == "2"
+    assert Decimal(result["emaRangePercent"]) > 0
+    assert Decimal(result["emaHigh5Daily"]) > Decimal(result["emaLow5Daily"])
+    assert Decimal(result["emergencyStopPrice"]) > Decimal(result["stopPrice"])
     assert result["accountCurrency"] == "GBP"
     assert result["quoteToAccountLossRate"] == "0.005"
     assert result["riskBudget"] == "100.00"
     assert result["completedDailyCandles"] == 30
     assert Decimal(result["stopPrice"]) > Decimal(result["entryPrice"])
+    assert Decimal(result["emergencyStopDistancePips"]) >= (
+        Decimal(result["stopDistancePips"]) * Decimal("2.99")
+    )
     assert 0 < int(result["units"]) <= 10000
     assert Decimal(result["estimatedRisk"]) <= Decimal(result["riskBudget"])
 
@@ -255,7 +251,7 @@ def test_global_signal_ema_band_endpoint_uses_completed_execution_candles(
     assert Decimal(result["points"][-1]["emaClose"]) == Decimal("100")
 
 
-def test_daily_volatility_mode_overrides_manual_stop_for_new_market_order(
+def test_automatic_ema_mode_overrides_manual_stop_for_new_market_order(
     tmp_path,
     monkeypatch,
 ):
@@ -264,7 +260,7 @@ def test_daily_volatility_mode_overrides_manual_stop_for_new_market_order(
     portfolio_config_path.write_text(
         json.dumps(
             {
-                "globalStopLossMode": "daily_volatility",
+                "globalStopLossMode": "automatic_ema",
                 "globalStopLossEnabled": True,
                 "highRiskFilterEnabled": False,
             }
@@ -299,6 +295,7 @@ def test_daily_volatility_mode_overrides_manual_stop_for_new_market_order(
                     bid=Decimal("20.53894"),
                     ask=Decimal("20.53904"),
                     spread=Decimal("0.00010"),
+                    tradeable=True,
                 )
             ]
 
@@ -349,4 +346,4 @@ def test_daily_volatility_mode_overrides_manual_stop_for_new_market_order(
         )
 
     assert response.status_code == 200, response.text
-    assert submitted_orders[0]["stop_loss_price"] == "19.529"
+    assert submitted_orders[0]["stop_loss_price"] == "17.457"

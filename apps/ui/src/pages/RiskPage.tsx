@@ -163,15 +163,29 @@ export function RiskPage() {
     && Number.isInteger(portfolioConfig.inverseTrailingEntryWaitMinutes)
     && portfolioConfig.inverseTrailingEntryWaitMinutes >= 1
     && portfolioConfig.inverseTrailingEntryWaitMinutes <= 60)
+  const globalStopSettingsValid = Boolean(portfolioConfig && (
+    portfolioConfig.globalStopLossMode === 'fixed_percent'
+      ? Number.isFinite(Number(portfolioConfig.globalStopLossPercent))
+        && Number(portfolioConfig.globalStopLossPercent) >= 0.01
+        && Number(portfolioConfig.globalStopLossPercent) <= 30
+      : Number.isFinite(Number(portfolioConfig.globalStopLossScale))
+        && Number(portfolioConfig.globalStopLossScale) >= 0.25
+        && Number(portfolioConfig.globalStopLossScale) <= 3
+        && Number.isInteger(Number(portfolioConfig.globalStopLossScale) * 20)
+  ))
   const portfolioSettingsValid = trailingSettingsValid
     && aggregateRiskSettingsValid
     && inverseEntrySettingsValid
+    && globalStopSettingsValid
   const portfolioMutation = useMutation({
     mutationFn: savePortfolioRiskConfig,
     onSuccess: async (saved) => {
       setPortfolioDraft(saved)
       queryClient.setQueryData(['portfolio-risk-config'], saved)
-      await queryClient.invalidateQueries({ queryKey: ['portfolio-risk-summary'] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['portfolio-risk-summary'] }),
+        queryClient.invalidateQueries({ queryKey: ['risk-stop-preview'] }),
+      ])
       await queryClient.invalidateQueries({ queryKey: ['aggregate-stop-risk'] })
     },
   })
@@ -493,16 +507,6 @@ export function RiskPage() {
       : 1
   const precision = quote?.displayPrecision ?? (selectedPair.endsWith('/JPY') ? 3 : 5)
   const pipSize = Number(quote?.pipSize)
-  const globalStopPriceDistance = portfolioConfig && Number.isFinite(pipSize) && pipSize > 0
-    && portfolioConfig.globalStopLossMode === 'fixed_pips'
-    ? Number(portfolioConfig.globalStopLossPips) * pipSize
-    : Number.NaN
-  const expectedFxPipSize = quote?.instrumentType === 'CURRENCY'
-    ? quote.quoteCurrency === 'JPY' ? 0.01 : 0.0001
-    : null
-  const pipMetadataMismatch = expectedFxPipSize !== null
-    && Number.isFinite(pipSize)
-    && pipSize !== expectedFxPipSize
   const side = selectedTrade?.side ?? 'BUY'
   const entryReference = Number(selectedTrade?.entryPrice)
   const marketReference = selectedTrade?.currentPrice
@@ -765,11 +769,9 @@ export function RiskPage() {
           {portfolioConfig && <>
             <div className="portfolio-risk-settings-strip" aria-label="Current account-wide settings">
               <div><span>Account exposure</span><strong>{portfolioConfig.maxAccountExposurePercent}%</strong></div>
-              <div><span>Global stop</span><strong>{portfolioConfig.globalStopLossMode === 'fixed_pips'
-                ? `Fixed · ${portfolioConfig.globalStopLossPips} pips`
-                : portfolioConfig.globalStopLossMode === 'daily_volatility'
-                  ? 'Daily volatility'
-                  : 'Off'}</strong></div>
+              <div><span>Global stop</span><strong>{portfolioConfig.globalStopLossMode === 'fixed_percent'
+                ? `Fixed · ${portfolioConfig.globalStopLossPercent}%`
+                : `Automatic · ${portfolioConfig.globalStopLossScale}× EMA range`}</strong></div>
               <div><span>Aggregate stop-risk cap</span><strong>
                 {portfolioConfig.highRiskFilterEnabled
                   ? `${portfolioConfig.maxAggregateStopRiskPercent}% NAV`
@@ -881,55 +883,57 @@ export function RiskPage() {
                     setPortfolioDraft({
                       ...portfolioConfig,
                       globalStopLossMode: mode,
-                      globalStopLossEnabled: mode !== 'off',
+                      globalStopLossEnabled: true,
                     })
                   }}
                 >
-                  <option value="off">Off · use pair / Hyperopt stop</option>
-                  <option value="fixed_pips">Fixed global pip distance</option>
-                  <option value="daily_volatility">Daily volatility stop &amp; size preview</option>
+                  <option value="fixed_percent">Fixed percentage</option>
+                  <option value="automatic_ema">Automatic · daily EMA(5) range</option>
                 </select>
                 <small id="account-global-stop-mode-help">
-                  Daily volatility uses the same D1 ATR(14), EMA high/low(7), and spread buffer as the preview.
+                  Both policies measure loss as a percentage of entry price. The EMA(5) high/low range for the selected pair is always shown below.
                 </small>
               </label>
-              {portfolioConfig.globalStopLossMode === 'fixed_pips' && <label className="portfolio-risk-global-stop-distance" htmlFor="account-global-stop-pips">
-                <span>Stop distance</span>
+              {portfolioConfig.globalStopLossMode === 'fixed_percent' && <label className="portfolio-risk-global-stop-distance" htmlFor="account-global-stop-percent">
+                <span>Fixed loss distance</span>
                 <span className="portfolio-risk-global-stop-input">
                   <input
-                    id="account-global-stop-pips"
-                    aria-label="Global stop loss distance in pips"
+                    id="account-global-stop-percent"
+                    aria-label="Global stop loss percentage"
                     type="number"
-                    min="0.1"
-                    max="10000"
-                    step="0.1"
-                    value={portfolioConfig.globalStopLossPips}
+                    min="0.01"
+                    max="30"
+                    step="0.01"
+                    value={portfolioConfig.globalStopLossPercent}
                     onChange={(event) => setPortfolioDraft({
                       ...portfolioConfig,
-                      globalStopLossPips: event.target.value,
+                      globalStopLossPercent: event.target.value,
                     })}
                   />
-                  <span>pips</span>
+                  <span>%</span>
                 </span>
               </label>}
+              {portfolioConfig.globalStopLossMode === 'automatic_ema' && <label className="portfolio-risk-global-stop-distance" htmlFor="account-global-stop-scale">
+                <span>EMA range multiplier · {portfolioConfig.globalStopLossScale}×</span>
+                <input
+                  id="account-global-stop-scale"
+                  aria-label="Daily EMA stop percentage multiplier"
+                  type="range"
+                  min="0.25"
+                  max="3"
+                  step="0.05"
+                  value={portfolioConfig.globalStopLossScale}
+                  onChange={(event) => setPortfolioDraft({
+                    ...portfolioConfig,
+                    globalStopLossScale: event.target.value,
+                  })}
+                />
+              </label>}
               <p className="portfolio-risk-global-stop-note">
-                {portfolioConfig.globalStopLossMode === 'daily_volatility'
-                  ? 'Sets a bot-managed trigger for every new manual and automatic entry, overriding pair and Hyperopt stops. At the trigger, the daily calculation is refreshed once before account-wide broker trailing starts. New entries also receive a broker emergency stop at three times the trigger distance; existing broker stops are unchanged.'
-                  : portfolioConfig.globalStopLossMode === 'fixed_pips'
-                    ? 'A fixed distance becomes the bot-managed trigger for new entries across every pair. New entries receive a broker emergency stop at three times that distance; account-wide broker trailing starts only after the trigger is reached.'
-                    : 'No account-wide trigger is applied. New entries use their pair risk setting or approved Hyperopt stop, with a broker emergency stop at three times that trigger distance.'}
+                {portfolioConfig.globalStopLossMode === 'automatic_ema'
+                  ? `For each new trade, the selected pair's completed D1 EMA(5) high/low range is multiplied by ${portfolioConfig.globalStopLossScale}× to set the virtual loss trigger. The broker emergency stop is 3× farther away; EMA Close can activate or pause loss-side broker trailing before that trigger.`
+                  : 'A fixed percentage of entry price sets the virtual loss trigger for every pair. The broker emergency stop is 3× farther away; EMA Close can activate or pause loss-side broker trailing before that trigger.'}
               </p>
-              {portfolioConfig.globalStopLossMode === 'fixed_pips' && quote?.pipSize && <p className="risk-pip-readout">
-                {selectedPair}: OANDA metadata says 1 pip = {quote.pipSize}
-                {quote.pipLocation !== undefined ? ` (pipLocation ${quote.pipLocation})` : ''}.
-                {' '}{portfolioConfig.globalStopLossPips} pips = {Number.isFinite(globalStopPriceDistance)
-                  ? globalStopPriceDistance.toFixed(quote.displayPrecision)
-                  : '—'} in price units.
-              </p>}
-              {pipMetadataMismatch && <p className="risk-preview-warning" role="status">
-                The broker pip size differs from the common FX convention for this quote currency.
-                Verify the instrument specification before relying on pip-based stops.
-              </p>}
               <section
                 className="risk-stop-preview"
                 aria-labelledby="risk-stop-preview-heading"
@@ -937,10 +941,8 @@ export function RiskPage() {
               >
                 <div className="risk-stop-preview-header">
                   <div>
-                    <h4 id="risk-stop-preview-heading">Daily volatility trigger &amp; size preview</h4>
-                    <p>{portfolioConfig.globalStopLossMode === 'daily_volatility'
-                        ? 'Used for new entries and refreshed once when the trigger is reached, just before broker trailing starts. Existing broker stops are unchanged.'
-                      : 'Suggestion only — it does not place or modify an order.'}</p>
+                    <h4 id="risk-stop-preview-heading">EMA range, stop trigger &amp; size preview</h4>
+                    <p>EMA range is always calculated for the selected pair. The stop preview reflects the saved policy and does not place an order.</p>
                   </div>
                   <label>
                     <span>Trade direction</span>
@@ -971,15 +973,17 @@ export function RiskPage() {
                 {riskStopPreview && !riskStopPreviewQuery.isError && <div className="risk-stop-preview-content">
                   <dl className="risk-stop-preview-values">
                     <div><dt>Market entry estimate</dt><dd>{Number(riskStopPreview.entryPrice).toFixed(precision)}</dd></div>
-                    <div><dt>Suggested stop</dt><dd>{Number(riskStopPreview.stopPrice).toFixed(precision)}</dd></div>
+                    <div><dt>EMA(5) high · D1</dt><dd>{Number(riskStopPreview.emaHigh5Daily).toFixed(precision)}</dd></div>
+                    <div><dt>EMA(5) low · D1</dt><dd>{Number(riskStopPreview.emaLow5Daily).toFixed(precision)}</dd></div>
+                    <div><dt>EMA band range</dt><dd>{Number(riskStopPreview.emaRangePercent).toFixed(3)}%</dd></div>
+                    <div><dt>Applied stop percentage</dt><dd>{Number(riskStopPreview.stopPercent).toFixed(3)}%</dd></div>
+                    <div><dt>Virtual loss trigger</dt><dd>{Number(riskStopPreview.stopPrice).toFixed(precision)}</dd></div>
+                    <div><dt>Emergency broker stop · 3×</dt><dd>{Number(riskStopPreview.emergencyStopPrice).toFixed(precision)}</dd></div>
                     <div><dt>Stop distance</dt><dd>{Number(riskStopPreview.stopDistancePips).toFixed(1)} pips</dd></div>
+                    <div><dt>Emergency distance</dt><dd>{Number(riskStopPreview.emergencyStopDistancePips).toFixed(1)} pips</dd></div>
                     <div><dt>Suggested units</dt><dd>{Number(riskStopPreview.units).toLocaleString()}</dd></div>
                     <div><dt>Risk budget</dt><dd>{Number(riskStopPreview.riskBudget).toLocaleString(undefined, { maximumFractionDigits: 2 })} {riskStopPreview.accountCurrency}</dd></div>
                     <div><dt>Estimated stop risk</dt><dd>{Number(riskStopPreview.estimatedRisk).toLocaleString(undefined, { maximumFractionDigits: 2 })} {riskStopPreview.accountCurrency}</dd></div>
-                    <div><dt>Daily ATR(14)</dt><dd>{Number(riskStopPreview.atr14Daily).toFixed(precision)}</dd></div>
-                    <div><dt>EMA high(7)</dt><dd>{Number(riskStopPreview.emaHigh7Daily).toFixed(precision)}</dd></div>
-                    <div><dt>EMA low(7)</dt><dd>{Number(riskStopPreview.emaLow7Daily).toFixed(precision)}</dd></div>
-                    <div><dt>Price buffer</dt><dd>{Number(riskStopPreview.buffer).toFixed(precision)}</dd></div>
                     <div>
                       <dt>Quote loss conversion</dt>
                       <dd>1 {quote?.quoteCurrency ?? 'quote'} = {riskStopPreview.quoteToAccountLossRate} {riskStopPreview.accountCurrency}</dd>
@@ -989,11 +993,11 @@ export function RiskPage() {
                     The risk budget supports less than OANDA&apos;s minimum trade size; no valid unit suggestion is available.
                   </p>}
                   <p className="risk-stop-preview-method">
-                    Based on {riskStopPreview.completedDailyCandles} completed D1 candles:
-                    Wilder ATR(14), EMA high/low(7), and a stop beyond both the 1×ATR distance
-                    and the EMA boundary, with a buffer of max(spread, 1 pip). Size uses the
+                    Based on {riskStopPreview.completedDailyCandles} completed D1 candles,
+                    EMA(5) high/low range is (EMA high − EMA low) ÷ EMA low × 100.
+                    The broker emergency stop is 3× the virtual trigger distance. Size uses the
                     configured {(Number(riskStopPreview.riskFraction) * 100).toFixed(2)}% risk
-                    budget and OANDA&apos;s account-loss conversion; the live order may be capped
+                    budget against the emergency stop and OANDA&apos;s account-loss conversion; the live order may be capped
                     further by exposure, margin, liquidity, or open-position limits.
                   </p>
                 </div>}

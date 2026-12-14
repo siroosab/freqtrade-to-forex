@@ -36,7 +36,10 @@ from freqtrade.forex.portfolio_risk_filter import (
     calculate_live_aggregate_stop_risk,
 )
 from freqtrade.forex.risk import units_for_fixed_risk
-from freqtrade.forex.risk_preview import calculate_daily_volatility_stop
+from freqtrade.forex.risk_preview import (
+    calculate_daily_ema_band,
+    calculate_percent_stop_price,
+)
 from freqtrade.forex.strategy_execution import (
     FreqtradeStrategyAdapter,
     approved_stop_distance_pips,
@@ -718,7 +721,7 @@ class OandaAutoStrategyExecutor:
             signal = Signal.FLAT
         panel_stop_loss = risk.get("stopLoss")
         if (
-            risk.get("stopLossSource") != "portfolio-daily-volatility"
+            risk.get("stopLossSource") != "portfolio-automatic-ema"
             and (
                 panel_stop_loss is None
                 or not str(panel_stop_loss).strip()
@@ -1080,9 +1083,39 @@ class OandaAutoStrategyExecutor:
                         reversal_time = str(
                             global_analysis["points"][transition_index]["endTime"]
                         )
+                        eligible_reversed_trades: list[dict[str, Any]] = []
+                        for trade in reversed_trades:
+                            try:
+                                unrealized_pl = Decimal(
+                                    str(trade.get("unrealizedPL", ""))
+                                )
+                            except (InvalidOperation, TypeError, ValueError) as exc:
+                                raise AutoExecutionError(
+                                    f"Open trade profit is invalid for {pair}"
+                                ) from exc
+                            if not unrealized_pl.is_finite():
+                                raise AutoExecutionError(
+                                    f"Open trade profit is not finite for {pair}"
+                                )
+                            if unrealized_pl >= 0:
+                                eligible_reversed_trades.append(trade)
+                        if not eligible_reversed_trades:
+                            self._mark_global_processed(instrument, candle_time)
+                            return {
+                                "pair": pair,
+                                "timeframe": entry_timeframe,
+                                "signal": signal.value,
+                                "candleTime": candle_time,
+                                "status": "loss_exit_suppressed",
+                                "reason": (
+                                    "Global Signal reversal trailing does not manage "
+                                    "losing trades; the configured loss-stop policy remains active."
+                                ),
+                                "reversalSide": active_global_transition["side"],
+                            }
                         requested_trade_ids: list[str] = []
                         newly_requested = False
-                        for trade in reversed_trades:
+                        for trade in eligible_reversed_trades:
                             trade_id = str(trade.get("id", "")).strip()
                             if not trade_id:
                                 raise AutoExecutionError(
@@ -1797,9 +1830,7 @@ class OandaAutoStrategyExecutor:
         broker_comment = virtual_stop_order_comment(
             entry_signal_comment,
             stop_price,
-            refresh_daily_volatility=(
-                risk.get("stopLossSource") == "portfolio-daily-volatility"
-            ),
+            refresh_daily_volatility=False,
         )
         self._mark_processed(instrument, candle_time)
         try:
@@ -1933,9 +1964,7 @@ class OandaAutoStrategyExecutor:
             broker_comment = virtual_stop_order_comment(
                 entry_signal_comment,
                 stop_price,
-                refresh_daily_volatility=(
-                    risk.get("stopLossSource") == "portfolio-daily-volatility"
-                ),
+                refresh_daily_volatility=False,
             )
             self._mark_processed(instrument, candle_time)
             result = await self.client.create_limit_order(
@@ -2213,9 +2242,7 @@ class OandaAutoStrategyExecutor:
             broker_comment = virtual_stop_order_comment(
                 str(retry.get("entrySignalComment", "entry-signal:unknown:unknown")),
                 stop_price,
-                refresh_daily_volatility=(
-                    risk.get("stopLossSource") == "portfolio-daily-volatility"
-                ),
+                refresh_daily_volatility=False,
             )
             existing_extensions = existing_order.get("tradeClientExtensions") or {}
             trade_client_extensions = {
@@ -2355,10 +2382,7 @@ class OandaAutoStrategyExecutor:
                     "comment": virtual_stop_order_comment(
                         original_comment,
                         stop_price,
-                        refresh_daily_volatility=(
-                            risk.get("stopLossSource")
-                            == "portfolio-daily-volatility"
-                        ),
+                        refresh_daily_volatility=False,
                     ),
                 },
             )
@@ -2607,22 +2631,25 @@ class OandaAutoStrategyExecutor:
             pip_size=metadata.pip_size,
         )
         async def stop_for_entry(entry: Decimal) -> Decimal:
-            if risk.get("stopLossSource") == "portfolio-daily-volatility":
+            if risk.get("stopLossSource") == "portfolio-automatic-ema":
                 try:
                     candles = await self.client.get_candles(
                         price.instrument,
                         "D",
                         count=31,
                     )
-                    return calculate_daily_volatility_stop(
-                        candles=candles,
+                    band = calculate_daily_ema_band(candles)
+                    stop_percent = band.range_percent * Decimal(
+                        str(risk["globalStopLossScale"])
+                    )
+                    return calculate_percent_stop_price(
                         instrument=metadata,
                         side="BUY" if side == "long" else "SELL",
                         entry_price=entry,
-                        spread=price.spread,
-                    ).stop_price
+                        stop_percent=stop_percent,
+                    )
                 except (OandaAPIError, OSError, ValueError) as exc:
-                    message = f"Daily volatility stop is unavailable for {pair}: {exc}"
+                    message = f"Daily EMA(5) stop is unavailable for {pair}: {exc}"
                     if risk.get("highRiskFilterEnabled") is True:
                         raise RiskFilterRejected(message) from exc
                     raise AutoExecutionError(message) from exc
@@ -2835,6 +2862,32 @@ class OandaAutoStrategyExecutor:
         )
         if not should_exit and not opposite and not roi_exit:
             return None
+
+        try:
+            unrealized_pl = Decimal(
+                str(automated_trades[0].get("unrealizedPL", ""))
+            )
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise AutoExecutionError(
+                f"Open trade profit is invalid while evaluating exits for {pair}"
+            ) from exc
+        if not unrealized_pl.is_finite():
+            raise AutoExecutionError(
+                f"Open trade profit is not finite while evaluating exits for {pair}"
+            )
+        if unrealized_pl < 0:
+            self._mark_processed(instrument, candle_time)
+            return {
+                "pair": pair,
+                "timeframe": timeframe,
+                "signal": signal.value,
+                "candleTime": candle_time,
+                "status": "loss_exit_suppressed",
+                "reason": (
+                    "Strategy, opposite-signal, and ROI exits are suppressed while "
+                    "the automated trade is losing; the configured stop policy remains active."
+                ),
+            }
 
         closed = await self._close_automated_trades(automated_trades)
         open_trades[:] = [trade for trade in open_trades if trade not in automated_trades]

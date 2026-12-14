@@ -323,8 +323,8 @@ def test_manual_order_over_aggregate_limit_is_rejected_and_emailed(
         response = client.post(
             "/api/v1/account/risk/portfolio/config",
             json={
-                "globalStopLossMode": "fixed_pips",
-                "globalStopLossPips": "50",
+                "globalStopLossMode": "fixed_percent",
+                "globalStopLossPercent": "2",
                 "maxAggregateStopRiskPercent": "5",
                 "highRiskFilterEnabled": True,
             },

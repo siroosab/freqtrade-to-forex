@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, getTradePriceHistory, modifyManualPosition, modifyPendingOrder, setAutoExecution, setFastTrade, startTrailingRecovery, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade, type GlobalSignalEntryTracking, type TradePriceHistory } from '../api/mockApi'
+import { cancelPendingOrder, closeManualPosition, createManualClientOrderId, findRecentStrategySignal, getAccountPerformanceHistory, getAccountSummary, getPortfolioRiskSummary, getAutoExecutionStatus, getBrokerPendingOrders, getBrokerPositions, getMarketQuote, getMarketStatus, getPortfolioSummary, getSetupStatus, getTradePriceHistory, modifyManualPosition, modifyPendingOrder, setAutoExecution, setFastTrade, submitLimitOrder, submitMarketOrder, type AutoExecutionResult, type BrokerPendingOrder, type BrokerTrade, type GlobalSignalEntryTracking, type TradePriceHistory } from '../api/mockApi'
 import type { AccountPerformancePoint } from '../types'
 import { useForexSocket } from '../hooks/useForexSocket'
 import { useUiStore } from '../store/useUiStore'
@@ -922,6 +922,12 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
       return `Bot stop trigger was reached at ${management.virtualStopPrice ?? position.virtualStopPrice ?? 'its configured price'}; account-wide broker trailing is not active yet, so the emergency stop remains.${management.emergencyStopPrice ? ` Emergency stop: ${management.emergencyStopPrice}.` : ''}`
     case 'virtual_stop_trailing_active':
       return `Bot stop trigger was reached at ${management.virtualStopPrice ?? position.virtualStopPrice ?? 'its configured price'}; account-wide broker trailing is active with a ${gap} gap.${stopText}`
+    case 'ema_close_loss_trailing_active':
+      return `EMA Close (${management.emaCloseTimeframe ?? 'configured timeframe'}) is on the loss-trailing side for this ${tradeSide} trade. Broker trailing is active with a ${gap} gap; it will pause if the EMA condition reverses.${stopText}`
+    case 'ema_close_loss_trailing_pending':
+      return `EMA Close (${management.emaCloseTimeframe ?? 'configured timeframe'}) activated loss-side trailing, but the broker cannot safely tighten the stop yet. Existing protection remains in place.${stopText}`
+    case 'ema_close_loss_trailing_paused':
+      return `EMA Close is not currently on the loss-trailing side. Loss trailing is paused and the existing broker stop remains frozen; the virtual trigger is still monitored.${stopText}`
     case 'profit_trailing_active':
       return `🛡️ Profit buffer reached (${profit} / ${activationOffset}). Broker trailing is active with a ${gap} gap; still open until price reaches its stop.${stopText}`
     case 'profit_trailing_pending':
@@ -1016,7 +1022,6 @@ export function DashboardPage() {
   const queryClient = useQueryClient()
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [closeTarget, setCloseTarget] = useState<BrokerTrade | null>(null)
-  const [closeFollowEnabled, setCloseFollowEnabled] = useState(true)
   const [isClosing, setIsClosing] = useState(false)
   const [closeError, setCloseError] = useState<string | null>(null)
   const [modifyPositionTarget, setModifyPositionTarget] = useState<BrokerTrade | null>(null)
@@ -1351,11 +1356,7 @@ export function DashboardPage() {
     setIsClosing(true)
     setCloseError(null)
     try {
-      if (Number(closeTarget.pnl) < 0 && closeFollowEnabled) {
-        await startTrailingRecovery(closeTarget.id)
-      } else {
-        await closeManualPosition(closeTarget.id)
-      }
+      await closeManualPosition(closeTarget.id)
       await queryClient.invalidateQueries({ queryKey: ['broker-positions'] })
       setCloseTarget(null)
     } catch (error) {
@@ -2035,13 +2036,11 @@ export function DashboardPage() {
                             <small className={`trailing-management-note ${position.virtualStopActivated ? 'positive' : ''}`}>
                               {position.virtualStopActivated
                                 ? position.stopLossType === 'trailing'
-                                  ? `Bot trigger reached at ${position.virtualStopPrice} · broker trailing active`
-                                  : `Bot trigger reached at ${position.virtualStopPrice} · broker trailing activation pending`
-                                : `Bot trigger waiting at ${position.virtualStopPrice}`}
-                              {position.virtualStopDynamic
-                                ? position.virtualStopRefreshed
-                                  ? ' · daily-volatility trigger refreshed'
-                                  : ' · daily-volatility refresh pending'
+                                  ? `Virtual loss trigger reached at ${position.virtualStopPrice} · broker trailing active`
+                                  : `Virtual loss trigger reached at ${position.virtualStopPrice} · broker trailing activation pending`
+                                : `Virtual loss trigger waiting at ${position.virtualStopPrice}`}
+                              {position.trailingManagement?.emaCloseTimeframe
+                                ? ` · EMA Close ${position.trailingManagement.emaCloseConditionActive ? 'active' : 'paused'} (${position.trailingManagement.emaCloseTimeframe})`
                                 : ''}
                               {position.emergencyStopPrice
                                 ? ` · emergency stop ${position.emergencyStopPrice}`
@@ -2107,7 +2106,7 @@ export function DashboardPage() {
                         {positionView === 'open' && (position.manual || position.source === 'auto') && userRole !== 'viewer' ? (
                           <>
                             {position.manual && <button className="modify-position-button" type="button" onClick={() => { setModifyError(null); setModifyStopLoss(position.virtualStopPrice ?? ''); setModifyTakeProfit(position.takeProfit ?? ''); setModifyPositionTarget(position) }}>Modify</button>}
-                            <button className="close-position-button" type="button" onClick={() => { setCloseError(null); setCloseFollowEnabled(true); setCloseTarget(position) }}>Close</button>
+                            <button className="close-position-button" type="button" onClick={() => { setCloseError(null); setCloseTarget(position) }}>Close</button>
                           </>
                         ) : positionView === 'closed' ? <span className="muted-cell">Closed</span> : '—'}
                         </div>
@@ -2852,21 +2851,15 @@ export function DashboardPage() {
             <p className="eyebrow">{closeTarget.source === 'auto' ? 'Automatic strategy position' : 'Manual position'}</p>
             <h3>Close {closeTarget.symbol} {closeTarget.side}?</h3>
             {Number(closeTarget.pnl) < 0 && (
-              <>
-                <p>This position is currently losing ({closeTarget.pnl}). If Global Signal is enabled, loss-side trailing waits for an opposite confirmed close extremum while the broker stop remains in place. Otherwise, close it at the broker’s current market price or keep the existing stop.</p>
-                <label className="trailing-recovery-option">
-                  <input type="checkbox" checked={closeFollowEnabled} onChange={(event) => setCloseFollowEnabled(event.target.checked)} />
-                  <span>Keep open for Global Signal loss-side trailing, if enabled for this pair <small>(enabled by default)</small></span>
-                </label>
-              </>
+              <p>This position is currently losing ({closeTarget.pnl}). The configured virtual stop and EMA Close trailing policy remain active while it stays open. Confirming below is an explicit manual market close.</p>
             )}
-            {(Number(closeTarget.pnl) >= 0 || !closeFollowEnabled) && (
+            {Number(closeTarget.pnl) >= 0 && (
               <p>Close all {Number(closeTarget.units).toLocaleString()} units at the broker’s current market price. This cannot be undone.</p>
             )}
             {closeError && <p className="inline-error">{closeError}</p>}
             <div className="modal-actions">
               <button className="secondary-action" disabled={isClosing} onClick={() => setCloseTarget(null)}>Cancel</button>
-              <button className={Number(closeTarget.pnl) < 0 && closeFollowEnabled ? 'primary-action' : 'danger-action'} disabled={isClosing} onClick={handlePositionClose}>{isClosing ? (closeFollowEnabled && Number(closeTarget.pnl) < 0 ? 'Keeping position open…' : 'Closing…') : closeFollowEnabled && Number(closeTarget.pnl) < 0 ? 'Keep position open' : 'Confirm close'}</button>
+              <button className="danger-action" disabled={isClosing} onClick={handlePositionClose}>{isClosing ? 'Closing…' : 'Confirm manual close'}</button>
             </div>
           </div>
         </div>

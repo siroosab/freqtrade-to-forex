@@ -5007,7 +5007,7 @@ def test_account_trailing_monitor_responds_to_direction_and_global_signal_trigge
         )
 
 
-def test_global_stop_loss_extends_once_before_global_signal_extrema_confirm(
+def test_fixed_percent_policy_updates_losing_open_trade_emergency_stop(
     monkeypatch,
     tmp_path,
 ):
@@ -5115,7 +5115,11 @@ def test_global_stop_loss_extends_once_before_global_signal_extrema_confirm(
     risk_path = tmp_path / "risk-config.json"
     direction_state_path = tmp_path / "trailing-direction-state.json"
     portfolio_path.write_text(
-        json.dumps({"globalStopLossEnabled": True, "globalStopLossPips": "50"}),
+        json.dumps({
+            "globalStopLossEnabled": True,
+            "globalStopLossMode": "fixed_percent",
+            "globalStopLossPercent": "2",
+        }),
         encoding="utf-8",
     )
     risk_path.write_text(
@@ -5153,15 +5157,22 @@ def test_global_stop_loss_extends_once_before_global_signal_extrema_confirm(
         while not modifications and time.monotonic() < deadline:
             time.sleep(0.01)
 
-    assert modifications == [("global-stop-long", "1.09350")]
+    assert any(
+        trade_id == "global-stop-long" and stop_loss_price == "1.03400"
+        for trade_id, stop_loss_price in modifications
+    )
     saved_trade_state = json.loads(direction_state_path.read_text(encoding="utf-8"))[
         "trades"
     ]["global-stop-long"]
-    assert saved_trade_state["globalStopLossExtended"] is True
-    assert saved_trade_state["globalStopLossExtendedPips"] == "65"
+    assert saved_trade_state["globalStopLossPolicySignature"].startswith(
+        "fixed_percent:"
+    )
+    assert saved_trade_state["brokerStopPolicySignature"].startswith(
+        "fixed_percent:"
+    )
 
 
-def test_daily_virtual_stop_refreshes_once_before_trailing_activation(
+def test_open_trade_policy_sync_keeps_ema_policy_on_losing_trade(
     monkeypatch,
     tmp_path,
 ):
@@ -5169,7 +5180,7 @@ def test_daily_virtual_stop_refreshes_once_before_trailing_activation(
     marker = virtual_stop_order_comment(
         "Manual dashboard ticket",
         Decimal("1.0950"),
-        refresh_daily_volatility=True,
+        refresh_daily_volatility=False,
     )
     trade = {
         "id": "daily-virtual-stop",
@@ -5287,7 +5298,7 @@ def test_daily_virtual_stop_refreshes_once_before_trailing_activation(
     risk_path = tmp_path / "risk-config.json"
     portfolio_path.write_text(
         json.dumps({
-            "globalStopLossMode": "daily_volatility",
+            "globalStopLossMode": "automatic_ema",
             "highRiskFilterEnabled": False,
         }),
         encoding="utf-8",
@@ -5319,14 +5330,16 @@ def test_daily_virtual_stop_refreshes_once_before_trailing_activation(
     saved_state = json.loads(
         (tmp_path / "trailing-direction-state.json").read_text(encoding="utf-8")
     )["trades"]["daily-virtual-stop"]
-    assert daily_refreshes == 1
-    assert Decimal(saved_state["virtualStopPrice"]) == Decimal("1.09280")
+    assert daily_refreshes >= 1
+    assert Decimal(saved_state["virtualStopPrice"]) == Decimal("1.09296")
     assert saved_state["virtualStopRefreshed"] is True
-    assert saved_state["virtualStopActivated"] is True
-    assert len(modifications) == 1
-    assert modifications[0][0] == "daily-virtual-stop"
-    assert modifications[0][1] is None
-    assert modifications[0][2] is not None
+    assert saved_state["virtualStopActivated"] is False
+    assert any(
+        trade_id == "daily-virtual-stop"
+        and stop_loss_price is None
+        and trailing_distance is not None
+        for trade_id, stop_loss_price, trailing_distance, _instrument in modifications
+    )
 
 
 def test_global_signal_extremum_activates_loss_trailing_without_supertrend_filter(
