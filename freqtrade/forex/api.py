@@ -2309,17 +2309,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "from the strategies folder; approve an available strategy"
                     )
             risk = effective_risk_config_for_pair(pair)
-            if (
-                risk.get("stopLossSource") != "portfolio-daily-volatility"
-                and not risk.get("stopLoss")
-            ):
+            automatic_ema_stop = (
+                risk.get("stopLossSource") == "portfolio-automatic-ema"
+            )
+            if not automatic_ema_stop and not risk.get("stopLoss"):
                 issues.append(
                     str(
                         risk.get("stopLossIssue")
                         or f"Configure a stop loss for {pair} in Risk controls"
                     )
                 )
-            elif risk.get("stopLossSource") != "portfolio-daily-volatility":
+            elif not automatic_ema_stop:
                 try:
                     stop_loss_value = Decimal(str(risk["stopLoss"]))
                 except (InvalidOperation, TypeError, ValueError):

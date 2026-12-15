@@ -3741,7 +3741,7 @@ def test_broker_positions_show_the_live_trailing_stop_price(tmp_path, monkeypatc
     assert response.json()["open"][0]["trailingStopDistance"] == "0.00070"
 
 
-def test_auto_execution_reports_missing_stop_loss_for_all_configured_pairs(
+def test_default_fixed_percent_stop_policy_passes_auto_execution_readiness(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -3754,6 +3754,10 @@ def test_auto_execution_reports_missing_stop_loss_for_all_configured_pairs(
     monkeypatch.setenv("OANDA_EXECUTION_MODE", "practice")
     monkeypatch.setenv("OANDA_INSTRUMENTS", "EUR_USD,GBP_USD")
     monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(tmp_path / "risk-config.json"))
+    monkeypatch.setenv(
+        "OANDA_PORTFOLIO_RISK_CONFIG_PATH",
+        str(tmp_path / "portfolio-risk.json"),
+    )
     setup = {
         "pair_strategies": {"EUR_USD": "TestStrategy", "GBP_USD": "TestStrategy"},
         "pair_timeframes": {"EUR_USD": "5m", "GBP_USD": "5m"},
@@ -3772,28 +3776,98 @@ def test_auto_execution_reports_missing_stop_loss_for_all_configured_pairs(
     }
     (tmp_path / "config.json").write_text(json.dumps(setup), encoding="utf-8")
 
+    async def empty_cycle(_self):
+        return []
+
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaAutoStrategyExecutor.run_cycle",
+        empty_cycle,
+    )
     with TestClient(create_app(tmp_path / "api.sqlite")) as client:
+        headers = _auth_headers(client)
         response = client.post(
+            "/api/v1/strategy/auto-execution",
+            json={"enabled": True},
+            headers=headers,
+        )
+        status = client.get("/api/v1/strategy/auto-execution")
+        client.post(
+            "/api/v1/strategy/auto-execution",
+            json={"enabled": False},
+            headers=headers,
+        )
+
+    assert response.status_code == 200, response.text
+    assert [
+        (pair["pair"], pair["status"], pair["ready"])
+        for pair in status.json()["pairStatuses"]
+    ] == [
+        ("EUR/USD", "running", True),
+        ("GBP/USD", "running", True),
+    ]
+
+
+def test_automatic_ema_stop_policy_passes_auto_execution_readiness(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OANDA_CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.setenv(
+        "OANDA_AUTO_EXECUTION_STATE_PATH",
+        str(tmp_path / "auto-execution.json"),
+    )
+    monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(tmp_path / "portfolio-risk.json"))
+    monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(tmp_path / "risk-config.json"))
+    monkeypatch.setenv("OANDA_TOKEN", "test-token")
+    monkeypatch.setenv("OANDA_ACCOUNT_ID", "test-account")
+    monkeypatch.setenv("OANDA_ENVIRONMENT", "practice")
+    monkeypatch.setenv("OANDA_EXECUTION_MODE", "practice")
+    monkeypatch.setenv("OANDA_INSTRUMENTS", "EUR_USD")
+    (tmp_path / "config.json").write_text(
+        json.dumps({
+            "pair_strategies": {"EUR_USD": "TestStrategy"},
+            "pair_timeframes": {"EUR_USD": "5m"},
+            "pair_approved_revisions": {
+                "EUR_USD": {
+                    "pair": "EUR/USD",
+                    "strategyClass": "TestStrategy",
+                    "timeframe": "5m",
+                },
+            },
+        }),
+        encoding="utf-8",
+    )
+    (tmp_path / "portfolio-risk.json").write_text(
+        json.dumps({"globalStopLossMode": "automatic_ema"}),
+        encoding="utf-8",
+    )
+
+    async def empty_cycle(_self):
+        return []
+
+    monkeypatch.setattr(
+        "freqtrade.forex.api.OandaAutoStrategyExecutor.run_cycle",
+        empty_cycle,
+    )
+    with TestClient(create_app(tmp_path / "api.sqlite")) as client:
+        enable = client.post(
             "/api/v1/strategy/auto-execution",
             json={"enabled": True},
             headers=_auth_headers(client),
         )
-        status_after_rejection = client.get("/api/v1/strategy/auto-execution")
+        status = client.get("/api/v1/strategy/auto-execution")
+        client.post(
+            "/api/v1/strategy/auto-execution",
+            json={"enabled": False},
+            headers=_auth_headers(client),
+        )
 
-    assert response.status_code == 409
-    detail = response.json()["detail"]
-    assert "Automatic execution was not started" in detail
-    assert "Configure a stop loss for EUR/USD in Risk controls" in detail
-    assert "Configure a stop loss for GBP/USD in Risk controls" in detail
-    assert status_after_rejection.json()["enabled"] is False
-    assert status_after_rejection.json()["lastError"] == detail
-    assert [
-        (pair["pair"], pair["status"], pair["ready"])
-        for pair in status_after_rejection.json()["pairStatuses"]
-    ] == [
-        ("EUR/USD", "stopped", False),
-        ("GBP/USD", "stopped", False),
-    ]
+    assert enable.status_code == 200, enable.text
+    pair_status = status.json()["pairStatuses"][0]
+    assert pair_status["pair"] == "EUR/USD"
+    assert pair_status["ready"] is True
+    assert not any("stop loss" in reason.lower() for reason in pair_status["reasons"])
 
 
 def test_auto_execution_reports_deleted_approved_strategy_and_hides_stale_blocked_results(

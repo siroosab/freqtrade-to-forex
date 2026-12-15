@@ -2329,9 +2329,7 @@ export function DashboardPage() {
               )}
               {autoExecutionMutation.isError && (
                 <small className="inline-error strategy-error" role="alert">
-                  {autoExecutionMutationError.startsWith('Automatic execution was not started.')
-                    ? 'Automation was not started. Review the stopped pairs and their settings below.'
-                    : autoExecutionMutationError}
+                  {autoExecutionMutationError}
                 </small>
               )}
             </div>
