@@ -215,6 +215,13 @@ function formatCycleDuration(minutes: number): string {
     : `${remainingHours}h${minutesAfterHours > 0 ? ` ${minutesAfterHours}m` : ''}`
 }
 
+function formatSignalAge(signalTime: string, now: number): string | null {
+  const timestamp = Date.parse(signalTime)
+  const ageHours = (now - timestamp) / 3_600_000
+  if (!Number.isFinite(timestamp) || ageHours < 0 || ageHours >= 24) return null
+  return ageHours < 1 ? '<1h ago' : `${Math.floor(ageHours)}h ago`
+}
+
 function trailingTimeMultiplier(elapsedMinutes: number, cycleMinutes: number): number {
   return Math.max(0, 1 - elapsedMinutes / cycleMinutes)
 }
@@ -702,6 +709,7 @@ function GlobalSignalEntryChart({
   const remainingLabel = remainingSeconds === null
     ? '—'
     : `${Math.floor(remainingSeconds / 60)}:${String(remainingSeconds % 60).padStart(2, '0')}`
+  const signalAge = formatSignalAge(tracker.signalTime, now)
   const orderStatus = tracker.entryOrderStatus === 'filled'
     ? 'Order filled'
     : tracker.entryOrderStatus === 'entry_pending'
@@ -734,7 +742,7 @@ function GlobalSignalEntryChart({
             {tracker.side} entry · {trackerStatus}
           </span>
         </div>
-        <small>Signal {formatTime(tracker.signalTime)}</small>
+        <small>Signal {formatTime(tracker.signalTime)}{signalAge ? ` · ${signalAge}` : ''}</small>
       </header>
       <div className="entry-tracking-chart-heading">
         <span>1-minute close and Supertrend</span>
@@ -2154,11 +2162,30 @@ export function DashboardPage() {
                     <p className="eyebrow">Global Signal</p>
                     <h4>Inverse trailing entry history</h4>
                   </div>
-                  <span className="entry-tracking-summary">
+                  <span
+                    className="entry-tracking-summary"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                  >
                     <span><i aria-hidden="true">👀</i> {activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'tracking').length} waiting</span>
                     <span><i aria-hidden="true">⏱️</i> {activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'expired').length} wait ended</span>
                     <span><i aria-hidden="true">✅</i> {activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'triggered').length} completed</span>
                     <span><i aria-hidden="true">❌</i> {activeGlobalEntryTrackers.filter((tracker) => tracker.status === 'cancelled').length} rejected</span>
+                    <span
+                      className="entry-tracking-average"
+                      aria-label="Average observed time to estimated breakeven"
+                      title="Uses the recorded spread plus a one-pip cost buffer over the 24 hours after each trailing entry. Histories that do not reach breakeven are excluded."
+                    >
+                      📊 Avg. time to breakeven: {autoExecution?.globalSignalEntryBreakeven?.sampleCount
+                        ? formatCycleDuration(
+                          autoExecution.globalSignalEntryBreakeven.averageElapsedSeconds / 60,
+                        )
+                        : '—'}
+                      {autoExecution?.globalSignalEntryBreakeven?.sampleCount
+                        ? ` · ${autoExecution.globalSignalEntryBreakeven.sampleCount} histories`
+                        : ''}
+                    </span>
                   </span>
                 </div>
                 {activeGlobalEntryTrackers.length > 0

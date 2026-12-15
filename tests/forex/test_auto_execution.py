@@ -913,6 +913,141 @@ def _executor(
     )
 
 
+@pytest.mark.asyncio
+async def test_global_signal_breakeven_retries_rejected_tracker_after_24_hours(
+    monkeypatch,
+) -> None:
+    client = FakeOandaClient([])
+    executor = _executor(client)
+    completed_at = datetime(2020, 1, 1, tzinfo=UTC)
+    tracker = {
+        "pair": "EUR/USD",
+        "instrument": "EUR_USD",
+        "side": "LONG",
+        "signalTime": "2026-12-01T12:00:00Z",
+        "status": "cancelled",
+        "completedAt": completed_at.isoformat(),
+        "currentPrice": "1.1002",
+        "entrySpread": "0.0002",
+        "pipSize": "0.0001",
+        "settingsKey": "test",
+        "samples": [],
+    }
+    second_completed_at = datetime(2020, 1, 2, tzinfo=UTC)
+    second_tracker = {
+        **tracker,
+        "pair": "GBP/USD",
+        "instrument": "GBP_USD",
+        "side": "SHORT",
+        "signalTime": "2026-12-02T12:00:00Z",
+        "status": "triggered",
+        "completedAt": second_completed_at.isoformat(),
+        "currentPrice": "1.2000",
+    }
+    executor.global_signal_entry_tracking_history.extend((tracker, second_tracker))
+    candle_time = completed_at + timedelta(minutes=1)
+    second_candle_time = second_completed_at + timedelta(minutes=2)
+    history_by_instrument = {
+        "EUR_USD": [
+            OandaCandle(
+                time=candle_time.isoformat(),
+                complete=True,
+                open=Decimal("1.1002"),
+                high=Decimal("1.1004"),
+                low=Decimal("1.1001"),
+                close=Decimal("1.1003"),
+                volume=0,
+            )
+        ],
+        "GBP_USD": [
+            OandaCandle(
+                time=second_candle_time.isoformat(),
+                complete=True,
+                open=Decimal("1.2000"),
+                high=Decimal("1.2001"),
+                low=Decimal("1.1998"),
+                close=Decimal("1.1999"),
+                volume=0,
+            )
+        ],
+    }
+    requests: list[dict[str, str]] = []
+
+    async def get_history(instrument, granularity, *, from_time, to_time, price):
+        requests.append({
+            "instrument": instrument,
+            "granularity": granularity,
+            "from_time": from_time,
+            "to_time": to_time,
+            "price": price,
+        })
+        return history_by_instrument[instrument]
+
+    monkeypatch.setattr(client, "get_candles", get_history)
+
+    await executor.update_global_signal_entry_breakeven()
+
+    assert requests == [
+        {
+            "instrument": "EUR_USD",
+            "granularity": "M1",
+            "from_time": completed_at.isoformat(),
+            "to_time": (completed_at + timedelta(hours=24)).isoformat(),
+            "price": "M",
+        },
+        {
+            "instrument": "GBP_USD",
+            "granularity": "M1",
+            "from_time": second_completed_at.isoformat(),
+            "to_time": (second_completed_at + timedelta(hours=24)).isoformat(),
+            "price": "M",
+        },
+    ]
+    assert tracker["breakevenEstimate"]["status"] == "reached"
+    assert second_tracker["breakevenEstimate"]["status"] == "reached"
+    assert executor.global_signal_entry_breakeven["sampleCount"] == 2
+    assert executor.global_signal_entry_breakeven["totalElapsedSeconds"] == 300
+    assert executor.global_signal_entry_breakeven["averageElapsedSeconds"] == 150
+    assert executor.global_signal_entry_breakeven["updatedAt"] is not None
+    assert executor.global_signal_entry_breakeven_pending == []
+
+
+@pytest.mark.asyncio
+async def test_global_signal_breakeven_waits_until_24_hour_observation_is_complete(
+    monkeypatch,
+) -> None:
+    client = FakeOandaClient([])
+    executor = _executor(client)
+    completed_at = datetime.now(UTC) - timedelta(hours=23)
+    executor.global_signal_entry_tracking["EUR_USD"] = {
+        "pair": "EUR/USD",
+        "instrument": "EUR_USD",
+        "side": "SHORT",
+        "signalTime": completed_at.isoformat(),
+        "status": "triggered",
+        "completedAt": completed_at.isoformat(),
+        "currentPrice": "1.1000",
+        "entrySpread": "0.0002",
+        "pipSize": "0.0001",
+        "settingsKey": "test",
+        "samples": [],
+    }
+    requested = False
+
+    async def get_history(*args, **kwargs):
+        nonlocal requested
+        requested = True
+        return []
+
+    monkeypatch.setattr(client, "get_candles", get_history)
+
+    await executor.update_global_signal_entry_breakeven()
+
+    assert requested is False
+    assert len(executor.global_signal_entry_breakeven_pending) == 1
+    assert executor.global_signal_entry_breakeven["sampleCount"] == 0
+
+
 def test_global_signal_gap_entry_is_eligible_on_following_primary_candle() -> None:
     executor = _executor(FakeOandaClient(_candles("long")))
 
@@ -3544,6 +3679,12 @@ def test_auto_execution_status_exposes_and_stop_clears_global_entry_tracking(
             "enabled": False,
             "globalSignalEntryTracking": {"EUR_USD": tracker},
             "globalSignalEntryTrackingHistory": [previous_tracker],
+            "globalSignalEntryBreakeven": {
+                "sampleCount": 2,
+                "totalElapsedSeconds": 3600,
+                "averageElapsedSeconds": 1800,
+                "updatedAt": "2026-10-13T12:00:00Z",
+            },
         }),
         encoding="utf-8",
     )
@@ -3563,6 +3704,12 @@ def test_auto_execution_status_exposes_and_stop_clears_global_entry_tracking(
         visible.json()["globalSignalEntryTrackingHistory"][0]["status"]
         == "expired"
     )
+    assert visible.json()["globalSignalEntryBreakeven"] == {
+        "sampleCount": 2,
+        "totalElapsedSeconds": 3600,
+        "averageElapsedSeconds": 1800,
+        "updatedAt": "2026-10-13T12:00:00Z",
+    }
     assert stopped.status_code == 200, stopped.text
     assert cleared.status_code == 200
     assert cleared.json()["globalSignalEntryTracking"]["EUR_USD"]["status"] == "cancelled"

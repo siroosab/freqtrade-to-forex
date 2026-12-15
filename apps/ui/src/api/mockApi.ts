@@ -756,6 +756,7 @@ export type GlobalSignalEntryTracking = {
   currentPrice: string
   bestPrice: string
   bestPriceTime?: string
+  entrySpread?: string
   triggerPrice: string
   pipSize: string
   displayPrecision: number
@@ -775,6 +776,14 @@ export type GlobalSignalEntryTracking = {
   replacementCount?: number
   fallbackEntryAttempted?: boolean
   cancelReason?: string
+  breakevenEstimate?: {
+    status: 'reached' | 'not_reached' | 'unavailable'
+    reachedAt?: string | null
+    elapsedSeconds?: number | null
+    targetPrice?: string
+    checkedAt?: string
+    reason?: string
+  }
   minuteHistory?: Array<{ time: string; high: string; low: string; close?: string; supertrend?: string; side?: string }>
   samples: Array<{
     time: string
@@ -813,6 +822,12 @@ export type AutoExecutionStatus = {
   results: AutoExecutionResult[]
   globalSignalEntryTracking?: Record<string, GlobalSignalEntryTracking>
   globalSignalEntryTrackingHistory?: GlobalSignalEntryTracking[]
+  globalSignalEntryBreakeven?: {
+    sampleCount: number
+    totalElapsedSeconds: number
+    averageElapsedSeconds: number
+    updatedAt: string | null
+  }
 }
 
 export type RecentStrategySignal = {

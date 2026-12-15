@@ -784,6 +784,7 @@ def advance_global_signal_entry_tracking(
         "bestPriceTime": best_price_time.isoformat(),
         "quoteTime": quote_time,
         "currentPrice": format(current_price, "f"),
+        "entrySpread": format(ask_price - bid_price, "f"),
         "bestPrice": format(current_price, "f"),
         "bestPriceTime": best_price_time.isoformat(),
         "triggerPrice": format(latest_line, "f"),
@@ -805,6 +806,98 @@ def advance_global_signal_entry_tracking(
     if triggered or expired:
         state["completedAt"] = now.astimezone(UTC).isoformat()
     return state, triggered
+
+
+def estimate_global_signal_entry_breakeven(
+    tracking: Mapping[str, object],
+    minute_candles: Sequence[Mapping[str, object]],
+    *,
+    observation_seconds: int = 86_400,
+    extra_cost_pips: Decimal = Decimal("1"),
+) -> dict[str, object]:
+    """Estimate time to cover the entry/exit spread and additional trading costs."""
+    side = tracking.get("side")
+    if side not in {"LONG", "SHORT"}:
+        raise ValueError("Global Signal breakeven side is invalid")
+    try:
+        raw_entry_time = datetime.fromisoformat(
+            str(tracking["completedAt"]).replace("Z", "+00:00")
+        )
+        entry_price = Decimal(str(tracking["currentPrice"]))
+        entry_spread = Decimal(str(tracking["entrySpread"]))
+        pip_size = Decimal(str(tracking["pipSize"]))
+    except (KeyError, InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError("Global Signal breakeven inputs are invalid") from exc
+    if (
+        not entry_price.is_finite()
+        or entry_price <= 0
+        or not entry_spread.is_finite()
+        or entry_spread < 0
+        or not pip_size.is_finite()
+        or pip_size <= 0
+        or not extra_cost_pips.is_finite()
+        or extra_cost_pips < 0
+        or isinstance(observation_seconds, bool)
+        or not isinstance(observation_seconds, int)
+        or observation_seconds <= 0
+    ):
+        raise ValueError("Global Signal breakeven cost or observation settings are invalid")
+    if raw_entry_time.tzinfo is None:
+        raise ValueError("Global Signal breakeven entry time must include a timezone")
+    entry_time = raw_entry_time.astimezone(UTC)
+
+    observation_ends_at = entry_time + timedelta(seconds=observation_seconds)
+    target_move = entry_spread / Decimal("2") + pip_size * extra_cost_pips
+    target_price = (
+        entry_price + target_move if side == "LONG" else entry_price - target_move
+    )
+    first_candle_time = entry_time.replace(second=0, microsecond=0)
+    if first_candle_time < entry_time:
+        first_candle_time += timedelta(minutes=1)
+
+    ordered_candles: list[tuple[datetime, Decimal, Decimal]] = []
+    for candle in minute_candles:
+        if candle.get("complete") is False:
+            continue
+        try:
+            candle_time = datetime.fromisoformat(
+                str(candle["time"]).replace("Z", "+00:00")
+            ).astimezone(UTC)
+            high = Decimal(str(candle["high"]))
+            low = Decimal(str(candle["low"]))
+        except (KeyError, InvalidOperation, TypeError, ValueError):
+            continue
+        if (
+            candle_time < first_candle_time
+            or candle_time >= observation_ends_at
+            or not high.is_finite()
+            or not low.is_finite()
+            or low <= 0
+            or high < low
+        ):
+            continue
+        ordered_candles.append((candle_time, high, low))
+
+    for candle_time, high, low in sorted(ordered_candles):
+        reached = high >= target_price if side == "LONG" else low <= target_price
+        if not reached:
+            continue
+        reached_at = min(candle_time + timedelta(minutes=1), observation_ends_at)
+        return {
+            "status": "reached",
+            "reachedAt": reached_at.isoformat(),
+            "elapsedSeconds": max(0, int((reached_at - entry_time).total_seconds())),
+            "targetPrice": format(target_price, "f"),
+            "checkedAt": observation_ends_at.isoformat(),
+        }
+
+    return {
+        "status": "not_reached",
+        "reachedAt": None,
+        "elapsedSeconds": None,
+        "targetPrice": format(target_price, "f"),
+        "checkedAt": observation_ends_at.isoformat(),
+    }
 
 
 def global_signal_transitions(

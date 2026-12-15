@@ -130,6 +130,13 @@ chart details.
 The inverse trailing entry history can recover a recent confirmed signal only
 within its configured wait window. Once tracking starts, its independent
 entry confirmation still uses ten valid completed M1 Supertrend candles.
+The Dashboard shows the signal's age when it is under 24 hours old. Its average
+time to estimated breakeven is calculated once the full 24-hour M1 observation
+window is available, using the recorded entry spread plus a one-pip cost buffer
+against midpoint candles. It includes completed trackers regardless of whether
+the resulting order filled or was rejected, and excludes histories that did
+not reach the estimate within the observation window. The estimate is persisted
+by the execution worker rather than recalculated when the Dashboard loads.
 The **EMA7 BLOCK** entry filter is enabled by default and can be switched off
 in the Global Signal settings. When enabled, an entry is allowed only when
 the confirmation candle closes above the completed daily EMA(7) Close for

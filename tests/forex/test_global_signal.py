@@ -5,6 +5,7 @@ import pytest
 
 from freqtrade.forex.global_signal import (
     advance_global_signal_entry_tracking,
+    estimate_global_signal_entry_breakeven,
     global_signal_active_transition,
     global_signal_ema7_allows_side,
     global_signal_ema7_position,
@@ -362,6 +363,74 @@ def test_larger_extrema_order_only_keeps_or_removes_confirmed_pivots() -> None:
     }
 
     assert order_fifteen_pivots < order_ten_pivots
+
+
+def test_entry_breakeven_uses_full_candles_and_spread_plus_one_pip() -> None:
+    entry_time = datetime(2026, 12, 1, 12, 0, 30, tzinfo=UTC)
+    tracking = {
+        "side": "LONG",
+        "completedAt": entry_time.isoformat(),
+        "currentPrice": "1.1002",
+        "entrySpread": "0.0002",
+        "pipSize": "0.0001",
+    }
+
+    estimate = estimate_global_signal_entry_breakeven(
+        tracking,
+        [
+            {"time": "2026-12-01T12:00:00Z", "high": "1.1010", "low": "1.1000"},
+            {"time": "2026-12-01T12:01:00Z", "high": "1.1003", "low": "1.1000"},
+            {"time": "2026-12-01T12:02:00Z", "high": "1.1004", "low": "1.1001"},
+        ],
+    )
+
+    assert estimate["status"] == "reached"
+    assert estimate["targetPrice"] == "1.1004"
+    assert estimate["reachedAt"] == "2026-12-01T12:03:00+00:00"
+    assert estimate["elapsedSeconds"] == 150
+
+
+def test_entry_breakeven_excludes_trackers_that_never_cover_costs() -> None:
+    tracking = {
+        "side": "SHORT",
+        "completedAt": "2026-12-01T12:00:00Z",
+        "currentPrice": "1.1000",
+        "entrySpread": "0.0002",
+        "pipSize": "0.0001",
+    }
+
+    estimate = estimate_global_signal_entry_breakeven(
+        tracking,
+        [
+            {"time": "2026-12-01T12:00:00Z", "high": "1.1000", "low": "1.0999"},
+            {"time": "2026-12-01T12:01:00Z", "high": "1.1000", "low": "1.0999"},
+        ],
+        observation_seconds=120,
+    )
+
+    assert estimate["status"] == "not_reached"
+    assert estimate["elapsedSeconds"] is None
+
+
+def test_short_entry_breakeven_uses_favorable_low() -> None:
+    tracking = {
+        "side": "SHORT",
+        "completedAt": "2026-12-01T12:00:00Z",
+        "currentPrice": "1.1000",
+        "entrySpread": "0.0002",
+        "pipSize": "0.0001",
+    }
+
+    estimate = estimate_global_signal_entry_breakeven(
+        tracking,
+        [
+            {"time": "2026-12-01T12:00:00Z", "high": "1.1000", "low": "1.0998"},
+        ],
+        observation_seconds=60,
+    )
+
+    assert estimate["status"] == "reached"
+    assert estimate["targetPrice"] == "1.0998"
 
 
 def test_global_signal_records_repeated_same_direction_extrema() -> None:

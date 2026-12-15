@@ -19,6 +19,7 @@ from freqtrade.forex.global_signal import (
     GlobalSignalSettings,
     GlobalSignalTransition,
     advance_global_signal_entry_tracking,
+    estimate_global_signal_entry_breakeven,
     global_signal_active_transition,
     global_signal_ema7_allows_side,
     global_signal_ema_close_series,
@@ -59,6 +60,8 @@ from freqtrade.timeframe import timeframe_to_seconds
 
 _AUTO_TRADE_TAG = "auto"
 _LOGGER = logging.getLogger(__name__)
+_GLOBAL_ENTRY_BREAKEVEN_OBSERVATION_SECONDS = 24 * 60 * 60
+_GLOBAL_ENTRY_BREAKEVEN_EXTRA_COST_PIPS = Decimal("1")
 
 
 class AutoExecutionError(ValueError):
@@ -354,6 +357,8 @@ class OandaAutoStrategyExecutor:
         global_signal_pending_entries: dict[str, dict[str, object]] | None = None,
         global_signal_entry_tracking: dict[str, dict[str, object]] | None = None,
         global_signal_entry_tracking_history: list[dict[str, object]] | None = None,
+        global_signal_entry_breakeven_pending: list[dict[str, object]] | None = None,
+        global_signal_entry_breakeven: dict[str, object] | None = None,
         entry_retries: dict[str, dict[str, object]] | None = None,
         trailing_trade_states: dict[str, dict[str, object]] | None = None,
         persist_trailing_trade_states: Callable[[], None] | None = None,
@@ -408,6 +413,21 @@ class OandaAutoStrategyExecutor:
             global_signal_entry_tracking_history
             if global_signal_entry_tracking_history is not None
             else []
+        )
+        self.global_signal_entry_breakeven_pending = (
+            global_signal_entry_breakeven_pending
+            if global_signal_entry_breakeven_pending is not None
+            else []
+        )
+        self.global_signal_entry_breakeven = (
+            global_signal_entry_breakeven
+            if global_signal_entry_breakeven is not None
+            else {
+                "sampleCount": 0,
+                "totalElapsedSeconds": 0,
+                "averageElapsedSeconds": 0,
+                "updatedAt": None,
+            }
         )
         self.entry_retries = entry_retries if entry_retries is not None else {}
         self.trailing_trade_states = (
@@ -2559,6 +2579,163 @@ class OandaAutoStrategyExecutor:
         del self.global_signal_entry_tracking_history[:-50]
         if self.checkpoint:
             self.checkpoint()
+
+    async def update_global_signal_entry_breakeven(self) -> None:
+        """Queue finished trackers and persist their 24-hour breakeven estimates."""
+        records: dict[tuple[object, object], dict[str, object]] = {}
+        for tracking in (
+            *self.global_signal_entry_tracking_history,
+            *self.global_signal_entry_tracking.values(),
+        ):
+            key = (tracking.get("instrument"), tracking.get("signalTime"))
+            records[key] = tracking
+
+        pending_keys = {
+            (item.get("instrument"), item.get("signalTime"))
+            for item in self.global_signal_entry_breakeven_pending
+        }
+        queued_new = False
+        for key, tracking in records.items():
+            if (
+                tracking.get("status") == "tracking"
+                or tracking.get("breakevenEstimate") is not None
+                or key in pending_keys
+            ):
+                continue
+            if not isinstance(tracking.get("completedAt"), str):
+                _LOGGER.error(
+                    "Finished Global Signal tracker %s has no completion timestamp",
+                    key,
+                )
+                continue
+            self.global_signal_entry_breakeven_pending.append(
+                {
+                    field: tracking[field]
+                    for field in (
+                        "pair",
+                        "instrument",
+                        "side",
+                        "signalTime",
+                        "status",
+                        "completedAt",
+                        "currentPrice",
+                        "entrySpread",
+                        "pipSize",
+                    )
+                    if field in tracking
+                }
+            )
+            pending_keys.add(key)
+            queued_new = True
+        if queued_new and self.checkpoint:
+            self.checkpoint()
+
+        now = datetime.now(UTC)
+        for candidate in tuple(self.global_signal_entry_breakeven_pending):
+            instrument = candidate.get("instrument")
+            pair = candidate.get("pair")
+            try:
+                completed_at = datetime.fromisoformat(
+                    str(candidate["completedAt"]).replace("Z", "+00:00")
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                raise AutoExecutionError(
+                    f"Finished Global Signal tracker for {pair} has an invalid completion time"
+                ) from exc
+            if completed_at.tzinfo is None:
+                raise AutoExecutionError(
+                    f"Finished Global Signal tracker for {pair} has no timezone"
+                )
+            completed_at = completed_at.astimezone(UTC)
+            observation_ends_at = completed_at + timedelta(
+                seconds=_GLOBAL_ENTRY_BREAKEVEN_OBSERVATION_SECONDS
+            )
+            if now < observation_ends_at:
+                continue
+            if not isinstance(instrument, str) or not instrument:
+                raise AutoExecutionError("Finished Global Signal tracker has an invalid instrument")
+
+            try:
+                candles = await self.client.get_candles(
+                    instrument,
+                    "M1",
+                    from_time=completed_at.isoformat(),
+                    to_time=observation_ends_at.isoformat(),
+                    price="M",
+                )
+            except OandaAPIError as exc:
+                _LOGGER.warning(
+                    "Could not estimate Global Signal breakeven for %s; it will be retried: %s",
+                    pair,
+                    exc,
+                )
+                continue
+
+            try:
+                estimate = estimate_global_signal_entry_breakeven(
+                    candidate,
+                    [
+                        {
+                            "time": candle.time,
+                            "high": str(candle.high),
+                            "low": str(candle.low),
+                            "complete": candle.complete,
+                        }
+                        for candle in candles
+                    ],
+                    observation_seconds=_GLOBAL_ENTRY_BREAKEVEN_OBSERVATION_SECONDS,
+                    extra_cost_pips=_GLOBAL_ENTRY_BREAKEVEN_EXTRA_COST_PIPS,
+                )
+            except ValueError as exc:
+                _LOGGER.error(
+                    "Could not estimate Global Signal breakeven for %s: %s",
+                    pair,
+                    exc,
+                )
+                estimate = {
+                    "status": "unavailable",
+                    "reason": str(exc),
+                    "reachedAt": None,
+                    "elapsedSeconds": None,
+                }
+            candidate["breakevenEstimate"] = estimate
+            for tracking in records.values():
+                if tracking.get("instrument") == instrument and tracking.get(
+                    "signalTime"
+                ) == candidate.get("signalTime"):
+                    tracking["breakevenEstimate"] = estimate
+
+            if estimate["status"] == "reached":
+                elapsed = estimate["elapsedSeconds"]
+                if isinstance(elapsed, bool) or not isinstance(elapsed, int):
+                    raise AutoExecutionError(
+                        f"Global Signal breakeven estimate for {pair} is invalid"
+                    )
+                sample_count = self.global_signal_entry_breakeven.get("sampleCount")
+                total_elapsed = self.global_signal_entry_breakeven.get("totalElapsedSeconds")
+                if (
+                    isinstance(sample_count, bool)
+                    or not isinstance(sample_count, int)
+                    or sample_count < 0
+                    or isinstance(total_elapsed, bool)
+                    or not isinstance(total_elapsed, int)
+                    or total_elapsed < 0
+                ):
+                    raise AutoExecutionError("Persisted Global Signal breakeven summary is invalid")
+                sample_count += 1
+                total_elapsed += elapsed
+                self.global_signal_entry_breakeven.update(
+                    {
+                        "sampleCount": sample_count,
+                        "totalElapsedSeconds": total_elapsed,
+                        "averageElapsedSeconds": round(total_elapsed / sample_count),
+                        "updatedAt": now.isoformat(),
+                    }
+                )
+
+            self.global_signal_entry_breakeven_pending.remove(candidate)
+            if self.checkpoint:
+                self.checkpoint()
 
     def _cancel_global_signal_entry_tracking(
         self,

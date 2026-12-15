@@ -1923,6 +1923,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 "globalSignalPendingEntries": {},
                 "globalSignalEntryTracking": {},
                 "globalSignalEntryTrackingHistory": [],
+                "globalSignalEntryBreakevenPending": [],
+                "globalSignalEntryBreakeven": {
+                    "sampleCount": 0,
+                    "totalElapsedSeconds": 0,
+                    "averageElapsedSeconds": 0,
+                    "updatedAt": None,
+                },
                 "results": [],
             }
         try:
@@ -1944,6 +1951,13 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         payload.setdefault("globalSignalPendingEntries", {})
         payload.setdefault("globalSignalEntryTracking", {})
         payload.setdefault("globalSignalEntryTrackingHistory", [])
+        payload.setdefault("globalSignalEntryBreakevenPending", [])
+        payload.setdefault("globalSignalEntryBreakeven", {
+            "sampleCount": 0,
+            "totalElapsedSeconds": 0,
+            "averageElapsedSeconds": 0,
+            "updatedAt": None,
+        })
         payload.setdefault("entryRetries", {})
         payload.setdefault("results", [])
         payload.setdefault("preCloseProtectionEnabled", False)
@@ -1976,6 +1990,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 or (
                     "expiresAt" in value
                     and not isinstance(value.get("expiresAt"), str)
+                )
+                or (
+                    "entrySpread" in value
+                    and not isinstance(value.get("entrySpread"), str)
                 )
                 or (
                     "trackingSeconds" in value
@@ -2022,6 +2040,28 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 for candle in minute_history
             ):
                 return False
+            estimate = value.get("breakevenEstimate")
+            if estimate is not None:
+                if (
+                    not isinstance(estimate, dict)
+                    or estimate.get("status")
+                    not in {"reached", "not_reached", "unavailable"}
+                ):
+                    return False
+                elapsed = estimate.get("elapsedSeconds")
+                if elapsed is not None and (
+                    isinstance(elapsed, bool)
+                    or not isinstance(elapsed, int)
+                    or elapsed < 0
+                ):
+                    return False
+                if estimate.get("status") == "reached" and (
+                    elapsed is None
+                    or not isinstance(estimate.get("reachedAt"), str)
+                    or not isinstance(estimate.get("targetPrice"), str)
+                    or not isinstance(estimate.get("checkedAt"), str)
+                ):
+                    return False
             return True
 
         if (
@@ -2037,6 +2077,54 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             raise HTTPException(
                 status_code=500,
                 detail="Automatic Global Signal entry-tracking state is invalid",
+            )
+        breakeven_pending = payload["globalSignalEntryBreakevenPending"]
+        breakeven_summary = payload["globalSignalEntryBreakeven"]
+
+        def valid_breakeven_candidate(item: object) -> bool:
+            return (
+                isinstance(item, dict)
+                and item.get("side") in {"LONG", "SHORT"}
+                and item.get("status")
+                in {"triggered", "expired", "cancelled"}
+                and all(
+                    isinstance(item.get(field), str)
+                    for field in (
+                        "pair",
+                        "instrument",
+                        "signalTime",
+                        "completedAt",
+                        "currentPrice",
+                        "pipSize",
+                    )
+                )
+                and (
+                    "entrySpread" not in item
+                    or isinstance(item.get("entrySpread"), str)
+                )
+            )
+        if (
+            not isinstance(breakeven_pending, list)
+            or any(not valid_breakeven_candidate(item) for item in breakeven_pending)
+            or not isinstance(breakeven_summary, dict)
+            or any(
+                isinstance(breakeven_summary.get(field), bool)
+                or not isinstance(breakeven_summary.get(field), int)
+                or breakeven_summary[field] < 0
+                for field in (
+                    "sampleCount",
+                    "totalElapsedSeconds",
+                    "averageElapsedSeconds",
+                )
+            )
+            or (
+                breakeven_summary.get("updatedAt") is not None
+                and not isinstance(breakeven_summary.get("updatedAt"), str)
+            )
+        ):
+            raise HTTPException(
+                status_code=500,
+                detail="Automatic Global Signal breakeven state is invalid",
             )
         return payload
     def write_strategy_execution_state(state: dict[str, object]) -> None:
@@ -2163,6 +2251,29 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         )
         if not isinstance(global_signal_entry_tracking_history, list):
             raise ValueError("Automatic Global Signal entry-tracking history is invalid")
+        global_signal_entry_breakeven_pending = state.get(
+            "globalSignalEntryBreakevenPending",
+            [],
+        )
+        if (
+            not isinstance(global_signal_entry_breakeven_pending, list)
+            or any(
+                not isinstance(value, dict)
+                for value in global_signal_entry_breakeven_pending
+            )
+        ):
+            raise ValueError("Automatic Global Signal breakeven queue is invalid")
+        global_signal_entry_breakeven = state.get(
+            "globalSignalEntryBreakeven",
+            {
+                "sampleCount": 0,
+                "totalElapsedSeconds": 0,
+                "averageElapsedSeconds": 0,
+                "updatedAt": None,
+            },
+        )
+        if not isinstance(global_signal_entry_breakeven, dict):
+            raise ValueError("Automatic Global Signal breakeven summary is invalid")
         entry_retries = state.get("entryRetries", {})
         if not isinstance(entry_retries, dict):
             raise ValueError("Automatic strategy entry retry state must be a JSON object")
@@ -2173,6 +2284,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             state["globalSignalPendingEntries"] = global_signal_pending_entries
             state["globalSignalEntryTracking"] = global_signal_entry_tracking
             state["globalSignalEntryTrackingHistory"] = global_signal_entry_tracking_history
+            state["globalSignalEntryBreakevenPending"] = (
+                global_signal_entry_breakeven_pending
+            )
+            state["globalSignalEntryBreakeven"] = global_signal_entry_breakeven
             state["entryRetries"] = entry_retries
             write_strategy_execution_state(state)
 
@@ -2246,6 +2361,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 global_signal_pending_entries=global_signal_pending_entries,
                 global_signal_entry_tracking=global_signal_entry_tracking,
                 global_signal_entry_tracking_history=global_signal_entry_tracking_history,
+                global_signal_entry_breakeven_pending=(
+                    global_signal_entry_breakeven_pending
+                ),
+                global_signal_entry_breakeven=global_signal_entry_breakeven,
                 entry_retries=entry_retries,
                 trailing_trade_states=trailing_trade_states,
                 persist_trailing_trade_states=persist_trailing_direction_state,
@@ -2257,6 +2376,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 inverse_trailing_entry_wait_minutes=inverse_entry_wait,
             )
             results = await executor.run_cycle()
+            await executor.update_global_signal_entry_breakeven()
             if portfolio_settings["cancelCorrelatedOrdersOnFill"]:
                 filled_pairs = [
                     {"instrument": str(result["pair"]).replace("/", "_")}
@@ -8896,6 +9016,15 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "globalSignalEntryTrackingHistory": state.get(
                 "globalSignalEntryTrackingHistory",
                 [],
+            ),
+            "globalSignalEntryBreakeven": state.get(
+                "globalSignalEntryBreakeven",
+                {
+                    "sampleCount": 0,
+                    "totalElapsedSeconds": 0,
+                    "averageElapsedSeconds": 0,
+                    "updatedAt": None,
+                },
             ),
             "results": current_execution_results(state.get("results", []), settings),
         }
