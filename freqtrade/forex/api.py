@@ -2219,8 +2219,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
         )
         settings = replace(settings, instruments=instruments)
         state = read_strategy_execution_state()
-        if not instruments and state.get("preCloseProtectionEnabled") is not True:
-            return []
         risk_configs = {
             instrument.replace("_", "/").upper(): dict(
                 effective_risk_config_for_pair(instrument.replace("_", "/"))
@@ -2330,8 +2328,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     "reason": "Automatic entries are paused for the first hour after weekly FX market open to avoid reopening volatility and stale holiday candles.",
                     "cooldownUntil": cooldown["cooldownUntil"],
                 }]
-            if not instruments:
-                return []
             inverse_entry_enabled = portfolio_settings["inverseTrailingEntryEnabled"]
             inverse_entry_wait = portfolio_settings["inverseTrailingEntryWaitMinutes"]
             if not isinstance(inverse_entry_enabled, bool) or (
@@ -2375,8 +2371,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 inverse_trailing_entry_enabled=inverse_entry_enabled,
                 inverse_trailing_entry_wait_minutes=inverse_entry_wait,
             )
-            results = await executor.run_cycle()
             await executor.update_global_signal_entry_breakeven()
+            if not instruments:
+                return []
+            results = await executor.run_cycle()
             if portfolio_settings["cancelCorrelatedOrdersOnFill"]:
                 filled_pairs = [
                     {"instrument": str(result["pair"]).replace("/", "_")}
