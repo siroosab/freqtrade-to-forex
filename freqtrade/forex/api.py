@@ -54,6 +54,8 @@ from freqtrade.forex.email_notifications import (
     GMAIL_SMTP_PORT,
     EmailNotificationError,
     build_email_notification_html,
+    build_email_notification_subject,
+    build_email_notification_text,
     default_email_notification_settings,
     is_duplicate_email_notification,
     load_email_notification_settings,
@@ -1013,14 +1015,25 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             details,
             event_type=event_type,
         )
+        subject = build_email_notification_subject(
+            title,
+            details,
+            event_type=event_type,
+        )
+        plain_text = build_email_notification_text(
+            title,
+            details,
+            event_type=event_type,
+        )
         try:
             await asyncio.to_thread(
                 send_gmail_email,
                 smtp_username,
                 app_password,
                 recipient,
-                f"FX Control · {title}",
+                subject,
                 message,
+                plain_text,
             )
         except EmailNotificationError as exc:
             logger.error("Could not deliver %s email notification: %s", event_type, exc)

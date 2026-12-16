@@ -12,6 +12,7 @@ import smtplib
 import ssl
 import tempfile
 from collections.abc import Mapping
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 
@@ -81,29 +82,36 @@ def build_email_notification_html(
     *,
     event_type: str = "",
 ) -> str:
-    normalized_title = title.casefold()
-    if (
-        "failed" in event_type
-        or event_type.endswith("_error")
-        or "failed" in normalized_title
-        or "blocked" in normalized_title
-        or "rejected" in normalized_title
-        or "error" in normalized_title
-    ):
-        accent = "#dc2626"
-        icon = "&#9888;"
-        eyebrow = "ACTION REQUIRED"
-    elif "closed" in normalized_title or "completed" in normalized_title or "opened" in normalized_title:
-        accent = "#059669"
-        icon = "&#9989;"
-        eyebrow = "TRADE UPDATE"
-    else:
-        accent = "#2563eb"
-        icon = "&#8505;"
-        eyebrow = "SYSTEM NOTIFICATION"
+    status, accent, status_icon, status_background = _email_notification_status(
+        event_type, title, details
+    )
+    reason_key = _notification_reason_key(event_type, details, status)
+    reason_row = ""
+    if reason_key is not None:
+        reason_title = (
+            "WHY THIS WAS REJECTED"
+            if event_type == "risk_filter_rejected"
+            else "CLOSE REASON"
+            if event_type in {"auto_trade_closed", "manual_trade_closed"}
+            else "WHY THIS DID NOT COMPLETE"
+        )
+        reason_row = (
+            "<tr><td style=\"padding:0 20px 18px\">"
+            "<table role=\"presentation\" style=\"width:100%;border-collapse:collapse;"
+            f"background:{status_background};border-left:4px solid {accent}\">"
+            "<tr><td style=\"padding:14px 16px\">"
+            f"<div style=\"font-size:11px;font-weight:800;letter-spacing:.7px;color:{accent}\">"
+            f"{reason_title}</div>"
+            "<div style=\"padding-top:6px;color:#0f172a;font-size:15px;line-height:1.5;"
+            "font-weight:600\">"
+            f"{html.escape(str(details[reason_key])).replace(chr(10), '<br>')}"
+            "</div></td></tr></table></td></tr>"
+        )
 
     rows = []
     for key, value in details.items():
+        if key == reason_key:
+            continue
         display_value = html.escape(str(value)).replace("\n", "<br>")
         rows.append(
             "<tr>"
@@ -117,26 +125,146 @@ def build_email_notification_html(
         )
 
     return (
-        "<div style=\"margin:0;padding:24px;background:#f1f5f9;"
-        "font-family:Segoe UI,Arial,sans-serif;color:#0f172a\">"
-        "<div style=\"max-width:680px;margin:auto;background:#ffffff;border-radius:16px;"
-        "overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 8px 24px rgba(15,23,42,.08)\">"
-        "<div style=\"padding:22px 24px;background:#0f172a;color:#ffffff;border-top:5px solid "
+        "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" "
+        "style=\"margin:0;background:#f1f5f9;font-family:Arial,Segoe UI,sans-serif;color:#0f172a\">"
+        "<tr><td align=\"center\" style=\"padding:24px 12px\">"
+        "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" "
+        "style=\"max-width:680px;background:#ffffff;border:1px solid #e2e8f0\">"
+        "<tr><td style=\"padding:22px 24px;background:#0f172a;color:#ffffff;border-top:5px solid "
         f"{accent}\">"
-        "<div style=\"font-size:11px;letter-spacing:1.4px;font-weight:800;color:#cbd5e1\">"
-        f"{eyebrow}</div>"
-        "<div style=\"margin-top:9px;font-size:22px;font-weight:800;line-height:1.25\">"
-        f"<span style=\"margin-right:8px\">{icon}</span>{html.escape(title)}</div>"
-        "<div style=\"margin-top:7px;font-size:13px;color:#94a3b8\">FX Control</div>"
-        "</div>"
-        "<div style=\"padding:18px 20px 20px\">"
-        "<table role=\"presentation\" style=\"width:100%;border-collapse:collapse;"
-        "border-radius:10px;overflow:hidden\">"
+        f"<div style=\"font-size:12px;letter-spacing:.8px;font-weight:800;color:{accent};"
+        f"background:{status_background};display:inline-block;padding:6px 10px\">"
+        f"{status_icon} {html.escape(status)}</div>"
+        "<div style=\"padding-top:12px;font-size:22px;font-weight:800;line-height:1.3\">"
+        f"{html.escape(title)}</div>"
+        "<div style=\"padding-top:7px;font-size:13px;color:#cbd5e1\">"
+        "FX Control · Trade &amp; Risk Alerts</div>"
+        "</td></tr>"
+        f"{reason_row}"
+        "<tr><td style=\"padding:0 20px 20px\">"
+        "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" "
+        "style=\"border-collapse:collapse\">"
         + "".join(rows)
-        + "</table></div>"
-        "<div style=\"padding:14px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;"
-        "color:#64748b;font-size:12px\">Automated notification from FX Control</div>"
-        "</div></div>"
+        + "</table></td></tr>"
+        "<tr><td style=\"padding:14px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;"
+        "color:#64748b;font-size:12px\">Automated notification from FX Control</td></tr>"
+        "</table></td></tr></table>"
+    )
+
+
+def build_email_notification_text(
+    title: str,
+    details: Mapping[str, object],
+    *,
+    event_type: str = "",
+) -> str:
+    status, _accent, status_icon, _background = _email_notification_status(
+        event_type, title, details
+    )
+    lines = [f"{html.unescape(status_icon)} {status}", title]
+    reason_key = _notification_reason_key(event_type, details, status)
+    if reason_key is not None:
+        reason_heading = (
+            "Why this was rejected"
+            if event_type == "risk_filter_rejected"
+            else "Close reason"
+            if event_type in {"auto_trade_closed", "manual_trade_closed"}
+            else "Why this did not complete"
+        )
+        lines.extend(("", f"{reason_heading}: {details[reason_key]}"))
+    lines.extend(("", "Notification details:"))
+    lines.extend(
+        f"- {key}: {value}"
+        for key, value in details.items()
+        if key != reason_key
+    )
+    lines.extend(("", "Automated notification from FX Control."))
+    return "\n".join(lines)
+
+
+def _email_notification_status(
+    event_type: str,
+    title: str,
+    details: Mapping[str, object],
+) -> tuple[str, str, str, str]:
+    failure_statuses = {"blocked", "cancelled", "error", "failed", "rejected", "stopped"}
+    detail_status = str(details.get("Status", "")).strip().casefold()
+    title_status = title.casefold()
+
+    if event_type in {"auto_trade_closed", "manual_trade_closed"}:
+        realized_pl = details.get("Realized P/L")
+        try:
+            profit = Decimal(str(realized_pl).replace(",", ""))
+        except (InvalidOperation, ValueError):
+            profit = None
+        if profit is not None and profit.is_finite():
+            if profit < 0:
+                return "TRADE CLOSED AT A LOSS", "#b91c1c", "&#128308;", "#fef2f2"
+            if profit > 0:
+                return "PROFITABLE TRADE CLOSED", "#047857", "&#9989;", "#ecfdf5"
+        return "TRADE CLOSED", "#2563eb", "&#8505;", "#eff6ff"
+
+    failed = (
+        event_type in {
+            "auto_trade_failed",
+            "risk_filter_rejected",
+            "auto_execution_error",
+            "manual_order_failed",
+        }
+        or event_type.endswith("_error")
+        or detail_status in failure_statuses
+        or any(word in title_status for word in ("blocked", "failed", "rejected", "error"))
+    )
+    if failed:
+        if event_type == "risk_filter_rejected" or "rejected" in title_status:
+            return "ORDER REJECTED", "#b91c1c", "&#9940;", "#fef2f2"
+        return "ACTION REQUIRED", "#b91c1c", "&#9888;", "#fef2f2"
+
+    if event_type == "auto_trade_opened":
+        return "TRADE OPENED", "#047857", "&#9989;", "#ecfdf5"
+    if event_type == "manual_order_submitted":
+        return "ORDER SUBMITTED", "#047857", "&#9989;", "#ecfdf5"
+    if event_type == "auto_hyperopt_completed":
+        return "COMPLETED SUCCESSFULLY", "#047857", "&#9989;", "#ecfdf5"
+    if event_type == "auto_hyperopt_started":
+        return "PROCESS STARTED", "#2563eb", "&#8505;", "#eff6ff"
+    return "TRADE UPDATE", "#2563eb", "&#8505;", "#eff6ff"
+
+
+def build_email_notification_subject(
+    title: str,
+    details: Mapping[str, object],
+    *,
+    event_type: str = "",
+) -> str:
+    status, _accent, status_icon, _background = _email_notification_status(
+        event_type, title, details
+    )
+    return f"{html.unescape(status_icon)} FX Control · {status} · {title}"
+
+
+def _notification_reason_key(
+    event_type: str,
+    details: Mapping[str, object],
+    status: str,
+) -> str | None:
+    if event_type in {"auto_trade_closed", "manual_trade_closed"}:
+        return next(
+            (key for key in details if str(key).strip().casefold() == "close reason"),
+            None,
+        )
+    reason_keys = {"reason", "error"}
+    if status == "COMPLETED SUCCESSFULLY":
+        return None
+    if status in {"ACTION REQUIRED", "ORDER REJECTED"}:
+        reason_keys.add("message")
+    return next(
+        (
+            key
+            for key in details
+            if str(key).strip().casefold() in reason_keys
+        ),
+        None,
     )
 
 
@@ -295,12 +423,15 @@ def send_gmail_email(
     recipient: str,
     subject: str,
     html: str,
+    plain_text: str | None = None,
 ) -> None:
     message = email.message.EmailMessage()
     message["From"] = username
     message["To"] = recipient
     message["Subject"] = subject
-    message.set_content("This message contains an HTML notification from FX Control.")
+    message.set_content(
+        plain_text or "This message contains an HTML notification from FX Control."
+    )
     message.add_alternative(html, subtype="html")
 
     try:

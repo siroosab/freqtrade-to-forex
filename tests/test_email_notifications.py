@@ -15,6 +15,8 @@ from freqtrade.forex.email_notifications import (
     GMAIL_SMTP_PORT,
     EmailNotificationError,
     build_email_notification_html,
+    build_email_notification_subject,
+    build_email_notification_text,
     default_email_notification_settings,
     is_duplicate_email_notification,
     load_email_notification_settings,
@@ -194,6 +196,7 @@ def test_send_gmail_email_uses_tls_and_gmail_smtp(monkeypatch):
         "trader@example.com",
         "Test",
         "<p>Hello</p>",
+        "Hello in plain text",
     )
 
     assert result is None
@@ -207,6 +210,12 @@ def test_send_gmail_email_uses_tls_and_gmail_smtp(monkeypatch):
     assert captured["message"]["From"] == "bot@gmail.com"
     assert captured["message"]["To"] == "trader@example.com"
     assert captured["message"]["Subject"] == "Test"
+    text_part = next(
+        part
+        for part in captured["message"].walk()
+        if part.get_content_type() == "text/plain"
+    )
+    assert text_part.get_content() == "Hello in plain text\n"
     html_part = next(
         part
         for part in captured["message"].walk()
@@ -290,10 +299,78 @@ def test_email_html_is_structured_escaped_and_status_styled():
     )
 
     assert "ACTION REQUIRED" in html_message
-    assert "#dc2626" in html_message
+    assert "#b91c1c" in html_message
     assert "SUGAR/USD" in html_message
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_message
     assert "FX Control" in html_message
+
+
+def test_email_rejection_emphasizes_reason_in_html_text_and_subject():
+    details = {
+        "Pair": "EUR/USD",
+        "Reason": "Projected risk exceeds the account-wide limit.",
+        "Projected risk": "120.00",
+    }
+
+    html_message = build_email_notification_html(
+        "High-risk order rejected",
+        details,
+        event_type="risk_filter_rejected",
+    )
+    text_message = build_email_notification_text(
+        "High-risk order rejected",
+        details,
+        event_type="risk_filter_rejected",
+    )
+    subject = build_email_notification_subject(
+        "High-risk order rejected",
+        details,
+        event_type="risk_filter_rejected",
+    )
+
+    assert "ORDER REJECTED" in html_message
+    assert "WHY THIS WAS REJECTED" in html_message
+    assert "Projected risk exceeds the account-wide limit." in html_message
+    assert "Projected risk exceeds the account-wide limit." in text_message
+    assert "&#9940;" not in text_message
+    assert subject.startswith("⛔ FX Control · ORDER REJECTED")
+
+
+def test_positive_email_is_visually_distinct_from_rejection():
+    positive = build_email_notification_html(
+        "Automatic trade opened",
+        {"Pair": "EUR/USD"},
+        event_type="auto_trade_opened",
+    )
+    negative = build_email_notification_html(
+        "Automatic trade was not completed",
+        {"Reason": "Broker did not confirm a fill."},
+        event_type="auto_trade_failed",
+    )
+
+    assert "TRADE OPENED" in positive
+    assert "#047857" in positive
+    assert "ACTION REQUIRED" in negative
+    assert "#b91c1c" in negative
+
+
+def test_closed_trade_email_uses_realized_profit_loss_for_outcome():
+    loss = build_email_notification_html(
+        "Automatic trade closed",
+        {"Realized P/L": "-5.00", "Close reason": "Stop loss"},
+        event_type="auto_trade_closed",
+    )
+    profit = build_email_notification_html(
+        "Automatic trade closed",
+        {"Realized P/L": "5.00", "Close reason": "Take profit"},
+        event_type="auto_trade_closed",
+    )
+
+    assert "TRADE CLOSED AT A LOSS" in loss
+    assert "CLOSE REASON" in loss
+    assert "#b91c1c" in loss
+    assert "PROFITABLE TRADE CLOSED" in profit
+    assert "#047857" in profit
 
 
 def test_email_notification_api_saves_app_password_without_returning_it(monkeypatch, tmp_path):
@@ -472,8 +549,9 @@ def test_broker_closed_trade_sends_one_close_notification(
         assert reconciliation_finished.wait(timeout=2)
 
     assert len(notifications) == 1
-    assert notifications[0][3] == f"FX Control · {title}"
+    assert notifications[0][3] == f"🔴 FX Control · TRADE CLOSED AT A LOSS · {title}"
     assert trade_id in notifications[0][4]
+    assert "Close reason:" in notifications[0][5]
     monitor_state = json.loads(
         app.state.email_trade_close_monitor_state_path.read_text(encoding="utf-8")
     )
