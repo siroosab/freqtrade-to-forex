@@ -275,7 +275,10 @@ def test_automatic_trailing_parameters_use_completed_candles_and_pair_pip_size(
         candles("0.002"),
         candles("0.010"),
         candles("0.050"),
+        candles("0.002"),
         instrument,
+        side="BUY",
+        reference_price=Decimal(1),
     )
 
     assert profile.activation_offset_pips == Decimal("100.0")
@@ -298,7 +301,10 @@ def test_automatic_trailing_parameters_use_completed_candles_and_pair_pip_size(
         candles("0.002"),
         candles("0.010"),
         candles("0.050"),
+        candles("0.002"),
         jpy_instrument,
+        side="BUY",
+        reference_price=Decimal(1),
     )
     assert jpy_profile.activation_offset_pips == Decimal("1.0")
     assert jpy_profile.initial_gap_pips == Decimal("2.0")
@@ -307,9 +313,62 @@ def test_automatic_trailing_parameters_use_completed_candles_and_pair_pip_size(
         candles("0.002"),
         candles("0.010"),
         candles("0.050"),
+        candles("0.002"),
         replace(instrument, maximum_trailing_stop_distance=Decimal("0.0003")),
+        side="BUY",
+        reference_price=Decimal(1),
     )
     assert capped_profile.initial_gap_pips == Decimal("3.0")
+
+
+@pytest.mark.parametrize(
+    ("side", "reference_price", "expected_multiplier", "expected_offset", "expected_gap"),
+    [
+        ("SELL", Decimal("1.01"), Decimal("1.5"), Decimal("150.0"), Decimal("60.0")),
+        ("BUY", Decimal("1.01"), Decimal("0.5"), Decimal("50.0"), Decimal("20.0")),
+        ("BUY", Decimal("0.99"), Decimal("1.5"), Decimal("150.0"), Decimal("60.0")),
+        ("SELL", Decimal("0.99"), Decimal("0.5"), Decimal("50.0"), Decimal("20.0")),
+    ],
+)
+def test_automatic_trailing_scales_profile_by_h4_sma_channel_and_trade_side(
+    instrument: OandaInstrument,
+    side: str,
+    reference_price: Decimal,
+    expected_multiplier: Decimal,
+    expected_offset: Decimal,
+    expected_gap: Decimal,
+) -> None:
+    def candles(range_size: str) -> list[OandaCandle]:
+        half_range = Decimal(range_size) / Decimal(2)
+        return [
+            OandaCandle(
+                time=f"2026-01-{index + 1:02d}T00:00:00Z",
+                complete=True,
+                open=Decimal(1),
+                high=Decimal(1) + half_range,
+                low=Decimal(1) - half_range,
+                close=Decimal(1),
+                volume=1,
+            )
+            for index in range(15)
+        ]
+
+    profile = automatic_trailing_parameters(
+        candles("0.002"),
+        candles("0.010"),
+        candles("0.050"),
+        candles("0.020"),
+        instrument,
+        side=side,
+        reference_price=reference_price,
+    )
+
+    assert profile.directional_multiplier == expected_multiplier
+    assert profile.activation_offset_pips == expected_offset
+    assert profile.initial_gap_pips == expected_gap
+    assert profile.channel_position_percent == (
+        Decimal("100.0") if reference_price == Decimal("1.01") else Decimal("0.0")
+    )
 
 
 def test_automatic_trailing_parameters_require_completed_atr_history(
@@ -326,7 +385,119 @@ def test_automatic_trailing_parameters_require_completed_atr_history(
     )
 
     with pytest.raises(ValueError, match="at least 15 completed candles"):
-        automatic_trailing_parameters([candle] * 14, [candle] * 15, [candle] * 15, instrument)
+        automatic_trailing_parameters(
+            [candle] * 14,
+            [candle] * 15,
+            [candle] * 15,
+            [candle] * 6,
+            instrument,
+            side="BUY",
+            reference_price=Decimal(1),
+        )
+
+
+def test_automatic_trailing_requires_six_completed_h4_candles(
+    instrument: OandaInstrument,
+) -> None:
+    candle = OandaCandle(
+        time="2026-01-01T00:00:00Z",
+        complete=True,
+        open=Decimal(1),
+        high=Decimal("1.01"),
+        low=Decimal("0.99"),
+        close=Decimal(1),
+        volume=1,
+    )
+
+    with pytest.raises(ValueError, match="at least 6 completed H4 candles"):
+        automatic_trailing_parameters(
+            [candle] * 15,
+            [candle] * 15,
+            [candle] * 15,
+            [candle] * 5,
+            instrument,
+            side="BUY",
+            reference_price=Decimal(1),
+        )
+
+
+def test_automatic_trailing_uses_last_six_completed_h4_candles(
+    instrument: OandaInstrument,
+) -> None:
+    def candles(range_size: str) -> list[OandaCandle]:
+        half_range = Decimal(range_size) / Decimal(2)
+        return [
+            OandaCandle(
+                time=f"2026-01-{index + 1:02d}T00:00:00Z",
+                complete=True,
+                open=Decimal(1),
+                high=Decimal(1) + half_range,
+                low=Decimal(1) - half_range,
+                close=Decimal(1),
+                volume=1,
+            )
+            for index in range(15)
+        ]
+
+    h4_candles = candles("0.020")
+    for index in range(8):
+        h4_candles[index] = replace(
+            h4_candles[index],
+            high=Decimal("1.5"),
+            low=Decimal("0.5"),
+        )
+    h4_candles[-1] = replace(
+        h4_candles[-1],
+        complete=False,
+        high=Decimal(2),
+        low=Decimal("0.1"),
+    )
+
+    profile = automatic_trailing_parameters(
+        candles("0.002"),
+        candles("0.010"),
+        candles("0.050"),
+        h4_candles,
+        instrument,
+        side="BUY",
+        reference_price=Decimal(1),
+    )
+
+    assert profile.sma_high_h4 == Decimal("1.01")
+    assert profile.sma_low_h4 == Decimal("0.99")
+    assert profile.completed_h4_candles == 14
+
+
+def test_automatic_trailing_gap_respects_broker_minimum_after_scaling(
+    instrument: OandaInstrument,
+) -> None:
+    def candles(range_size: str) -> list[OandaCandle]:
+        half_range = Decimal(range_size) / Decimal(2)
+        return [
+            OandaCandle(
+                time=f"2026-01-{index + 1:02d}T00:00:00Z",
+                complete=True,
+                open=Decimal(1),
+                high=Decimal(1) + half_range,
+                low=Decimal(1) - half_range,
+                close=Decimal(1),
+                volume=1,
+            )
+            for index in range(15)
+        ]
+
+    profile = automatic_trailing_parameters(
+        candles("0.0001"),
+        candles("0.010"),
+        candles("0.050"),
+        candles("0.020"),
+        instrument,
+        side="BUY",
+        reference_price=Decimal("1.01"),
+    )
+
+    assert profile.directional_multiplier == Decimal("0.5")
+    assert profile.initial_gap_pips == Decimal("2.0")
 
 
 @pytest.mark.parametrize(

@@ -116,16 +116,23 @@ export type RiskStopPreview = {
 }
 export type AutomaticTrailingPreview = {
   pair: string
+  side: 'BUY' | 'SELL'
+  referencePrice: string
   activationOffsetPips: string
   initialGapPips: string
   cycleMinutes: number
   atrM5: string
   atrH1: string
   atrD1: string
+  smaHighH4: string
+  smaLowH4: string
+  channelPositionPercent: string
+  directionalMultiplier: string
   pipSize: string
   completedM5Candles: number
   completedH1Candles: number
   completedD1Candles: number
+  completedH4Candles: number
 }
 export type TrailingRecoveryStatus = {
   status: 'starting' | 'waiting_market' | 'waiting_pair' | 'monitoring' | 'extended' | 'completed' | 'closed' | 'failed' | 'interrupted'
@@ -1339,8 +1346,9 @@ export async function getRiskStopPreview(
 
 export async function getAutomaticTrailingPreview(
   pair: string,
+  side: 'BUY' | 'SELL',
 ): Promise<AutomaticTrailingPreview> {
-  const query = new URLSearchParams({ pair })
+  const query = new URLSearchParams({ pair, side })
   const response = await fetch(buildApiUrl(`/api/v1/account/risk/trailing-preview?${query}`))
   if (!response.ok) {
     let detail = `HTTP ${response.status}`

@@ -204,6 +204,7 @@ export function RiskPage() {
   const [pair, setPair] = useState(availablePairs[0] ?? '')
   const selectedPair = availablePairs.length && !availablePairs.includes(pair) ? availablePairs[0] : pair
   const [riskPreviewSide, setRiskPreviewSide] = useState<'BUY' | 'SELL'>('BUY')
+  const [trailingPreviewSide, setTrailingPreviewSide] = useState<'BUY' | 'SELL'>('BUY')
   const setupQuery = useQuery({ queryKey: ['setup-status'], queryFn: getSetupStatus })
   const selectedPairKey = selectedPair.replace(/\//g, '_').toUpperCase()
   const pairStrategy = setupQuery.data?.pairStrategies[selectedPairKey]
@@ -273,8 +274,8 @@ export function RiskPage() {
     enabled: Boolean(selectedPair),
   })
   const automaticTrailingPreviewQuery = useQuery({
-    queryKey: ['automatic-trailing-preview', selectedPair],
-    queryFn: () => getAutomaticTrailingPreview(selectedPair),
+    queryKey: ['automatic-trailing-preview', selectedPair, trailingPreviewSide],
+    queryFn: () => getAutomaticTrailingPreview(selectedPair, trailingPreviewSide),
     staleTime: 30000,
     refetchInterval: 60000,
     retry: false,
@@ -790,7 +791,7 @@ export function RiskPage() {
                   : 'Disabled'}</strong>
               </div>
               <div><span>Trailing policy · all pairs</span><strong>{portfolioConfig.trailingParameterMode === 'automatic'
-                ? 'Automatic volatility profile'
+                ? 'Automatic volatility + SMA channel'
                 : `Manual · ${portfolioConfig.trailingTimeCycleMinutes} min / ${portfolioConfig.trailingActivationOffsetPips} / ${portfolioConfig.trailingGapPips} pips`}</strong></div>
             </div>
             <button
@@ -1170,7 +1171,7 @@ export function RiskPage() {
                     aria-describedby="account-trailing-parameter-mode-help"
                   >
                     <option value="manual">Manual · account-wide values</option>
-                    <option value="automatic">Automatic volatility profile · all pairs</option>
+                    <option value="automatic">Automatic volatility + SMA channel profile · all pairs</option>
                   </select>
                 </label>
               </div>
@@ -1246,7 +1247,18 @@ export function RiskPage() {
                 </div>
               </> : <>
                 <strong className="portfolio-risk-trailing-scope">Automatic profile is shared by every configured pair. Preview reference: {selectedPair}.</strong>
-                {automaticTrailingPreviewQuery.isLoading && <p className="risk-helper" role="status">Loading completed M5, H1 and D1 candles for {selectedPair}…</p>}
+                <label className="portfolio-risk-trailing-preview-side" htmlFor="account-trailing-preview-side">
+                  <span>Preview direction</span>
+                  <select
+                    id="account-trailing-preview-side"
+                    value={trailingPreviewSide}
+                    onChange={(event) => setTrailingPreviewSide(event.target.value as 'BUY' | 'SELL')}
+                  >
+                    <option value="BUY">Buy / long</option>
+                    <option value="SELL">Sell / short</option>
+                  </select>
+                </label>
+                {automaticTrailingPreviewQuery.isLoading && <p className="risk-helper" role="status">Loading completed M5, H1, D1 and H4 candles for {selectedPair}…</p>}
                 {automaticTrailingPreviewQuery.isError && <p className="risk-preview-warning" role="alert">
                   {automaticTrailingPreviewQuery.error instanceof Error
                     ? automaticTrailingPreviewQuery.error.message
@@ -1265,18 +1277,26 @@ export function RiskPage() {
                   <div><dt>Trailing activation offset</dt><dd>{Number(automaticTrailingPreviewQuery.data.activationOffsetPips).toFixed(1)} pips</dd></div>
                   <div><dt>Initial trailing gap (base)</dt><dd>{Number(automaticTrailingPreviewQuery.data.initialGapPips).toFixed(1)} pips</dd></div>
                   <div><dt>Trailing distance time cycle</dt><dd>{automaticTrailingPreviewQuery.data.cycleMinutes} min</dd></div>
+                  <div><dt>H4 SMA channel position</dt><dd>{Number(automaticTrailingPreviewQuery.data.channelPositionPercent).toFixed(1)}% from SMA Low</dd></div>
+                  <div><dt>Direction-adjusted scale</dt><dd>{Number(automaticTrailingPreviewQuery.data.directionalMultiplier).toFixed(2)}×</dd></div>
                 </dl>}
                 {automaticTrailingPreviewQuery.data && <p className="risk-field-help">
                   ATR(14) quote-price inputs: M5 {Number(automaticTrailingPreviewQuery.data.atrM5).toPrecision(5)},
                   H1 {Number(automaticTrailingPreviewQuery.data.atrH1).toPrecision(5)},
                   D1 {Number(automaticTrailingPreviewQuery.data.atrD1).toPrecision(5)} · pip size {automaticTrailingPreviewQuery.data.pipSize}.
+                  H4 SMA(6) High {Number(automaticTrailingPreviewQuery.data.smaHighH4).toPrecision(6)} /
+                  Low {Number(automaticTrailingPreviewQuery.data.smaLowH4).toPrecision(6)} ·
+                  reference {automaticTrailingPreviewQuery.data.referencePrice} ({automaticTrailingPreviewQuery.data.side === 'BUY' ? 'long' : 'short'}).
                 </p>}
                 <p className="risk-field-help">
                   Heuristic, not backtested or a profitability guarantee: activation = 1× H1 ATR(14);
-                  base gap = 2× M5 ATR(14), bounded by OANDA's minimum and maximum trailing distances;
-                  cycle = D1 ATR(14) ÷ H1 ATR(14) × 60, rounded to 15-minute steps and bounded to 15–4320 minutes.
+                  base gap = 2× M5 ATR(14), bounded by OANDA's minimum and maximum trailing distances.
+                  Both are scaled linearly from 0.5× to 1.5× by the current price's position between
+                  the last 6 completed H4 SMA(6) High/Low values. Near SMA High this tightens long
+                  trades and widens short trades; near SMA Low it does the reverse. Cycle = D1 ATR(14)
+                  ÷ H1 ATR(14) × 60, rounded to 15-minute steps and bounded to 15–4320 minutes.
                   Existing adaptive ATR and profit-lock rules still determine the submitted stop distance.
-                  New trades opened during Automatic mode snapshot their profile once, when completed candles are available; existing trades are unchanged.
+                  New trades opened during Automatic mode snapshot their side-specific profile once, when completed candles are available; existing trades are unchanged.
                 </p>
               </>}
             </section>

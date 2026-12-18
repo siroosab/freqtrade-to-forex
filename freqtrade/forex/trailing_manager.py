@@ -37,9 +37,15 @@ class AutomaticTrailingParameters:
     atr_m5: Decimal
     atr_h1: Decimal
     atr_d1: Decimal
+    sma_high_h4: Decimal
+    sma_low_h4: Decimal
+    channel_position_percent: Decimal
+    directional_multiplier: Decimal
+    reference_price: Decimal
     completed_m5_candles: int
     completed_h1_candles: int
     completed_d1_candles: int
+    completed_h4_candles: int
 
 
 @dataclass(frozen=True)
@@ -343,21 +349,90 @@ def _completed_atr(
     return atr, len(completed)
 
 
+def _completed_sma_channel(
+    candles: Sequence[OandaCandle],
+    period: int = 6,
+) -> tuple[Decimal, Decimal, int]:
+    completed = sorted(
+        (candle for candle in candles if bool(candle.complete)),
+        key=lambda candle: candle.time,
+    )
+    if len(completed) < period:
+        raise ValueError(
+            f"Automatic trailing needs at least {period} completed H4 candles"
+        )
+
+    recent = completed[-period:]
+    for candle in recent:
+        high = Decimal(str(candle.high))
+        low = Decimal(str(candle.low))
+        close = Decimal(str(candle.close))
+        if (
+            not high.is_finite()
+            or not low.is_finite()
+            or not close.is_finite()
+            or low <= 0
+            or high < low
+            or not low <= close <= high
+            or close <= 0
+        ):
+            raise ValueError("Automatic trailing received invalid H4 candle prices")
+
+    sma_high = sum(
+        (Decimal(str(candle.high)) for candle in recent),
+        Decimal(0),
+    ) / Decimal(period)
+    sma_low = sum(
+        (Decimal(str(candle.low)) for candle in recent),
+        Decimal(0),
+    ) / Decimal(period)
+    if not sma_high.is_finite() or not sma_low.is_finite() or sma_high <= sma_low:
+        raise ValueError("Automatic trailing SMA channel must have a positive width")
+    return sma_high, sma_low, len(completed)
+
+
 def automatic_trailing_parameters(
     m5_candles: Sequence[OandaCandle],
     h1_candles: Sequence[OandaCandle],
     d1_candles: Sequence[OandaCandle],
+    h4_candles: Sequence[OandaCandle],
     instrument: OandaInstrument,
+    *,
+    side: str,
+    reference_price: Decimal,
 ) -> AutomaticTrailingParameters:
     if not instrument.pip_size.is_finite() or instrument.pip_size <= 0:
         raise ValueError("Automatic trailing requires valid instrument pip metadata")
+    if side not in {"BUY", "SELL"}:
+        raise ValueError("Automatic trailing side must be BUY or SELL")
+    if not reference_price.is_finite() or reference_price <= 0:
+        raise ValueError("Automatic trailing requires a valid reference price")
 
     atr_m5, completed_m5 = _completed_atr(m5_candles)
     atr_h1, completed_h1 = _completed_atr(h1_candles)
     atr_d1, completed_d1 = _completed_atr(d1_candles)
+    sma_high_h4, sma_low_h4, completed_h4 = _completed_sma_channel(h4_candles)
+    channel_position = min(
+        Decimal(1),
+        max(
+            Decimal(0),
+            (reference_price - sma_low_h4) / (sma_high_h4 - sma_low_h4),
+        ),
+    )
+    directional_multiplier = (
+        Decimal("1.5") - channel_position
+        if side == "BUY"
+        else Decimal("0.5") + channel_position
+    )
+    channel_position_percent = (channel_position * Decimal(100)).quantize(
+        Decimal("0.1"),
+        rounding=ROUND_HALF_UP,
+    )
     pip_size = instrument.pip_size
     one_tenth_pip = Decimal("0.1")
-    activation_offset = (atr_h1 / pip_size).quantize(
+    activation_offset = (
+        atr_h1 / pip_size * directional_multiplier
+    ).quantize(
         one_tenth_pip,
         rounding=ROUND_CEILING,
     )
@@ -366,7 +441,10 @@ def automatic_trailing_parameters(
     minimum_gap_pips = minimum_gap / pip_size
     if minimum_gap_pips > maximum_pips:
         raise ValueError("OANDA minimum trailing distance exceeds the supported pip range")
-    initial_gap = max(atr_m5 * Decimal(2), minimum_gap) / pip_size
+    initial_gap = max(
+        atr_m5 * Decimal(2) * directional_multiplier,
+        minimum_gap,
+    ) / pip_size
     initial_gap = initial_gap.quantize(one_tenth_pip, rounding=ROUND_CEILING)
     if instrument.maximum_trailing_stop_distance is not None:
         precision_step = Decimal(1).scaleb(-instrument.display_precision)
@@ -394,9 +472,15 @@ def automatic_trailing_parameters(
         atr_m5=atr_m5,
         atr_h1=atr_h1,
         atr_d1=atr_d1,
+        sma_high_h4=sma_high_h4,
+        sma_low_h4=sma_low_h4,
+        channel_position_percent=channel_position_percent,
+        directional_multiplier=directional_multiplier,
+        reference_price=reference_price,
         completed_m5_candles=completed_m5,
         completed_h1_candles=completed_h1,
         completed_d1_candles=completed_d1,
+        completed_h4_candles=completed_h4,
     )
 
 

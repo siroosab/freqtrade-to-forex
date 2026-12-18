@@ -9781,6 +9781,9 @@
 .portfolio-risk-trailing-control > small,
 .portfolio-risk-trailing-control > .risk-field-help { color:#aab5c5; font-size:.71rem; line-height:1.5; }
 .portfolio-risk-trailing-scope { color:#bfdbfe; font-size:.76rem; }
+.portfolio-risk-trailing-preview-side { display:flex; align-items:center; gap:9px; color:#cbd5e1; font-size:.74rem; font-weight:650; }
+.portfolio-risk-trailing-preview-side select { min-height:38px; padding:6px 10px; border:1px solid rgba(96,165,250,.3); border-radius:8px; background:#0f172a; color:#f8fafc; font:inherit; }
+.portfolio-risk-trailing-preview-side select:focus-visible { outline:2px solid #93c5fd; outline-offset:2px; }
 .portfolio-risk-trailing-manual-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
 .portfolio-risk-trailing-manual-fields > .portfolio-risk-control { min-width:0; }
 .portfolio-risk-trailing-manual-fields .portfolio-risk-buffer-control,

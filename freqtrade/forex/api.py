@@ -4891,15 +4891,22 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     async def live_automatic_trailing_parameters(
         client: OandaClient,
         instrument: OandaInstrument,
+        *,
+        side: str,
+        reference_price: Decimal,
     ) -> AutomaticTrailingParameters:
         m5_candles = await client.get_candles(instrument.name, "M5", count=31)
         h1_candles = await client.get_candles(instrument.name, "H1", count=31)
         d1_candles = await client.get_candles(instrument.name, "D", count=31)
+        h4_candles = await client.get_candles(instrument.name, "H4", count=31)
         return automatic_trailing_parameters(
             m5_candles,
             h1_candles,
             d1_candles,
+            h4_candles,
             instrument,
+            side=side,
+            reference_price=reference_price,
         )
 
     @app.get("/api/v1/account/risk")
@@ -5165,10 +5172,16 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
     @app.get("/api/v1/account/risk/trailing-preview")
     async def risk_trailing_preview(
         pair: str = "EUR/USD",
+        side: str = "BUY",
         user_role: str | None = Header(default=None, alias="X-User-Role"),
         session_token: str | None = Header(default=None, alias="X-Session-Token"),
     ) -> dict:
         validate_read_access(user_role, session_token)
+        if side not in {"BUY", "SELL"}:
+            raise HTTPException(
+                status_code=400,
+                detail="Trailing preview side must be BUY or SELL.",
+            )
         normalized_pair = normalize_pair(pair)
         instrument_name = normalized_pair.replace("/", "_")
         settings = OandaSettings.from_environment()
@@ -5193,7 +5206,26 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         detail=f"OANDA instrument metadata is unavailable for {normalized_pair}.",
                     )
                 metadata = instruments[0]
-                parameters = await live_automatic_trailing_parameters(client, metadata)
+                quotes = await client.get_prices((instrument_name,))
+                quote = next(
+                    (
+                        item
+                        for item in quotes
+                        if item.instrument == instrument_name
+                    ),
+                    None,
+                )
+                if quote is None or not quote.tradeable:
+                    raise ValueError(
+                        f"A tradeable OANDA quote is unavailable for {normalized_pair}."
+                    )
+                reference_price = quote.ask if side == "BUY" else quote.bid
+                parameters = await live_automatic_trailing_parameters(
+                    client,
+                    metadata,
+                    side=side,
+                    reference_price=reference_price,
+                )
         except HTTPException:
             raise
         except (
@@ -5213,22 +5245,33 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             raise HTTPException(
                 status_code=503,
                 detail=(
-                    "Automatic trailing preview is unavailable because completed "
-                    "candles or instrument metadata could not be validated."
+                    "Automatic trailing preview is unavailable because the live quote, "
+                    "completed candles, or instrument metadata could not be validated."
                 ),
             ) from exc
         return {
             "pair": normalized_pair,
+            "side": side,
+            "referencePrice": format(parameters.reference_price, "f"),
             "activationOffsetPips": format(parameters.activation_offset_pips, "f"),
             "initialGapPips": format(parameters.initial_gap_pips, "f"),
             "cycleMinutes": parameters.cycle_minutes,
             "atrM5": format(parameters.atr_m5, "f"),
             "atrH1": format(parameters.atr_h1, "f"),
             "atrD1": format(parameters.atr_d1, "f"),
+            "smaHighH4": format(parameters.sma_high_h4, "f"),
+            "smaLowH4": format(parameters.sma_low_h4, "f"),
+            "channelPositionPercent": format(
+                parameters.channel_position_percent, "f"
+            ),
+            "directionalMultiplier": format(
+                parameters.directional_multiplier, "f"
+            ),
             "pipSize": format(metadata.pip_size, "f"),
             "completedM5Candles": parameters.completed_m5_candles,
             "completedH1Candles": parameters.completed_h1_candles,
             "completedD1Candles": parameters.completed_d1_candles,
+            "completedH4Candles": parameters.completed_h4_candles,
         }
 
     @app.get("/api/v1/account/risk/supertrend-filter")
@@ -13041,7 +13084,7 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                             tuple[str, str], dict[str, str | bool]
                         ] = {}
                         automatic_trailing_profile_cache: dict[
-                            str, AutomaticTrailingParameters | None
+                            tuple[str, str], AutomaticTrailingParameters | None
                         ] = {}
                         for trade in trades:
                             trade_id = str(trade.get("id", ""))
@@ -13183,16 +13226,26 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         )
                                     )
                                     if use_automatic_parameters:
+                                        trade_side = "BUY" if units > 0 else "SELL"
+                                        reference_price = (
+                                            quote.ask if units > 0 else quote.bid
+                                        )
+                                        profile_cache_key = (
+                                            instrument_name,
+                                            trade_side,
+                                        )
                                         if (
-                                            instrument_name
+                                            profile_cache_key
                                             not in automatic_trailing_profile_cache
                                         ):
                                             try:
                                                 automatic_trailing_profile_cache[
-                                                    instrument_name
+                                                    profile_cache_key
                                                 ] = await live_automatic_trailing_parameters(
                                                     client,
                                                     instrument,
+                                                    side=trade_side,
+                                                    reference_price=reference_price,
                                                 )
                                             except (
                                                 AttributeError,
@@ -13211,10 +13264,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                                     exc,
                                                 )
                                                 automatic_trailing_profile_cache[
-                                                    instrument_name
+                                                    profile_cache_key
                                                 ] = None
                                         parameters = automatic_trailing_profile_cache[
-                                            instrument_name
+                                            profile_cache_key
                                         ]
                                         if parameters is None:
                                             app.state.trailing_management_status[
@@ -13224,8 +13277,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                                     "automatic_trailing_profile_unavailable"
                                                 ),
                                                 "error": (
-                                                    "Completed candles or instrument "
-                                                    "metadata could not be validated; "
+                                                    "Market data, completed candles, or "
+                                                    "instrument metadata could not be validated; "
                                                     "existing protection was retained."
                                                 ),
                                                 "trailingActive": bool(
@@ -13250,6 +13303,24 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             "atrM5": format(parameters.atr_m5, "f"),
                                             "atrH1": format(parameters.atr_h1, "f"),
                                             "atrD1": format(parameters.atr_d1, "f"),
+                                            "smaHighH4": format(
+                                                parameters.sma_high_h4, "f"
+                                            ),
+                                            "smaLowH4": format(
+                                                parameters.sma_low_h4, "f"
+                                            ),
+                                            "channelPositionPercent": format(
+                                                parameters.channel_position_percent,
+                                                "f",
+                                            ),
+                                            "directionalMultiplier": format(
+                                                parameters.directional_multiplier,
+                                                "f",
+                                            ),
+                                            "referencePrice": format(
+                                                parameters.reference_price, "f"
+                                            ),
+                                            "side": trade_side,
                                             "capturedAt": now.isoformat(),
                                         }
                                     else:

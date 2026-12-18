@@ -2154,11 +2154,22 @@ def test_automatic_trailing_preview_requires_session_and_returns_pair_values(
                 )
             ]
 
+        async def get_prices(self, instruments):
+            return [
+                SimpleNamespace(
+                    instrument="EUR_USD",
+                    bid=Decimal("1"),
+                    ask=Decimal("1"),
+                    tradeable=True,
+                )
+            ]
+
         async def get_candles(self, instrument, granularity, *, count):
             range_size = {
                 "M5": Decimal("0.002"),
                 "H1": Decimal("0.010"),
                 "D": Decimal("0.050"),
+                "H4": Decimal("0.020"),
             }[granularity]
             half_range = range_size / Decimal(2)
             return [
@@ -2189,6 +2200,14 @@ def test_automatic_trailing_preview_requires_session_and_returns_pair_values(
             "/api/v1/account/risk/trailing-preview?pair=EUR%2FUSD",
             headers=_auth_headers(client),
         )
+        short_preview = client.get(
+            "/api/v1/account/risk/trailing-preview?pair=EUR%2FUSD&side=SELL",
+            headers=_auth_headers(client),
+        )
+        invalid_side = client.get(
+            "/api/v1/account/risk/trailing-preview?pair=EUR%2FUSD&side=LONG",
+            headers=_auth_headers(client),
+        )
 
     assert unauthenticated.status_code == 401
     assert response.status_code == 200, response.text
@@ -2196,6 +2215,13 @@ def test_automatic_trailing_preview_requires_session_and_returns_pair_values(
     assert response.json()["initialGapPips"] == "40.0"
     assert response.json()["cycleMinutes"] == 300
     assert response.json()["completedM5Candles"] == 15
+    assert response.json()["side"] == "BUY"
+    assert response.json()["channelPositionPercent"] == "50.0"
+    assert response.json()["directionalMultiplier"] == "1.0"
+    assert response.json()["completedH4Candles"] == 15
+    assert short_preview.status_code == 200
+    assert short_preview.json()["side"] == "SELL"
+    assert invalid_side.status_code == 400
 
 
 def test_risk_default_side_allows_entries_and_preserves_operator_pause(tmp_path, monkeypatch):
@@ -4520,15 +4546,21 @@ def test_automatic_trailing_snapshots_only_trades_opened_after_pair_activation(
                     "M5": Decimal("0.0002"),
                     "H1": Decimal("0.0010"),
                     "D": Decimal("0.0050"),
+                    "H4": Decimal("0.0020"),
                 }[granularity]
                 half_range = range_size / Decimal(2)
+                center = (
+                    Decimal("1.1005")
+                    if granularity == "H4"
+                    else Decimal(1)
+                )
                 return [
                     SimpleNamespace(
                         time=f"{index:02}",
                         complete=True,
-                        high=Decimal(1) + half_range,
-                        low=Decimal(1) - half_range,
-                        close=Decimal(1),
+                        high=center + half_range,
+                        low=center - half_range,
+                        close=center,
                     )
                     for index in range(15)
                 ]
@@ -4604,7 +4636,7 @@ def test_automatic_trailing_snapshots_only_trades_opened_after_pair_activation(
     assert snapshot["activationOffsetPips"] == "10.0"
     assert snapshot["initialGapPips"] == "4.0"
     assert snapshot["cycleMinutes"] == 300
-    assert profile_candle_requests == ["M5", "H1", "D"]
+    assert profile_candle_requests == ["M5", "H1", "D", "H4"]
     persisted_state = json.loads(
         portfolio_path.with_name("trailing-direction-state.json").read_text(
             encoding="utf-8"
