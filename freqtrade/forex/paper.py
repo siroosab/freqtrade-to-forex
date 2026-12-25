@@ -123,6 +123,8 @@ class DryRunSession:
                 last_bid=price.bid,
                 last_ask=price.ask,
                 trade_id=record.trade_id,
+                stop_loss_price=record.stop_loss_price,
+                take_profit_price=record.take_profit_price,
             )
 
         self.positions.update(restored)
@@ -187,12 +189,23 @@ class DryRunSession:
                 take_profit_price=position.take_profit_price,
             )
             self.ledger.save_position(
-                instrument, position.units, position.entry_price, position.trade_id
+                instrument,
+                position.units,
+                position.entry_price,
+                position.trade_id,
+                stop_loss_price=position.stop_loss_price,
+                take_profit_price=position.take_profit_price,
             )
         self.positions[instrument] = position
         return position
 
-    async def close_market(self, instrument: str, client_order_id: str) -> PaperPosition:
+    async def close_market(
+        self,
+        instrument: str,
+        client_order_id: str,
+        *,
+        exit_reason: str | None = None,
+    ) -> PaperPosition:
         try:
             position = self.positions[instrument]
         except KeyError as exc:
@@ -225,7 +238,12 @@ class DryRunSession:
             take_profit_price=position.take_profit_price,
         )
         if self.ledger is not None and position.trade_id is not None:
-            self.ledger.close_trade(position.trade_id, price.bid if position.units > 0 else price.ask, closed.unrealized_pl)
+            self.ledger.close_trade(
+                position.trade_id,
+                price.bid if position.units > 0 else price.ask,
+                closed.unrealized_pl,
+                exit_reason=exit_reason,
+            )
             self.ledger.remove_position(instrument)
         self._daily_realized_pl += closed.unrealized_pl
         del self.positions[instrument]
@@ -250,33 +268,69 @@ class DryRunSession:
         if self.ledger is not None:
             for position in self.positions.values():
                 if position.trade_id is not None:
-                    self.ledger.mark_trade(position.trade_id, position.unrealized_pl)
+                    records = self.ledger.open_trades()
+                    existing = next(
+                        (
+                            record
+                            for record in records
+                            if record.trade_id == position.trade_id
+                        ),
+                        None,
+                    )
+                    prior_mfe = existing.mfe if existing is not None else None
+                    prior_mae = existing.mae if existing is not None else None
+                    mfe = (
+                        max(prior_mfe, position.unrealized_pl)
+                        if prior_mfe is not None
+                        else position.unrealized_pl
+                    )
+                    mae = (
+                        min(prior_mae, position.unrealized_pl)
+                        if prior_mae is not None
+                        else position.unrealized_pl
+                    )
+                    self.ledger.mark_trade(
+                        position.trade_id,
+                        position.unrealized_pl,
+                        mfe=mfe,
+                        mae=mae,
+                    )
+                    self.ledger.update_excursion(
+                        position.trade_id,
+                        favorable_pl=position.unrealized_pl,
+                        adverse_pl=position.unrealized_pl,
+                    )
         triggered = [
-            position
+            (position, reason)
             for position in self.positions.values()
-            if self._protective_level_triggered(position)
+            if (reason := self._protective_exit_reason(position)) is not None
         ]
-        for position in triggered:
+        for position, reason in triggered:
             await self.close_market(
                 position.instrument,
                 f"paper-trigger-{position.instrument}-{self.prices[position.instrument].time}",
+                exit_reason=reason,
             )
         return tuple(self.positions.values())
 
     @staticmethod
-    def _protective_level_triggered(position: PaperPosition) -> bool:
+    def _protective_exit_reason(position: PaperPosition) -> str | None:
         exit_price = position.last_bid if position.units > 0 else position.last_ask
         if position.stop_loss_price is not None:
             if position.units > 0 and exit_price <= position.stop_loss_price:
-                return True
+                return "stop_loss"
             if position.units < 0 and exit_price >= position.stop_loss_price:
-                return True
+                return "stop_loss"
         if position.take_profit_price is not None:
             if position.units > 0 and exit_price >= position.take_profit_price:
-                return True
+                return "take_profit"
             if position.units < 0 and exit_price <= position.take_profit_price:
-                return True
-        return False
+                return "take_profit"
+        return None
+
+    @staticmethod
+    def _protective_level_triggered(position: PaperPosition) -> bool:
+        return DryRunSession._protective_exit_reason(position) is not None
 
     def _price_for(self, instrument: str) -> OandaPrice:
         try:

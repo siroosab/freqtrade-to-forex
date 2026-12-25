@@ -15,6 +15,7 @@ from freqtrade.forex.trailing_manager import (
     global_stop_loss_extension_price,
     near_peak_profit_protection,
     position_protection_update,
+    reconcile_broker_stop,
     trailing_direction_action,
     trailing_profile,
     trailing_time_multiplier,
@@ -886,3 +887,43 @@ def test_unavailable_direction_does_not_change_trailing_state() -> None:
         "paused",
         Decimal("4"),
     ) is None
+
+
+@pytest.mark.parametrize(
+    ("trade", "fixed_price", "trailing_distance", "expected_status"),
+    [
+        ({"stopLossOrder": {"price": "1.09500"}}, Decimal("1.09500"), None, "confirmed"),
+        ({}, Decimal("1.09500"), None, "missing"),
+        (
+            {"stopLossOrder": {"price": "1.09400"}},
+            Decimal("1.09500"),
+            None,
+            "mismatch",
+        ),
+        (
+            {"trailingStopLossOrder": {"distance": "0.00020"}},
+            None,
+            Decimal("0.00020"),
+            "confirmed",
+        ),
+        ({}, None, Decimal("0.00020"), "missing"),
+        (
+            {"trailingStopLossOrder": {"distance": "0.00030"}},
+            None,
+            Decimal("0.00020"),
+            "mismatch",
+        ),
+    ],
+)
+def test_broker_stop_reconciliation(
+    trade: dict,
+    fixed_price: Decimal | None,
+    trailing_distance: Decimal | None,
+    expected_status: str,
+) -> None:
+    result = reconcile_broker_stop(
+        trade,
+        fixed_price=fixed_price,
+        trailing_distance=trailing_distance,
+    )
+    assert result.status == expected_status

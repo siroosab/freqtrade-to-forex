@@ -1380,7 +1380,12 @@ def test_risk_protection_is_applied_to_the_open_oanda_trade(monkeypatch):
             return [SimpleNamespace(display_precision=5)]
 
         async def modify_trade_orders(self, trade_id, **orders):
+            nonlocal existing_stop
             modifications.append((trade_id, orders))
+            if "stop_loss_price" in orders:
+                existing_stop = {"price": orders["stop_loss_price"]}
+            if "trailing_stop_loss_distance" in orders:
+                existing_stop = None
             return {"lastTransactionID": "tx-risk-1"}
 
     environment = type("Env", (), {"value": "practice"})()
@@ -1404,6 +1409,7 @@ def test_risk_protection_is_applied_to_the_open_oanda_trade(monkeypatch):
             {
                 "stop_loss_price": "1.04000",
                 "take_profit_price": "1.1200",
+                "instrument": "EUR_USD",
             },
         )
     ]
@@ -1425,7 +1431,14 @@ def test_risk_protection_is_applied_to_the_open_oanda_trade(monkeypatch):
     )
 
     assert unchanged_response.status_code == 200, unchanged_response.text
-    assert modifications[-1] == ("risk-trade-1", {"take_profit_price": "1.1300"})
+    assert modifications[-1] == (
+        "risk-trade-1",
+        {
+            "stop_loss_price": "1.04000",
+            "take_profit_price": "1.1300",
+            "instrument": "EUR_USD",
+        },
+    )
 
 
 def test_average_entry_creates_adverse_limit_order_linked_to_parent_trade(monkeypatch):

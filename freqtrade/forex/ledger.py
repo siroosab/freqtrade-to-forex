@@ -21,6 +21,9 @@ class PaperTradeRecord:
     realized_pl: Decimal | None
     unrealized_pl: Decimal | None
     status: str
+    exit_reason: str | None = None
+    mfe: Decimal | None = None
+    mae: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,8 @@ class PaperPositionRecord:
     units: int
     entry_price: Decimal
     trade_id: int
+    stop_loss_price: Decimal | None = None
+    take_profit_price: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +86,13 @@ class PaperLedger:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(paper_trades)")}
             if "unrealized_pl" not in columns:
                 connection.execute("ALTER TABLE paper_trades ADD COLUMN unrealized_pl TEXT")
+            trade_columns = columns
+            if "exit_reason" not in trade_columns:
+                connection.execute("ALTER TABLE paper_trades ADD COLUMN exit_reason TEXT")
+            if "mfe" not in trade_columns:
+                connection.execute("ALTER TABLE paper_trades ADD COLUMN mfe TEXT")
+            if "mae" not in trade_columns:
+                connection.execute("ALTER TABLE paper_trades ADD COLUMN mae TEXT")
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS paper_orders (
@@ -103,11 +115,23 @@ class PaperLedger:
                 )
                 """
             )
+            position_columns = {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(paper_positions)")
+            }
+            if "stop_loss_price" not in position_columns:
+                connection.execute(
+                    "ALTER TABLE paper_positions ADD COLUMN stop_loss_price TEXT"
+                )
+            if "take_profit_price" not in position_columns:
+                connection.execute(
+                    "ALTER TABLE paper_positions ADD COLUMN take_profit_price TEXT"
+                )
             connection.execute(
                 """
                 INSERT INTO forex_schema_migrations (component, version)
                 VALUES ('trade_order', ?)
-                ON CONFLICT(component) DO UPDATE SET version = MAX(version, excluded.version)
+                ON CONFLICT(component) DO UPDATE SET version = excluded.version
                 """,
                 (PERSISTENCE_SCHEMA_VERSION,),
             )
@@ -161,18 +185,39 @@ class PaperLedger:
             for row in rows
         ]
 
-    def save_position(self, instrument: str, units: int, entry_price: Decimal, trade_id: int) -> None:
+    def save_position(
+        self,
+        instrument: str,
+        units: int,
+        entry_price: Decimal,
+        trade_id: int,
+        *,
+        stop_loss_price: Decimal | None = None,
+        take_profit_price: Decimal | None = None,
+    ) -> None:
         with self._connect() as connection:
             connection.execute(
                 """
-                INSERT INTO paper_positions (instrument, units, entry_price, trade_id)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO paper_positions (
+                    instrument, units, entry_price, trade_id,
+                    stop_loss_price, take_profit_price
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(instrument) DO UPDATE SET
                     units = excluded.units,
                     entry_price = excluded.entry_price,
-                    trade_id = excluded.trade_id
+                    trade_id = excluded.trade_id,
+                    stop_loss_price = excluded.stop_loss_price,
+                    take_profit_price = excluded.take_profit_price
                 """,
-                (instrument, units, str(entry_price), trade_id),
+                (
+                    instrument,
+                    units,
+                    str(entry_price),
+                    trade_id,
+                    str(stop_loss_price) if stop_loss_price is not None else None,
+                    str(take_profit_price) if take_profit_price is not None else None,
+                ),
             )
 
     def remove_position(self, instrument: str) -> None:
@@ -182,10 +227,19 @@ class PaperLedger:
     def open_positions(self) -> list[PaperPositionRecord]:
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT instrument, units, entry_price, trade_id FROM paper_positions ORDER BY instrument"
+                "SELECT instrument, units, entry_price, trade_id, "
+                "stop_loss_price, take_profit_price "
+                "FROM paper_positions ORDER BY instrument"
             ).fetchall()
         return [
-            PaperPositionRecord(row[0], int(row[1]), Decimal(row[2]), int(row[3]))
+            PaperPositionRecord(
+                row[0],
+                int(row[1]),
+                Decimal(row[2]),
+                int(row[3]),
+                Decimal(row[4]) if row[4] is not None else None,
+                Decimal(row[5]) if row[5] is not None else None,
+            )
             for row in rows
         ]
 
@@ -197,28 +251,99 @@ class PaperLedger:
             )
             return int(cursor.lastrowid)
 
-    def close_trade(self, trade_id: int, exit_price: Decimal, realized_pl: Decimal) -> None:
+    def close_trade(
+        self,
+        trade_id: int,
+        exit_price: Decimal,
+        realized_pl: Decimal,
+        *,
+        exit_reason: str | None = None,
+    ) -> None:
         with self._connect() as connection:
             connection.execute(
                 """
                 UPDATE paper_trades
-                SET exit_price = ?, realized_pl = ?, status = 'closed', closed_at = CURRENT_TIMESTAMP
+                SET exit_price = ?, realized_pl = ?, status = 'closed',
+                    closed_at = CURRENT_TIMESTAMP, exit_reason = ?
                 WHERE id = ? AND status = 'open'
                 """,
-                (str(exit_price), str(realized_pl), trade_id),
+                (str(exit_price), str(realized_pl), exit_reason, trade_id),
             )
 
-    def mark_trade(self, trade_id: int, unrealized_pl: Decimal) -> None:
+    def mark_trade(
+        self,
+        trade_id: int,
+        unrealized_pl: Decimal,
+        *,
+        mfe: Decimal | None = None,
+        mae: Decimal | None = None,
+    ) -> None:
         with self._connect() as connection:
             connection.execute(
-                "UPDATE paper_trades SET unrealized_pl = ? WHERE id = ? AND status = 'open'",
-                (str(unrealized_pl), trade_id),
+                """
+                UPDATE paper_trades
+                SET unrealized_pl = ?,
+                    mfe = CASE
+                        WHEN mfe IS NULL OR CAST(mfe AS REAL) < ? THEN ?
+                        ELSE mfe
+                    END,
+                    mae = CASE
+                        WHEN mae IS NULL OR CAST(mae AS REAL) > ? THEN ?
+                        ELSE mae
+                    END
+                WHERE id = ? AND status = 'open'
+                """,
+                (
+                    str(unrealized_pl),
+                    str(mfe if mfe is not None else unrealized_pl),
+                    str(mfe if mfe is not None else unrealized_pl),
+                    str(mae if mae is not None else unrealized_pl),
+                    str(mae if mae is not None else unrealized_pl),
+                    trade_id,
+                ),
+            )
+
+    def update_excursion(
+        self,
+        trade_id: int,
+        *,
+        favorable_pl: Decimal | None = None,
+        adverse_pl: Decimal | None = None,
+    ) -> None:
+        """Update persisted MFE/MAE without lowering or widening past observations."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT mfe, mae FROM paper_trades WHERE id = ? AND status = 'open'",
+                (trade_id,),
+            ).fetchone()
+            if row is None:
+                return
+            prior_mfe = Decimal(row[0]) if row[0] is not None else None
+            prior_mae = Decimal(row[1]) if row[1] is not None else None
+            next_mfe = favorable_pl
+            if next_mfe is not None and prior_mfe is not None:
+                next_mfe = max(prior_mfe, next_mfe)
+            elif next_mfe is None:
+                next_mfe = prior_mfe
+            next_mae = adverse_pl
+            if next_mae is not None and prior_mae is not None:
+                next_mae = min(prior_mae, next_mae)
+            elif next_mae is None:
+                next_mae = prior_mae
+            connection.execute(
+                "UPDATE paper_trades SET mfe = ?, mae = ? WHERE id = ?",
+                (
+                    str(next_mfe) if next_mfe is not None else None,
+                    str(next_mae) if next_mae is not None else None,
+                    trade_id,
+                ),
             )
 
     def open_trades(self) -> list[PaperTradeRecord]:
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT id, instrument, units, entry_price, exit_price, realized_pl, status, unrealized_pl "
+                "SELECT id, instrument, units, entry_price, exit_price, realized_pl, "
+                "status, unrealized_pl, exit_reason, mfe, mae "
                 "FROM paper_trades WHERE status = 'open' ORDER BY id"
             ).fetchall()
         return [self._record(row) for row in rows]
@@ -226,7 +351,8 @@ class PaperLedger:
     def all_trades(self) -> list[PaperTradeRecord]:
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT id, instrument, units, entry_price, exit_price, realized_pl, status, unrealized_pl "
+                "SELECT id, instrument, units, entry_price, exit_price, realized_pl, "
+                "status, unrealized_pl, exit_reason, mfe, mae "
                 "FROM paper_trades ORDER BY id"
             ).fetchall()
         return [self._record(row) for row in rows]
@@ -276,6 +402,9 @@ class PaperLedger:
             realized_pl=Decimal(row[5]) if row[5] is not None else None,
             status=row[6],
             unrealized_pl=Decimal(row[7]) if row[7] is not None else None,
+            exit_reason=row[8] if len(row) > 8 else None,
+            mfe=Decimal(row[9]) if len(row) > 9 and row[9] is not None else None,
+            mae=Decimal(row[10]) if len(row) > 10 and row[10] is not None else None,
         )
 
 
@@ -303,8 +432,20 @@ class NativeTradeOrderStore:
     def open_trade(self, instrument: str, units: int, entry_price: Decimal) -> int:
         return self.ledger.open_trade(instrument, units, entry_price)
 
-    def close_trade(self, trade_id: int, exit_price: Decimal, realized_pl: Decimal) -> None:
-        self.ledger.close_trade(trade_id, exit_price, realized_pl)
+    def close_trade(
+        self,
+        trade_id: int,
+        exit_price: Decimal,
+        realized_pl: Decimal,
+        *,
+        exit_reason: str | None = None,
+    ) -> None:
+        self.ledger.close_trade(
+            trade_id,
+            exit_price,
+            realized_pl,
+            exit_reason=exit_reason,
+        )
 
     def trades(self) -> list[PaperTradeRecord]:
         return self.ledger.all_trades()

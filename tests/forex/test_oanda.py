@@ -471,6 +471,46 @@ async def test_paper_session_triggers_long_stop_and_take_profit() -> None:
 
 
 @pytest.mark.asyncio
+async def test_paper_session_restores_stop_and_target_from_ledger(tmp_path) -> None:
+    price_client = AsyncMock()
+    price_client.get_prices.side_effect = [
+        [OandaPrice("EUR_USD", "t0", Decimal("1.10000"), Decimal("1.10010"))],
+        [OandaPrice("EUR_USD", "t1", Decimal("1.09950"), Decimal("1.09960"))],
+        [OandaPrice("EUR_USD", "t2", Decimal("1.09940"), Decimal("1.09950"))],
+    ]
+    ledger = PaperLedger(tmp_path / "paper.sqlite")
+    gateway = OandaExecutionGateway(OandaSettings("token", "account"), ExecutionMode.DRY_RUN)
+    first = DryRunSession(price_client, gateway, ("EUR_USD",), ledger=ledger)
+
+    await first.refresh_prices()
+    await first.open_market(
+        "EUR_USD",
+        1000,
+        "restart-entry-1",
+        stop_loss_price="1.09950",
+        take_profit_price="1.10200",
+    )
+
+    restored_session = DryRunSession(
+        price_client,
+        OandaExecutionGateway(OandaSettings("token", "account"), ExecutionMode.DRY_RUN),
+        ("EUR_USD",),
+        ledger=ledger,
+    )
+    await restored_session.refresh_prices()
+
+    restored = restored_session.positions["EUR_USD"]
+    assert restored.stop_loss_price == Decimal("1.09950")
+    assert restored.take_profit_price == Decimal("1.10200")
+
+    await restored_session.mark_to_market()
+    assert "EUR_USD" not in restored_session.positions
+    record = ledger.all_trades()[0]
+    assert record.status == "closed"
+    assert record.exit_reason == "stop_loss"
+
+
+@pytest.mark.asyncio
 async def test_paper_account_state_updates_equity_margin_and_daily_loss() -> None:
     price_client = AsyncMock()
     price_client.get_prices.side_effect = [
@@ -4044,6 +4084,37 @@ async def test_strategy_loop_sizes_and_opens_paper_position() -> None:
     assert result.position is not None
     assert result.position.units == 100000
     assert result.position.entry_price == Decimal("1.10010")
+
+
+@pytest.mark.asyncio
+async def test_paper_ledger_persists_mfe_mae_across_restart(tmp_path) -> None:
+    ledger = PaperLedger(tmp_path / "excursion.sqlite")
+    trade_id = ledger.open_trade("EUR_USD", 1000, Decimal("1.10000"))
+
+    ledger.update_excursion(
+        trade_id,
+        favorable_pl=Decimal("1.20"),
+        adverse_pl=Decimal("-0.40"),
+    )
+    ledger.update_excursion(
+        trade_id,
+        favorable_pl=Decimal("0.80"),
+        adverse_pl=Decimal("-1.10"),
+    )
+
+    reopened = PaperLedger(tmp_path / "excursion.sqlite")
+    record = reopened.open_trades()[0]
+    assert record.mfe == Decimal("1.20")
+    assert record.mae == Decimal("-1.10")
+
+    reopened.update_excursion(
+        trade_id,
+        favorable_pl=Decimal("2.30"),
+        adverse_pl=Decimal("-0.70"),
+    )
+    record = reopened.open_trades()[0]
+    assert record.mfe == Decimal("2.30")
+    assert record.mae == Decimal("-1.10")
 
 
 @pytest.mark.asyncio

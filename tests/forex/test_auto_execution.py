@@ -19,6 +19,7 @@ from freqtrade.forex.auto_execution import (
     _configured_entry_price,
     _order_book_limit_price,
     prepare_for_market_close,
+    apply_fast_trade,
 )
 from freqtrade.forex.config import OandaSettings
 from freqtrade.forex.models import (
@@ -1611,10 +1612,25 @@ async def test_global_signal_exit_modes_close_or_trail_without_confusing_the_act
 @pytest.mark.asyncio
 async def test_pre_close_protection_cancels_orders_and_tightens_profitable_trades() -> None:
     client = FakeOandaClient(_candles("long"))
-    client.pending_orders = [{"id": "pending-1"}]
+    client.pending_orders = [
+        {
+            "id": "pending-1",
+            "tradeClientExtensions": {"tag": "auto", "id": "auto-pending-1"},
+        }
+    ]
     client.open_trades = [
-        {"id": "profit-1", "instrument": "EUR_USD", "unrealizedPL": "12.50"},
-        {"id": "loss-1", "instrument": "EUR_USD", "unrealizedPL": "-2.00"},
+        {
+            "id": "profit-1",
+            "instrument": "EUR_USD",
+            "unrealizedPL": "12.50",
+            "tradeClientExtensions": {"tag": "auto", "id": "auto-profit-1"},
+        },
+        {
+            "id": "loss-1",
+            "instrument": "EUR_USD",
+            "unrealizedPL": "-2.00",
+            "tradeClientExtensions": {"tag": "auto", "id": "auto-loss-1"},
+        },
     ]
 
     result = await prepare_for_market_close(
@@ -1640,6 +1656,53 @@ async def test_pre_close_protection_cancels_orders_and_tightens_profitable_trade
 
 
 @pytest.mark.asyncio
+async def test_pre_close_protection_ignores_manual_trades_and_orders() -> None:
+    client = FakeOandaClient(_candles("long"))
+    client.pending_orders = [{"id": "manual-pending"}]
+    client.open_trades = [
+        {
+            "id": "manual-profit",
+            "instrument": "EUR_USD",
+            "unrealizedPL": "12.50",
+            "tradeClientExtensions": {"tag": "manual"},
+        }
+    ]
+
+    result = await prepare_for_market_close(
+        client,
+        now=datetime(2026, 10, 16, 18, 0, tzinfo=UTC),
+    )
+
+    assert result is not None
+    assert result["cancelledOrderIds"] == []
+    assert result["tightenedTradeIds"] == []
+    assert client.cancelled_order_ids == []
+    assert client.order_modifications == []
+
+
+@pytest.mark.asyncio
+async def test_fast_trade_ignores_manual_trades() -> None:
+    client = FakeOandaClient(_candles("long"))
+    client.open_trades = [
+        {
+            "id": "manual-profit",
+            "instrument": "EUR_USD",
+            "openTime": "2026-10-03T17:45:00Z",
+            "unrealizedPL": "12.50",
+            "tradeClientExtensions": {"tag": "manual"},
+        }
+    ]
+
+    result = await apply_fast_trade(
+        client,
+        now=datetime(2026, 10, 3, 18, 45, tzinfo=UTC),
+    )
+
+    assert result["closedTradeIds"] == []
+    assert client.closed_trade_ids == []
+
+
+@pytest.mark.asyncio
 async def test_pre_close_protection_does_not_replace_a_tighter_trailing_stop() -> None:
     client = FakeOandaClient(_candles("long"))
     client.open_trades = [
@@ -1648,6 +1711,7 @@ async def test_pre_close_protection_does_not_replace_a_tighter_trailing_stop() -
             "instrument": "EUR_USD",
             "unrealizedPL": "12.50",
             "trailingStopLossOrder": {"distance": "0.0001"},
+            "tradeClientExtensions": {"tag": "auto", "id": "auto-profit-1"},
         }
     ]
 

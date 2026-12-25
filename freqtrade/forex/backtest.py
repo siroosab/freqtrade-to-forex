@@ -31,6 +31,9 @@ class BacktestTrade:
     net_pl: Decimal
     commission_cost: Decimal = Decimal("0")
     account_currency: str | None = None
+    exit_reason: str | None = None
+    mfe: Decimal | None = None
+    mae: Decimal | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -48,6 +51,9 @@ class BacktestTrade:
             "commission_cost": str(self.commission_cost),
             "net_pl": str(self.net_pl),
             "account_currency": self.account_currency,
+            "exit_reason": self.exit_reason,
+            "mfe": str(self.mfe) if self.mfe is not None else None,
+            "mae": str(self.mae) if self.mae is not None else None,
         }
 
 
@@ -531,7 +537,12 @@ class ForexBacktester:
                     if not portfolio_mode:
                         open_symbols.discard(instrument.name)
             if position and use_exit_signal and self._opposite(position[0], signal):
-                trade = self._close(position, candle, instrument=instrument)
+                trade = self._close(
+                    position,
+                    candle,
+                    instrument=instrument,
+                    exit_reason="opposite_signal",
+                )
                 trades.append(trade)
                 balance += trade.net_pl
                 position = None
@@ -545,7 +556,12 @@ class ForexBacktester:
                 and strategy.exit_signal(window, position[0])
             )
             if explicit_exit and position:
-                trade = self._close(position, candle, instrument=instrument)
+                trade = self._close(
+                    position,
+                    candle,
+                    instrument=instrument,
+                    exit_reason="strategy_exit",
+                )
                 trades.append(trade)
                 balance += trade.net_pl
                 position = None
@@ -708,6 +724,9 @@ class ForexBacktester:
                 commission_cost=trade.commission_cost,
                 net_pl=trade.net_pl,
                 account_currency=self.account_currency,
+                exit_reason=trade.exit_reason,
+                mfe=trade.mfe,
+                mae=trade.mae,
             )
         conversion = quote_to_account_rate(
             instrument=instrument,
@@ -729,6 +748,9 @@ class ForexBacktester:
             commission_cost=trade.commission_cost * conversion,
             net_pl=trade.net_pl * conversion,
             account_currency=self.account_currency,
+            exit_reason=trade.exit_reason,
+            mfe=trade.mfe * conversion if trade.mfe is not None else None,
+            mae=trade.mae * conversion if trade.mae is not None else None,
         )
 
     def _margin_snapshot_for(self, balance: Decimal, trades: tuple[BacktestTrade, ...]) -> MarginSnapshot | None:
@@ -746,6 +768,7 @@ class ForexBacktester:
         candle: pd.Series,
         *,
         instrument: OandaInstrument,
+        exit_reason: str | None = None,
     ) -> BacktestTrade:
         direction, units, entry, entry_time, _ = position
         entry_spread = self._spread_for(entry_time)
@@ -763,6 +786,23 @@ class ForexBacktester:
         commission_cost = (entry_price + exit_price) * abs(units) * self.commission_rate
         gross = price_pl + spread_cost + slippage_cost
         net_pl = price_pl - financing_cost - commission_cost
+        mfe = max(Decimal("0"), gross)
+        mae = min(Decimal("0"), net_pl)
+        if "high" in candle.index and "low" in candle.index:
+            try:
+                high = Decimal(str(candle["high"]))
+                low = Decimal(str(candle["low"]))
+            except (InvalidOperation, TypeError, ValueError):
+                high = raw_exit
+                low = raw_exit
+            if direction is Signal.LONG:
+                favorable = (high - spread / 2 - entry_price) * units
+                adverse = (low - spread / 2 - entry_price) * units
+            else:
+                favorable = (entry_price - (low + spread / 2)) * abs(units)
+                adverse = (entry_price - (high + spread / 2)) * abs(units)
+            mfe = max(Decimal("0"), gross, favorable)
+            mae = min(Decimal("0"), net_pl, adverse)
         return BacktestTrade(
             instrument=instrument.name,
             direction=direction,
@@ -778,6 +818,9 @@ class ForexBacktester:
             commission_cost=commission_cost,
             net_pl=net_pl,
             account_currency=self.account_currency,
+            exit_reason=exit_reason,
+            mfe=mfe,
+            mae=mae,
         )
 
     def _filled_units(self, units: int, at_time: object) -> int:
@@ -844,7 +887,12 @@ class ForexBacktester:
         if position[0] is Signal.SHORT:
             raw_exit = actual_exit - spread / 2 - self.slippage
         candle = pd.Series({"date": trigger_time, "close": raw_exit})
-        return self._close(position, candle, instrument=instrument)
+        return self._close(
+            position,
+            candle,
+            instrument=instrument,
+            exit_reason="intrabar_protection",
+        )
 
     def _intrabar_trigger(
         self,

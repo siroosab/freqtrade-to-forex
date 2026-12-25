@@ -69,6 +69,87 @@ class SwingStructureAnalysis:
     approved_side: str | None
 
 
+@dataclass(frozen=True)
+class BrokerStopReconciliation:
+    status: str
+    fixed_price: Decimal | None = None
+    trailing_distance: Decimal | None = None
+    reason: str | None = None
+
+
+def reconcile_broker_stop(
+    trade: dict[str, Any],
+    *,
+    fixed_price: Decimal | None = None,
+    trailing_distance: Decimal | None = None,
+) -> BrokerStopReconciliation:
+    """Compare a requested stop update with the broker Trade snapshot.
+
+    This is informational for take-profit-only updates: no fixed or trailing
+    stop is expected unless the caller supplies one.
+    """
+    if fixed_price is not None and trailing_distance is not None:
+        raise ValueError("A fixed stop and trailing stop cannot be reconciled together")
+
+    if fixed_price is not None:
+        stop = trade.get("stopLossOrder")
+        if not isinstance(stop, dict) or stop.get("price") is None:
+            return BrokerStopReconciliation(
+                status="missing",
+                fixed_price=fixed_price,
+                reason="Broker trade has no fixed stop-loss order",
+            )
+        try:
+            broker_price = Decimal(str(stop["price"]))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            return BrokerStopReconciliation(
+                status="invalid",
+                fixed_price=fixed_price,
+                reason=f"Broker fixed stop price is invalid: {exc}",
+            )
+        if broker_price != fixed_price:
+            return BrokerStopReconciliation(
+                status="mismatch",
+                fixed_price=fixed_price,
+                reason=(
+                    f"Broker fixed stop is {broker_price}, expected {fixed_price}"
+                ),
+            )
+        return BrokerStopReconciliation(status="confirmed", fixed_price=fixed_price)
+
+    if trailing_distance is not None:
+        trailing = trade.get("trailingStopLossOrder")
+        if not isinstance(trailing, dict) or trailing.get("distance") is None:
+            return BrokerStopReconciliation(
+                status="missing",
+                trailing_distance=trailing_distance,
+                reason="Broker trade has no trailing-stop-loss order",
+            )
+        try:
+            broker_distance = Decimal(str(trailing["distance"]))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            return BrokerStopReconciliation(
+                status="invalid",
+                trailing_distance=trailing_distance,
+                reason=f"Broker trailing stop distance is invalid: {exc}",
+            )
+        if broker_distance != trailing_distance:
+            return BrokerStopReconciliation(
+                status="mismatch",
+                trailing_distance=trailing_distance,
+                reason=(
+                    f"Broker trailing distance is {broker_distance}, "
+                    f"expected {trailing_distance}"
+                ),
+            )
+        return BrokerStopReconciliation(
+            status="confirmed",
+            trailing_distance=trailing_distance,
+        )
+
+    return BrokerStopReconciliation(status="confirmed")
+
+
 def emergency_stop_price(
     entry_price: Decimal,
     trigger_price: Decimal,

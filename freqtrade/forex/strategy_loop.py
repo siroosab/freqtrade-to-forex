@@ -145,7 +145,10 @@ class DryRunStrategyLoop:
         self.quote_to_account_rate = quote_to_account_rate
 
     async def step(self, pair: str, timeframe: str, *, candle_count: int = 200) -> StrategyStepResult:
-        candle_count = max(candle_count, getattr(self.strategy, "mtf_warmup_base_candles", 0))
+        mtf_warmup = getattr(self.strategy, "mtf_warmup_base_candles", 0)
+        if not isinstance(mtf_warmup, (int, float)) or isinstance(mtf_warmup, bool):
+            mtf_warmup = 0
+        candle_count = max(candle_count, int(mtf_warmup))
         candles = await self.provider.fetch_ohlcv(pair, timeframe, count=candle_count)
         strategy = self.strategy
         refresh_informative = getattr(strategy, "update_informative_candles", None)
@@ -209,13 +212,21 @@ class DryRunStrategyLoop:
         )
 
         if explicit_exit and current:
-            closed = await self.session.close_market(instrument, f"paper-exit-{candles.iloc[-1]['date']}")
+            closed = await self.session.close_market(
+                instrument,
+                f"paper-exit-{candles.iloc[-1]['date']}",
+                exit_reason="strategy_exit_signal",
+            )
             current = None
             reason = "strategy_exit_signal"
             order_event = "filled"
 
         if current and self._is_opposite(current, signal):
-            closed = await self.session.close_market(instrument, f"paper-exit-{candles.iloc[-1]['date']}")
+            closed = await self.session.close_market(
+                instrument,
+                f"paper-exit-{candles.iloc[-1]['date']}",
+                exit_reason="opposite_signal_exit",
+            )
             current = None
             reason = "opposite_signal_exit"
             order_event = "filled"

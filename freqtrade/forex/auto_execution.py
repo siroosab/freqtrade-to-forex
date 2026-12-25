@@ -142,10 +142,23 @@ def _is_pre_close_window(now: datetime) -> bool:
     return timedelta(0) <= remaining <= timedelta(hours=3)
 
 
+def _automated_origin(order: dict[str, Any]) -> bool:
+    for key in ("tradeClientExtensions", "clientExtensions"):
+        extensions = order.get(key)
+        if not isinstance(extensions, dict):
+            continue
+        client_id = str(extensions.get("id", "") or "")
+        if extensions.get("tag") == _AUTO_TRADE_TAG and client_id.startswith("auto-"):
+            return True
+    return False
+
+
 async def _cancel_pending_orders(client: OandaClient) -> tuple[list[str], list[str]]:
     cancelled_order_ids: list[str] = []
     errors: list[str] = []
     for order in await client.get_pending_orders():
+        if not _automated_origin(order):
+            continue
         order_id = str(order.get("id", ""))
         try:
             await client.cancel_order(order_id)
@@ -159,6 +172,8 @@ async def _cancel_pending_orders(client: OandaClient) -> tuple[list[str], list[s
 async def _profitable_open_trades(client: OandaClient) -> list[dict[str, Any]]:
     profitable_trades: list[dict[str, Any]] = []
     for trade in await client.get_open_trades():
+        if not _automated_origin(trade):
+            continue
         try:
             unrealized_pl = Decimal(str(trade.get("unrealizedPL", "0")))
         except (InvalidOperation, TypeError, ValueError) as exc:
@@ -300,6 +315,8 @@ async def apply_fast_trade(
     errors: list[str] = []
     metadata_by_instrument: dict[str, OandaInstrument] = {}
     for trade in await client.get_open_trades():
+        if not _automated_origin(trade):
+            continue
         trade_id = str(trade.get("id", ""))
         due_at = fast_trade_due_at(trade.get("openTime"))
         if due_at is None or current < due_at:

@@ -517,6 +517,25 @@ class OandaClient:
             raise ValueError(
                 "A fixed stop loss and a trailing stop loss cannot be set simultaneously"
             )
+        if stop_loss_price is not None:
+            try:
+                fixed_stop = Decimal(stop_loss_price)
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise ValueError("stop_loss_price must be a positive number") from exc
+            if not fixed_stop.is_finite() or fixed_stop <= 0:
+                raise ValueError("stop_loss_price must be a positive number")
+            if instrument:
+                metadata_values = await self.get_instruments((instrument,))
+                if not metadata_values:
+                    raise OandaAPIError(
+                        f"OANDA instrument metadata is unavailable for {instrument}"
+                    )
+                precision = Decimal(1).scaleb(-metadata_values[0].display_precision)
+                rounded_stop = fixed_stop.quantize(precision)
+                if rounded_stop != fixed_stop:
+                    raise ValueError(
+                        "stop_loss_price exceeds OANDA display precision"
+                    )
         formatted_trailing_distance: str | None = None
         if trailing_stop_loss_distance is not None:
             try:

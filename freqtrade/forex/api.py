@@ -146,6 +146,7 @@ from freqtrade.forex.trailing_manager import (
     favorable_profit_pips,
     near_peak_profit_protection,
     position_protection_update,
+    reconcile_broker_stop,
     trailing_direction_action,
     trailing_profile,
     virtual_stop_from_trade_comment,
@@ -7805,7 +7806,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     )
                 protection_updates = {}
                 emergency_price = None
-                existing_stop = trade.get("stopLossOrder")
                 existing_trailing = trade.get("trailingStopLossOrder")
                 if stop_loss is not None:
                     units = Decimal(str(trade.get("currentUnits", "0")))
@@ -7824,8 +7824,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         side,
                         instrument_values[0].display_precision,
                     )
-                    if not existing_stop and not existing_trailing:
-                        protection_updates["stop_loss_price"] = str(emergency_price)
+                    protection_updates["stop_loss_price"] = str(emergency_price)
+                    protection_updates["instrument"] = instrument
                 if take_profit is not None:
                     protection_updates["take_profit_price"] = str(take_profit)
                 result = (
@@ -7833,14 +7833,40 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     if protection_updates
                     else {}
                 )
+                if protection_updates:
+                    reloaded_trades = await client.get_open_trades()
+                    confirmed_trade = next(
+                        (
+                            item
+                            for item in reloaded_trades
+                            if str(item.get("id")) == trade_id
+                        ),
+                        None,
+                    )
+                    if confirmed_trade is None:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="Broker stop update confirmation failed: trade disappeared",
+                        )
+                    if stop_loss is not None:
+                        reconciliation = reconcile_broker_stop(
+                            confirmed_trade,
+                            fixed_price=Decimal(str(emergency_price)),
+                        )
+                        if reconciliation.status != "confirmed":
+                            raise HTTPException(
+                                status_code=409,
+                                detail=(
+                                    "Broker stop update confirmation failed: "
+                                    f"{reconciliation.reason or reconciliation.status}"
+                                ),
+                            )
                 if stop_loss is not None:
                     set_virtual_stop_state(
                         trade_id,
                         Decimal(str(stop_loss)),
                         refresh_daily_volatility=False,
-                        emergency_price=(
-                            emergency_price if not existing_stop and not existing_trailing else None
-                        ),
+                        emergency_price=emergency_price,
                         activated=bool(existing_trailing),
                     )
             record_audit_event(
@@ -7911,7 +7937,6 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     raise HTTPException(status_code=404, detail="Open broker trade not found")
                 protection_updates = {}
                 emergency_price = None
-                existing_stop = trade.get("stopLossOrder")
                 existing_trailing = trade.get("trailingStopLossOrder")
                 if stop_loss is not None:
                     units = Decimal(str(trade.get("currentUnits", "0")))
@@ -7930,8 +7955,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         side,
                         instrument_values[0].display_precision,
                     )
-                    if not existing_stop and not existing_trailing:
-                        protection_updates["stop_loss_price"] = str(emergency_price)
+                    protection_updates["stop_loss_price"] = str(emergency_price)
+                    protection_updates["instrument"] = instrument
                 if take_profit is not None:
                     protection_updates["take_profit_price"] = str(take_profit)
                 result = (
@@ -7939,14 +7964,40 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                     if protection_updates
                     else {}
                 )
+                if protection_updates:
+                    reloaded_trades = await client.get_open_trades()
+                    confirmed_trade = next(
+                        (
+                            item
+                            for item in reloaded_trades
+                            if str(item.get("id")) == trade_id
+                        ),
+                        None,
+                    )
+                    if confirmed_trade is None:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="Broker stop update confirmation failed: trade disappeared",
+                        )
+                    if stop_loss is not None:
+                        reconciliation = reconcile_broker_stop(
+                            confirmed_trade,
+                            fixed_price=Decimal(str(emergency_price)),
+                        )
+                        if reconciliation.status != "confirmed":
+                            raise HTTPException(
+                                status_code=409,
+                                detail=(
+                                    "Broker stop update confirmation failed: "
+                                    f"{reconciliation.reason or reconciliation.status}"
+                                ),
+                            )
                 if stop_loss is not None:
                     set_virtual_stop_state(
                         trade_id,
                         Decimal(str(stop_loss)),
                         refresh_daily_volatility=False,
-                        emergency_price=(
-                            emergency_price if not existing_stop and not existing_trailing else None
-                        ),
+                        emergency_price=emergency_price,
                         activated=bool(existing_trailing),
                     )
             record_audit_event(
@@ -13435,6 +13486,22 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             if isinstance(trade.get("stopLossOrder"), dict)
                                             else None
                                         ),
+                                    })
+                                    persist_trailing_direction_state()
+
+                                if unrealized_pl is not None:
+                                    prior_mfe = trade_state.get("mfe")
+                                    prior_mae = trade_state.get("mae")
+                                    try:
+                                        mfe = Decimal(str(prior_mfe)) if prior_mfe is not None else unrealized_pl
+                                        mae = Decimal(str(prior_mae)) if prior_mae is not None else unrealized_pl
+                                    except (InvalidOperation, TypeError, ValueError):
+                                        mfe = unrealized_pl
+                                        mae = unrealized_pl
+                                    trade_state.update({
+                                        "mfe": format(max(mfe, unrealized_pl), "f"),
+                                        "mae": format(min(mae, unrealized_pl), "f"),
+                                        "mfeMaeUpdatedAt": now.isoformat(),
                                     })
                                     persist_trailing_direction_state()
 
