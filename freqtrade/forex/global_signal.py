@@ -6,6 +6,7 @@ import math
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from itertools import pairwise
 from typing import TypedDict
 
 import pandas as pd
@@ -21,6 +22,8 @@ GLOBAL_SIGNAL_DEFAULT_EXTREMA_ORDER = 15
 GLOBAL_SIGNAL_DEFAULTS = {
     "globalSignalEnabled": False,
     "globalSignalEma7FilterEnabled": True,
+    "globalSignalEntryMomentumFilterEnabled": False,
+    "globalSignalLossTrailingEnabled": False,
     "globalSignalPrimaryTimeframe": "M15",
     "globalSignalExtremaOrder": GLOBAL_SIGNAL_DEFAULT_EXTREMA_ORDER,
     "globalSignalExitMode": "normal",
@@ -43,6 +46,8 @@ INVERSE_ENTRY_TRACKING_ALGORITHM = "minute-supertrend-v2"
 class GlobalSignalSettings(TypedDict):
     enabled: bool
     ema7_filter_enabled: bool
+    entry_momentum_filter_enabled: bool
+    loss_trailing_enabled: bool
     primary_timeframe: str
     extrema_order: int
     exit_mode: str
@@ -98,6 +103,18 @@ def validate_global_signal_settings(
     )
     if not isinstance(ema7_filter_enabled, bool):
         raise ValueError("globalSignalEma7FilterEnabled must be a boolean")
+    entry_momentum_filter_enabled = config.get(
+        "globalSignalEntryMomentumFilterEnabled",
+        GLOBAL_SIGNAL_DEFAULTS["globalSignalEntryMomentumFilterEnabled"],
+    )
+    if not isinstance(entry_momentum_filter_enabled, bool):
+        raise ValueError("globalSignalEntryMomentumFilterEnabled must be a boolean")
+    loss_trailing_enabled = config.get(
+        "globalSignalLossTrailingEnabled",
+        GLOBAL_SIGNAL_DEFAULTS["globalSignalLossTrailingEnabled"],
+    )
+    if not isinstance(loss_trailing_enabled, bool):
+        raise ValueError("globalSignalLossTrailingEnabled must be a boolean")
 
     try:
         primary_timeframe = validate_supertrend_timeframe(
@@ -150,6 +167,8 @@ def validate_global_signal_settings(
     return {
         "enabled": enabled,
         "ema7_filter_enabled": ema7_filter_enabled,
+        "entry_momentum_filter_enabled": entry_momentum_filter_enabled,
+        "loss_trailing_enabled": loss_trailing_enabled,
         "primary_timeframe": primary_timeframe,
         "extrema_order": extrema_order,
         "exit_mode": exit_mode,
@@ -305,6 +324,27 @@ def global_signal_ema7_allows_side(
     if side not in {"LONG", "SHORT"}:
         raise ValueError("Global Signal EMA(7) filter side must be LONG or SHORT")
     return global_signal_ema7_position(close_price, ema7_close) == side
+
+
+def global_signal_entry_momentum_allows_side(
+    primary_closes: Sequence[object],
+    side: str,
+) -> bool:
+    """Require three consecutive completed primary closes advancing in ``side``."""
+    if side not in {"LONG", "SHORT"}:
+        raise ValueError("Global Signal entry momentum side must be LONG or SHORT")
+    if len(primary_closes) < 4:
+        return False
+    try:
+        closes = [Decimal(str(value)) for value in primary_closes[-4:]]
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError("Global Signal primary close data is invalid") from exc
+    if any(not close.is_finite() or close <= 0 for close in closes):
+        raise ValueError("Global Signal primary close data is invalid")
+    return all(
+        previous < current if side == "LONG" else previous > current
+        for previous, current in pairwise(closes)
+    )
 
 
 def global_signal_extrema_analysis(

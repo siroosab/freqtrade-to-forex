@@ -142,8 +142,9 @@ execution of the rules as evidence of a durable edge.
    55%/45% long/short thresholds, a 15-candle minimum prior zone, normal
    strategy/ROI exits, and inverse trailing entry timing.
 2. The minimum-zone rule applies to Global Signal entries and signal exits.
-   Existing loss-side trailing reacts to the selected Global auxiliary
-   Supertrend direction using its established risk policy.
+   Optional loss-side trailing is a separate per-pair setting, off by default.
+   When enabled it may request a safely tighter stop after a confirmed adverse
+   Global Signal reversal; it does not immediately close losing positions.
 3. Global Signal exit P/L on the chart is an estimated close-to-close price
    return. It excludes spread, financing, slippage, and account-currency
    conversion.

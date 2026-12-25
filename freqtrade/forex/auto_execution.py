@@ -23,6 +23,7 @@ from freqtrade.forex.global_signal import (
     global_signal_active_transition,
     global_signal_ema7_allows_side,
     global_signal_ema_close_series,
+    global_signal_entry_momentum_allows_side,
     global_signal_extrema_analysis,
     global_signal_transitions,
     validate_global_signal_settings,
@@ -714,6 +715,7 @@ class OandaAutoStrategyExecutor:
         active_global_transition: GlobalSignalTransition | None = None
         active_entry_transition: GlobalSignalTransition | None = None
         global_signal_entry_triggered = False
+        entry_momentum_blocked = False
 
         def transition_pivot_time(
             transition: GlobalSignalTransition | None,
@@ -730,7 +732,9 @@ class OandaAutoStrategyExecutor:
                 oanda_granularity(freqtrade_timeframe(entry_timeframe)),
                 count=GLOBAL_SIGNAL_HISTORY_CANDLES,
             )
-            entry_candles = _candle_frame(primary_raw)
+            entry_candles = _candle_frame(primary_raw).sort_values(
+                "date"
+            ).reset_index(drop=True)
             if entry_candles.empty:
                 raise AutoExecutionError(
                     f"No completed Global Signal candles returned for {pair}"
@@ -851,6 +855,15 @@ class OandaAutoStrategyExecutor:
                     or age_seconds < 0
                     or age_seconds > global_settings["entry_tracking_seconds"]
                 ):
+                    continue
+                if (
+                    global_settings["entry_momentum_filter_enabled"]
+                    and not global_signal_entry_momentum_allows_side(
+                        entry_candles["close"].tolist(),
+                        str(transition["side"]),
+                    )
+                ):
+                    entry_momentum_blocked = True
                     continue
                 if global_settings["ema7_filter_enabled"]:
                     try:
@@ -1090,7 +1103,22 @@ class OandaAutoStrategyExecutor:
                     elif eligible_after and pd.Timestamp(
                         global_analysis["points"][-1]["endTime"]
                     ) >= pd.Timestamp(eligible_after):
-                        signal = Signal.LONG if pending_side == "LONG" else Signal.SHORT
+                        momentum_allows_entry = (
+                            not global_settings["entry_momentum_filter_enabled"]
+                            or global_signal_entry_momentum_allows_side(
+                                entry_candles["close"].tolist(),
+                                pending_side,
+                            )
+                        )
+                        if not momentum_allows_entry:
+                            entry_momentum_blocked = True
+                        signal = (
+                            Signal.LONG
+                            if pending_side == "LONG" and momentum_allows_entry
+                            else Signal.SHORT
+                            if pending_side == "SHORT" and momentum_allows_entry
+                            else Signal.FLAT
+                        )
                         self.global_signal_pending_entries.pop(instrument, None)
                     else:
                         signal = Signal.FLAT
@@ -1574,7 +1602,43 @@ class OandaAutoStrategyExecutor:
                     "signalPrice": str(entry_candle["close"]),
                     "status": "no_entry",
                 }
+                if entry_momentum_blocked:
+                    no_entry_result["reason"] = (
+                        "The latest three completed primary-timeframe closes do not "
+                        "advance in the proposed Global Signal direction."
+                    )
                 return no_entry_result
+
+        if (
+            global_settings["enabled"]
+            and global_settings["entry_momentum_filter_enabled"]
+            and not global_signal_entry_momentum_allows_side(
+                entry_candles["close"].tolist(),
+                "LONG" if signal is Signal.LONG else "SHORT",
+            )
+        ):
+            tracking_state = self.global_signal_entry_tracking.get(instrument)
+            if tracking_state is not None and tracking_state.get("status") in {
+                "tracking",
+                "triggered",
+            }:
+                self._cancel_global_signal_entry_tracking(
+                    instrument,
+                    "entry_momentum_not_confirmed",
+                )
+            self._mark_global_processed(instrument, candle_time)
+            return {
+                "pair": pair,
+                "timeframe": entry_timeframe,
+                "signal": Signal.FLAT.value,
+                "candleTime": candle_time,
+                "signalPrice": str(entry_candle["close"]),
+                "status": "no_entry",
+                "reason": (
+                    "The latest three completed primary-timeframe closes do not "
+                    "advance in the proposed Global Signal direction."
+                ),
+            }
 
         entry_candle_time = (
             price.time

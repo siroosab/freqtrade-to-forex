@@ -919,6 +919,7 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
   const gap = Number.isFinite(gapPips) ? `${gapPips.toFixed(1)} pips` : 'the current adaptive gap'
   const stop = management.stopLossPrice ?? position.stopLoss
   const stopText = stop ? ` Stop: ${stop}.` : ''
+  const lastObservedStopText = stop ? ` Last-observed stop: ${stop}.` : ''
   const tradeSide = management.tradeSide ?? (position.side === 'BUY' ? 'LONG' : 'SHORT')
   const oppositeSide = tradeSide === 'LONG' ? 'SHORT' : 'LONG'
   const approvedSide = management.approvedSide
@@ -972,6 +973,54 @@ function formatTrailingManagementReason(position: BrokerTrade): string {
       return `🔄 Global Signal reversal activated account-wide trailing protection (${gap}); the position remains open until its stop is reached.${stopText}`
     case 'global_signal_reversal_trailing_pending':
       return `⏳ Global Signal reversal was detected, but trailing protection is waiting to activate safely; existing protection remains in place.${stopText}`
+    case 'global_signal_loss_trailing_pending':
+      if (management.globalSignalLossTrailingStatus === 'request_pending_readback') {
+        return [
+          '⏳ Global Signal loss trailing modification was accepted, but readback has not',
+          `confirmed the order (attempt ${management.globalSignalLossTrailingAttemptCount ?? 0}/3).`,
+          'Broker protection state is unconfirmed; verify broker orders. Do not assume the',
+          'fixed stop remains. Trailing is not confirmed active.',
+        ].join(' ')
+      }
+      if (management.globalSignalLossTrailingStatus === 'retry_wait') {
+        if (
+          management.globalSignalLossTrailingProtectionState
+          !== 'last_observed_retained'
+        ) {
+          return [
+            '⚠️ The broker rejected a retry, but protection state may still be unconfirmed.',
+            'Verify broker orders; another bounded retry is delayed.',
+          ].join(' ')
+        }
+        return [
+          '⚠️ The broker rejected the update; last-observed protection is retained.',
+          `A bounded retry is delayed.${lastObservedStopText}`,
+        ].join(' ')
+      }
+      return [
+        '⏳ A confirmed adverse Global Signal is latched for this losing trade.',
+        'No safe candidate was sent to the broker; last-observed protection is unchanged',
+        `and will be rechecked.${lastObservedStopText}`,
+      ].join(' ')
+    case 'global_signal_loss_trailing_error':
+      if (
+        management.globalSignalLossTrailingProtectionState
+        !== 'last_observed_retained'
+      ) {
+        return [
+          `⚠️ Global Signal loss trailing was not confirmed after ${management.globalSignalLossTrailingAttemptCount ?? 0}`,
+          'bounded attempts. Broker protection state is unconfirmed; verify broker orders',
+          'and do not assume the fixed stop remains.',
+        ].join(' ')
+      }
+      return [
+        `⚠️ Global Signal loss trailing was not confirmed after ${management.globalSignalLossTrailingAttemptCount ?? 0}`,
+        `bounded attempts (${management.globalSignalLossTrailingStatus ?? 'broker update unresolved'}).`,
+        'Updates were rejected; last-observed protection is retained.',
+        lastObservedStopText,
+      ].join(' ')
+    case 'global_signal_loss_trailing_active':
+      return `🛡️ Broker readback confirmed Global Signal loss trailing for this losing trade. The position remains open until its stop is reached.${stopText}`
     case 'market_unavailable':
       return '🌙 The broker reports that this market is not currently tradeable; stop management is waiting.'
     case 'market_data_unavailable':

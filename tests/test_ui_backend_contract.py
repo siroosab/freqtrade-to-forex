@@ -19,6 +19,7 @@ from freqtrade.forex.api import (
     format_hyperopt_report,
 )
 from freqtrade.forex.models import OandaInstrument
+from freqtrade.forex.oanda import OandaAPIError
 from freqtrade.forex.trailing_manager import virtual_stop_order_comment
 
 
@@ -1837,6 +1838,8 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
                 "trailingProfitBufferPips": "2.5",
                 "supertrendTimeframe": "H4",
                 "globalSignalEma7FilterEnabled": False,
+                "globalSignalEntryMomentumFilterEnabled": True,
+                "globalSignalLossTrailingEnabled": True,
             },
         )
         gbp = client.post(
@@ -1859,6 +1862,8 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
     assert default.json()["trailingProfitBufferPips"] == "2"
     assert default.json()["supertrendTimeframe"] == "H1"
     assert default.json()["globalSignalEma7FilterEnabled"] is True
+    assert default.json()["globalSignalEntryMomentumFilterEnabled"] is False
+    assert default.json()["globalSignalLossTrailingEnabled"] is False
     assert "globalSignalCrossSource" not in default.json()
     assert "globalSignalAuxiliaryTimeframe" not in default.json()
     assert "globalSignalLongThresholdPercent" not in default.json()
@@ -1868,6 +1873,8 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
     assert eur.json()["trailingProfitBufferPips"] == "2"
     assert eur.json()["supertrendTimeframe"] == "H4"
     assert eur.json()["globalSignalEma7FilterEnabled"] is False
+    assert eur.json()["globalSignalEntryMomentumFilterEnabled"] is True
+    assert eur.json()["globalSignalLossTrailingEnabled"] is True
     assert gbp.json()["trailingProfitBufferPips"] == "2"
     assert global_save.json()["trailingProfitBufferPips"] == "4.25"
     assert eur_after_gbp_save.json()["trailingProfitBufferPips"] == "4.25"
@@ -1877,6 +1884,8 @@ def test_trailing_profit_buffer_is_account_wide_and_persisted(tmp_path, monkeypa
     assert restored_gbp.json()["trailingProfitBufferPips"] == "4.25"
     assert restored_eur.json()["supertrendTimeframe"] == "H4"
     assert restored_eur.json()["globalSignalEma7FilterEnabled"] is False
+    assert restored_eur.json()["globalSignalEntryMomentumFilterEnabled"] is True
+    assert restored_eur.json()["globalSignalLossTrailingEnabled"] is True
 
 
 def test_legacy_global_signal_cross_source_is_removed_without_disabling_signal(
@@ -1994,6 +2003,8 @@ def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_setting
     global_signal_settings = {
         "globalSignalEnabled": True,
         "globalSignalEma7FilterEnabled": False,
+        "globalSignalEntryMomentumFilterEnabled": True,
+        "globalSignalLossTrailingEnabled": False,
         "globalSignalPrimaryTimeframe": "M30",
         "globalSignalExtremaOrder": 10,
         "globalSignalExitMode": "signal",
@@ -2020,6 +2031,15 @@ def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_setting
                 "globalSignalExtremaOrder": 101,
             },
         )
+        invalid_setting = client.post(
+            "/api/v1/account/risk/config/apply-global-signal",
+            headers=headers,
+            json={
+                "pair": "EUR/USD",
+                **global_signal_settings,
+                "globalSignalLossTrailingEnabled": "true",
+            },
+        )
         viewer_attempt = client.post(
             "/api/v1/account/risk/config/apply-global-signal",
             headers=_auth_headers(client, role="viewer"),
@@ -2031,6 +2051,7 @@ def test_apply_global_signal_to_all_configured_pairs_preserves_pair_risk_setting
     assert set(applied.json()["pairs"]) == {"EUR/USD", "GBP/USD", "AUD/USD"}
     assert applied.json()["settings"] == global_signal_settings
     assert invalid.status_code == 400
+    assert invalid_setting.status_code == 400
     assert viewer_attempt.status_code == 403
 
     persisted = json.loads(risk_path.read_text(encoding="utf-8"))
@@ -4850,7 +4871,7 @@ def test_account_trailing_monitor_responds_to_direction_and_global_signal_trigge
         "instrument": "EUR_USD",
         "currentUnits": "1000",
         "price": "1.1000",
-        "unrealizedPL": "-7",
+        "unrealizedPL": "7" if scenario == "global_signal" else "-7",
         "openTime": opened_at,
         "clientExtensions": {"id": "manual-ui-long"},
     }
@@ -4913,10 +4934,12 @@ def test_account_trailing_monitor_responds_to_direction_and_global_signal_trigge
             price="M",
         ):
             assert instrument == "EUR_USD"
-            if granularity == "H1":
-                candle_count = 500
+            if granularity in {"H1", "D"}:
+                candle_count = count or (500 if granularity == "H1" else 31)
                 candle_step = (
                     timedelta(hours=1)
+                    if granularity == "H1"
+                    else timedelta(days=1)
                 )
                 start = datetime.now(UTC) - candle_step * candle_count
                 return [
@@ -4934,21 +4957,21 @@ def test_account_trailing_monitor_responds_to_direction_and_global_signal_trigge
                     for index in range(candle_count)
                 ]
             assert granularity in {"M5", "M15"}
+            candle_start = datetime.now(UTC) - timedelta(minutes=150)
+            closes = (
+                ("1.1000",) * 9 + ("1.0990",)
+                if scenario == "activate"
+                else ("1.0990",) * 9 + ("1.1002",)
+            )
             return [
                 SimpleNamespace(
-                    time=opened_at,
+                    time=(candle_start + timedelta(minutes=15 * index)).isoformat(),
                     complete=True,
                     high=Decimal("1.1003"),
-                    low=Decimal("1.0999"),
-                    close=Decimal("1.1001"),
-                ),
-                SimpleNamespace(
-                    time=opened_at,
-                    complete=True,
-                    high=Decimal("1.1004"),
-                    low=Decimal("1.1000"),
-                    close=Decimal("1.1002"),
-                ),
+                    low=Decimal("1.0989"),
+                    close=Decimal(close),
+                )
+                for index, close in enumerate(closes)
             ]
 
         async def modify_trade_orders(
@@ -5025,18 +5048,17 @@ def test_account_trailing_monitor_responds_to_direction_and_global_signal_trigge
         while not modifications and time.monotonic() < deadline:
             time.sleep(0.01)
 
-    assert len(modifications) == 1, trailing_app.state.trailing_management_status
-    assert modifications[0][0] == "manual-long"
-    if scenario in {"activate", "global_signal"}:
+    if scenario == "global_signal":
+        assert len(modifications) == 1, trailing_app.state.trailing_management_status
+        assert modifications[0][0] == "manual-long"
         assert modifications[0][1] is None
         assert modifications[0][2] is not None
     else:
-        assert modifications[0][1] == "1.09880"
-        assert modifications[0][2] is None
+        assert modifications == []
     assert json.loads(risk_path.read_text(encoding="utf-8"))["EUR/USD"]["side"] == "AUTO"
     saved_state = json.loads(direction_state_path.read_text(encoding="utf-8"))
     assert saved_state["trades"]["manual-long"]["phase"] == (
-        "paused" if scenario == "pause" else "trailing"
+        "trailing" if scenario in {"pause", "global_signal"} else "pending"
     )
     if scenario == "global_signal":
         assert (
@@ -5047,9 +5069,11 @@ def test_account_trailing_monitor_responds_to_direction_and_global_signal_trigge
             "globalSignalExitTrailingNotified"
         ] is True
     else:
-        assert saved_state["trades"]["manual-long"]["direction"] == (
-            "SHORT" if scenario == "activate" else "LONG"
-        )
+        assert saved_state["trades"]["manual-long"]["direction"] == "LONG"
+        if scenario == "activate":
+            assert trade["stopLossOrder"]["price"] == "1.0950"
+        else:
+            assert trade["trailingStopLossOrder"]["trailingStopValue"] == "1.0988"
 
 
 def test_fixed_percent_policy_updates_losing_open_trade_emergency_stop(
@@ -5387,11 +5411,26 @@ def test_open_trade_policy_sync_keeps_ema_policy_on_losing_trade(
     )
 
 
-def test_global_signal_extremum_activates_loss_trailing_without_supertrend_filter(
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "adverse",
+        "disabled",
+        "no_adverse",
+        "missing_data",
+        "rejected",
+        "unsafe",
+        "unsafe_then_safe",
+        "readback",
+        "readback_timeout",
+    ],
+)
+def test_global_signal_extremum_activates_opt_in_loss_trailing_without_supertrend_filter(
     monkeypatch,
     tmp_path,
+    scenario,
 ):
-    opened_at = datetime.now(UTC).isoformat()
+    opened_at = (datetime.now(UTC) - timedelta(hours=3)).isoformat()
     trade = {
         "id": "manual-long",
         "instrument": "EUR_USD",
@@ -5399,7 +5438,13 @@ def test_global_signal_extremum_activates_loss_trailing_without_supertrend_filte
         "price": "1.1000",
         "unrealizedPL": "-7",
         "openTime": opened_at,
-        "stopLossOrder": {"price": "1.0950"},
+        "stopLossOrder": {
+            "price": (
+                "1.0992"
+                if scenario in {"unsafe", "unsafe_then_safe"}
+                else "1.0950"
+            )
+        },
         "clientExtensions": {"id": "manual-ui-long"},
     }
     candle_requests = []
@@ -5419,6 +5464,17 @@ def test_global_signal_extremum_activates_loss_trailing_without_supertrend_filte
         async def get_open_trades(self):
             nonlocal open_trade_polls
             open_trade_polls += 1
+            if scenario == "unsafe_then_safe" and open_trade_polls >= 2:
+                trade["stopLossOrder"] = {"price": "1.0950"}
+            if scenario in {
+                "adverse",
+                "rejected",
+                "unsafe",
+                "unsafe_then_safe",
+                "readback",
+                "readback_timeout",
+            }:
+                return [trade]
             return [trade] if open_trade_polls == 1 else []
 
         async def get_prices(self, instruments):
@@ -5460,6 +5516,8 @@ def test_global_signal_extremum_activates_loss_trailing_without_supertrend_filte
         ):
             candle_requests.append((granularity, count))
             if granularity in {"M15", "D", "H1"}:
+                if granularity == "M15" and scenario == "missing_data":
+                    return []
                 step = {
                     "M15": timedelta(minutes=15),
                     "D": timedelta(days=1),
@@ -5474,7 +5532,9 @@ def test_global_signal_extremum_activates_loss_trailing_without_supertrend_filte
                         high=Decimal("1.1010"),
                         low=Decimal("1.0990"),
                         close=(
-                            Decimal("1.1010")
+                            Decimal("1.1000")
+                            if scenario == "no_adverse"
+                            else Decimal("1.1010")
                             if granularity == "M15" and index == count - 11
                             else Decimal("1.1000")
                         ),
@@ -5482,21 +5542,20 @@ def test_global_signal_extremum_activates_loss_trailing_without_supertrend_filte
                     for index in range(count)
                 ]
             assert granularity in {"M5", "M15"}
+            candle_count = count or 30
+            step = timedelta(minutes=5 if granularity == "M5" else 15)
+            start = datetime.now(UTC) - step * candle_count
             return [
                 SimpleNamespace(
-                    time=opened_at,
+                    time=(start + step * index).isoformat(),
                     complete=True,
+                    open=Decimal("1.1001"),
                     high=Decimal("1.1003"),
                     low=Decimal("1.0999"),
                     close=Decimal("1.1001"),
-                ),
-                SimpleNamespace(
-                    time=opened_at,
-                    complete=True,
-                    high=Decimal("1.1004"),
-                    low=Decimal("1.1000"),
-                    close=Decimal("1.1002"),
-                ),
+                    volume=1,
+                )
+                for index in range(candle_count)
             ]
 
         async def modify_trade_orders(
@@ -5514,6 +5573,13 @@ def test_global_signal_extremum_activates_loss_trailing_without_supertrend_filte
                 "trailingDistance": trailing_stop_loss_distance,
                 "instrument": instrument,
             })
+            if scenario == "rejected":
+                raise OandaAPIError("broker rejected trailing-stop modification")
+            if scenario == "readback":
+                trade["trailingStopLossOrder"] = {
+                    "distance": trailing_stop_loss_distance,
+                    "trailingStopValue": "1.0991",
+                }
             return {"lastTransactionID": "trailing-activation"}
 
     class FakeStrategyAdapter:
@@ -5556,6 +5622,7 @@ def test_global_signal_extremum_activates_loss_trailing_without_supertrend_filte
                 "globalSignalEnabled": True,
                 "globalSignalPrimaryTimeframe": "M15",
                 "globalSignalExtremaOrder": 10,
+                "globalSignalLossTrailingEnabled": scenario != "disabled",
                 "supertrendTimeframe": "H1",
             }
         }),
@@ -5570,8 +5637,20 @@ def test_global_signal_extremum_activates_loss_trailing_without_supertrend_filte
                     "side": "LONG",
                     "phase": "waiting",
                     "direction": "LONG",
-                    "fixedStopPrice": "1.0950",
+                    "directionSource": "global-signal-extrema",
+                    "fixedStopPrice": (
+                        "1.0992"
+                        if scenario in {"unsafe", "unsafe_then_safe"}
+                        else "1.0950"
+                    ),
                     "startedAt": opened_at,
+                    "virtualStopPrice": "1.0",
+                    "virtualStopDynamic": False,
+                    "virtualStopRefreshed": True,
+                    "virtualStopActivated": False,
+                    "globalStopLossPolicySignature": "fixed_percent:2:1.00",
+                    "brokerStopPolicySignature": "fixed_percent:2:1.00",
+                    "brokerEmergencyStopPrice": "1.0950",
                 }
             },
         }),
@@ -5581,6 +5660,17 @@ def test_global_signal_extremum_activates_loss_trailing_without_supertrend_filte
     monkeypatch.setenv("OANDA_PORTFOLIO_RISK_CONFIG_PATH", str(portfolio_path))
     monkeypatch.setenv("OANDA_RISK_CONFIG_PATH", str(risk_path))
     monkeypatch.setattr(forex_api, "OPEN_TRADE_TRAILING_INTERVAL_SECONDS", 0.01)
+    if scenario in {"rejected", "readback_timeout"}:
+        monkeypatch.setattr(
+            forex_api,
+            "GLOBAL_SIGNAL_LOSS_TRAILING_RETRY_SECONDS",
+            0.02,
+        )
+        monkeypatch.setattr(
+            forex_api,
+            "GLOBAL_SIGNAL_LOSS_TRAILING_MAX_ATTEMPTS",
+            2,
+        )
     monkeypatch.setattr(forex_api, "OandaClient", FakeClient)
     monkeypatch.setattr(
         forex_api,
@@ -5598,9 +5688,54 @@ def test_global_signal_extremum_activates_loss_trailing_without_supertrend_filte
         lambda *args: (),
     )
     monkeypatch.setattr(forex_api, "FreqtradeStrategyAdapter", FakeStrategyAdapter)
-    with TestClient(create_app(tmp_path / "calculated-trailing.sqlite")):
+    if scenario == "unsafe_then_safe":
+        actual_transition = forex_api.global_signal_active_transition
+        transition_calls = 0
+
+        def suppress_repeated_transition(points, minimum_transitions):
+            nonlocal transition_calls
+            transition_calls += 1
+            if transition_calls > 1:
+                return None
+            return actual_transition(points, minimum_transitions)
+
+        monkeypatch.setattr(
+            forex_api,
+            "global_signal_active_transition",
+            suppress_repeated_transition,
+        )
+    trailing_app = create_app(tmp_path / "calculated-trailing.sqlite")
+    with TestClient(trailing_app):
         deadline = time.monotonic() + 3
-        while open_trade_polls < 2 and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
+            status = trailing_app.state.trailing_management_status.get(
+                "manual-long",
+                {},
+            )
+            if scenario in {"adverse", "unsafe"} and open_trade_polls >= 2:
+                break
+            if scenario == "unsafe_then_safe" and modifications:
+                break
+            if scenario == "readback" and status.get(
+                "reasonCode"
+            ) == "global_signal_loss_trailing_active":
+                break
+            if scenario in {"rejected", "readback_timeout"} and status.get(
+                "reasonCode"
+            ) == "global_signal_loss_trailing_error":
+                break
+            if (
+                scenario not in {
+                    "adverse",
+                    "unsafe",
+                    "unsafe_then_safe",
+                    "readback",
+                    "rejected",
+                    "readback_timeout",
+                }
+                and open_trade_polls >= 2
+            ):
+                break
             time.sleep(0.01)
 
     assert open_trade_polls >= 2
@@ -5610,10 +5745,100 @@ def test_global_signal_extremum_activates_loss_trailing_without_supertrend_filte
     assert persisted_risk["side"] == "BOTH"
     assert persisted_risk["globalSignalEnabled"] is True
     assert persisted_risk["supertrendTimeframe"] == "H1"
-    assert modifications
-    assert modifications[0]["tradeId"] == "manual-long"
-    assert modifications[0]["trailingDistance"] is not None
+    expected_modifications = {
+        "adverse": 1,
+        "unsafe_then_safe": 1,
+        "readback": 1,
+        "rejected": 2,
+        "readback_timeout": 2,
+    }.get(scenario, 0)
+    assert len(modifications) == expected_modifications
+    if modifications:
+        assert modifications[0]["tradeId"] == "manual-long"
+        assert modifications[0]["trailingDistance"] is not None
     saved_state = json.loads(direction_state_path.read_text(encoding="utf-8"))
+    saved_trade = saved_state["trades"]["manual-long"]
+    if scenario in {
+        "adverse",
+        "unsafe",
+        "unsafe_then_safe",
+        "rejected",
+        "readback_timeout",
+    }:
+        assert saved_trade["globalSignalLossTrailing"] is False
+        assert saved_trade["globalSignalLossTrailingPending"] is True
+        assert saved_trade["globalSignalLossTrailingSignalSide"] == "SHORT"
+        assert saved_trade["fixedStopPrice"] == (
+            "1.0992"
+            if scenario in {"unsafe", "unsafe_then_safe"}
+            else "1.0950"
+        )
+    elif scenario == "readback":
+        assert saved_trade["globalSignalLossTrailing"] is True
+        assert saved_trade["globalSignalLossTrailingPending"] is False
+        assert saved_trade["globalSignalLossTrailingStatus"] == "active"
+    else:
+        assert saved_trade.get("globalSignalLossTrailingPending") is not True
+        assert saved_trade.get("globalSignalLossTrailing") is not True
+    if scenario in {"adverse", "unsafe", "unsafe_then_safe"}:
+        assert saved_trade["phase"] == "pending"
+        assert (
+            trailing_app.state.trailing_management_status["manual-long"]["reasonCode"]
+            == "global_signal_loss_trailing_pending"
+        )
+        assert trailing_app.state.trailing_management_status["manual-long"][
+            "trailingActive"
+        ] is False
+        expected_status = (
+            "awaiting_safe_tightening"
+            if scenario == "unsafe"
+            else "request_pending_readback"
+        )
+        assert saved_trade["globalSignalLossTrailingStatus"] == expected_status
+        assert saved_trade["globalSignalLossTrailingAttemptCount"] == (
+            0 if scenario == "unsafe" else 1
+        )
+        assert trailing_app.state.trailing_management_status["manual-long"][
+            "globalSignalLossTrailingProtectionState"
+        ] == (
+            "last_observed_retained"
+            if scenario == "unsafe"
+            else "unconfirmed"
+        )
+    elif scenario in {"rejected", "readback_timeout"}:
+        assert saved_trade["globalSignalLossTrailingAttemptCount"] == 2
+        assert saved_trade["globalSignalLossTrailingStatus"] == (
+            "retry_limit_reached"
+            if scenario == "rejected"
+            else "readback_timeout"
+        )
+        assert (
+            trailing_app.state.trailing_management_status["manual-long"]["reasonCode"]
+            == "global_signal_loss_trailing_error"
+        )
+        assert trailing_app.state.trailing_management_status["manual-long"][
+            "trailingActive"
+        ] is False
+        assert trailing_app.state.trailing_management_status["manual-long"][
+            "globalSignalLossTrailingProtectionState"
+        ] == (
+            "last_observed_retained"
+            if scenario == "rejected"
+            else "unconfirmed"
+        )
+        if scenario == "rejected":
+            assert trade["stopLossOrder"]["price"] == "1.0950"
+    elif scenario == "readback":
+        assert trailing_app.state.trailing_management_status["manual-long"][
+            "trailingActive"
+        ] is True
+        assert (
+            trailing_app.state.trailing_management_status["manual-long"]["reasonCode"]
+            == "global_signal_loss_trailing_active"
+        )
+        assert trailing_app.state.trailing_management_status["manual-long"][
+            "globalSignalLossTrailingProtectionState"
+        ] == "confirmed"
     assert saved_state["calculations"] == {}
 
 

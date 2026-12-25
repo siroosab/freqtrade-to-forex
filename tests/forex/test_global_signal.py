@@ -11,6 +11,7 @@ from freqtrade.forex.global_signal import (
     global_signal_ema7_position,
     global_signal_ema_band_series,
     global_signal_ema_close_series,
+    global_signal_entry_momentum_allows_side,
     global_signal_extrema_analysis,
     global_signal_history,
     global_signal_regime_allows_side,
@@ -191,6 +192,8 @@ def test_signal_trailing_exit_marks_activation_without_closing_or_profit() -> No
     [
         ({"globalSignalEnabled": 1}, "must be a boolean"),
         ({"globalSignalEma7FilterEnabled": 1}, "must be a boolean"),
+        ({"globalSignalEntryMomentumFilterEnabled": 1}, "must be a boolean"),
+        ({"globalSignalLossTrailingEnabled": 1}, "must be a boolean"),
         ({"globalSignalExtremaOrder": 0}, "integer between 1 and 100"),
         ({"globalSignalExtremaOrder": 101}, "integer between 1 and 100"),
         ({"globalSignalExtremaOrder": True}, "integer between 1 and 100"),
@@ -217,6 +220,8 @@ def test_global_signal_settings_have_safe_defaults() -> None:
     assert validate_global_signal_settings({}) == {
         "enabled": False,
         "ema7_filter_enabled": True,
+        "entry_momentum_filter_enabled": False,
+        "loss_trailing_enabled": False,
         "primary_timeframe": "M15",
         "extrema_order": 15,
         "exit_mode": "normal",
@@ -229,6 +234,30 @@ def test_global_signal_settings_have_safe_defaults() -> None:
     assert validate_global_signal_settings(
         {"globalSignalEma7FilterEnabled": False}
     )["ema7_filter_enabled"] is False
+    assert validate_global_signal_settings(
+        {"globalSignalEntryMomentumFilterEnabled": True}
+    )["entry_momentum_filter_enabled"] is True
+    assert validate_global_signal_settings(
+        {"globalSignalLossTrailingEnabled": True}
+    )["loss_trailing_enabled"] is True
+
+
+@pytest.mark.parametrize(
+    ("closes", "side", "allowed"),
+    [
+        (["1.0", "1.1", "1.2", "1.3"], "LONG", True),
+        (["1.3", "1.2", "1.1", "1.0"], "SHORT", True),
+        (["1.0", "1.1", "1.0", "1.2"], "LONG", False),
+        (["1.3", "1.2", "1.2", "1.0"], "SHORT", False),
+        (["1.0", "1.1", "1.2"], "LONG", False),
+    ],
+)
+def test_global_signal_entry_momentum_requires_three_strict_advances(
+    closes,
+    side,
+    allowed,
+) -> None:
+    assert global_signal_entry_momentum_allows_side(closes, side) is allowed
 
 
 def test_global_signal_supports_five_minute_primary_timeframe() -> None:

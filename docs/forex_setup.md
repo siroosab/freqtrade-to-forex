@@ -125,8 +125,8 @@ the pivot; confirmation uses one quarter as many candles after it, rounded up
 later candles complete; the signal is timestamped at confirmation, not
 backdated for execution. Chart markers are displayed on the historical pivot
 for visual clarity; a separate confirmation marker identifies the candle that
-made the pivot actionable. Both markers expose their time and price in the
-chart details.
+made the pivot actionable. These are historical signal markers, not broker
+fills; both expose their time and price in the chart details.
 The inverse trailing entry history can recover a recent confirmed signal only
 within its configured wait window. Once tracking starts, its independent
 entry confirmation still uses ten valid completed M1 Supertrend candles.
@@ -142,9 +142,20 @@ in the Global Signal settings. When enabled, an entry is allowed only when
 the confirmation candle closes above the completed daily EMA(7) Close for
 LONG, or below it for SHORT; equality blocks the entry. Disabling the filter
 does not change reversal exits or loss-side trailing protection.
-Loss-side trailing waits for a confirmed Global Signal extremum opposite the
-open trade, while the existing broker stop remains in place; activation is
-limited to losses below 50 pips.
+The optional primary-timeframe momentum filter is off by default pending replay;
+when enabled, new Global Signal entries require three consecutive completed
+closes advancing in the proposed direction. It does not filter protective exits.
+The separate per-pair loss-side trailing option is also off by default. When
+enabled, a confirmed adverse Global Signal reversal after a trade opens may
+request a safely tighter trailing stop while the trade is losing; it never
+immediately closes the position, and the existing stop is retained when a
+tighter update is unavailable or rejected. A confirmed reversal is persisted as
+a pending trigger and rechecked even if later direction updates move on. Broker
+requests are retried no more than three times, with a 30-second delay after an
+accepted request or rejection. The monitor reports the trigger as pending until
+an open-trade snapshot confirms the requested trailing distance and stop price;
+if confirmation never arrives, it reports an error and leaves existing
+protection in place.
 Automatic order sizing uses OANDA's account pricing endpoint with
 `includeHomeConversions=true` for account-home currency conversion factors;
 it does not infer conversions from inverse instrument names. If OANDA does not
@@ -290,10 +301,11 @@ cycle ends; only then may it be market-closed, and only while it is still
 profitable and near its best favorable price. Before cycle end, the existing
 stop remains in place.
 
-The per-pair Supertrend selection controls the chart overlay only. Automatic
-loss-side trailing uses Global Signal's confirmed close extrema when Global
-Signal is enabled. A confirmed extremum opposite the trade can start OANDA's
-native trailing stop only while executable loss is less than 50 pips. The
+The per-pair Supertrend selection controls the chart overlay only. Optional
+per-pair loss-side trailing uses Global Signal's confirmed close extrema only
+when explicitly enabled and Global Signal is active. A confirmed adverse
+extremum after the trade opens can start OANDA's native trailing stop only
+while executable loss is less than 50 pips. The
 configured gap is adjusted by the completed M5 candles' 14-period ATR,
 instrument precision, and OANDA's minimum distance. The existing fixed stop
 is retained unless the new trailing level would improve its protection. The

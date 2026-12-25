@@ -1123,7 +1123,7 @@ async def test_global_signal_recovers_only_recent_confirmed_extrema(
         return [
             OandaPrice(
                 instrument="EUR_USD",
-                time="2026-10-13T01:26:00Z",
+                time="2026-10-13T01:25:00Z",
                 bid=Decimal("1.1000"),
                 ask=Decimal("1.1002"),
                 bids=((Decimal("1.1000"), Decimal(4000)),),
@@ -1175,7 +1175,7 @@ async def test_global_signal_recovers_only_recent_confirmed_extrema(
             "instrument": "EUR_USD",
             "pair": "EUR/USD",
             "side": "LONG",
-            "signalTime": "2026-10-13T01:20:00+00:00",
+            "signalTime": "2026-10-13T01:10:00+00:00",
             "pivotTime": "2026-10-13T00:50:00+00:00",
         }]
     else:
@@ -1199,7 +1199,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         "long",
         start=datetime(2026, 10, 13, 6, 45, tzinfo=UTC),
         candles_before=15,
-        candles_after=5,
+        candles_after=3,
     ))
     client.daily_candles = [
         replace(candle, high=Decimal("1.18"))
@@ -1250,7 +1250,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         "globalSignalExtremaOrder": 10,
         "globalSignalExitMode": "normal",
         "globalSignalEntryMode": "trailing",
-        "globalSignalEntryTrackingSeconds": 180,
+        "globalSignalEntryTrackingSeconds": 900,
     })
 
     class StrategyAdapter:
@@ -1265,7 +1265,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
     quotes = [
         OandaPrice(
             instrument="EUR_USD",
-            time="2026-10-13T12:03:00Z" if scenario == "sharp" else "2026-10-13T12:00:00Z",
+            time="2026-10-13T11:41:00Z",
             bid=Decimal("1.1007") if scenario == "sharp" else Decimal("1.1000"),
             ask=Decimal("1.1009") if scenario == "sharp" else Decimal("1.1002"),
             bids=((
@@ -1357,13 +1357,13 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
             "clientOrderId": "auto-eur-usd",
             "side": "long",
             "signal": "long",
-            "candleTime": "2026-10-13T12:00:00Z",
+            "candleTime": "2026-10-13T11:15:00Z",
             "row": 1,
         }
     elif scenario == "shallow_pullback":
         quotes[0] = replace(
             quotes[0],
-            time="2026-10-13T12:00:15Z",
+            time="2026-10-13T11:41:15Z",
             bid=Decimal("1.1003"),
             ask=Decimal("1.1005"),
         )
@@ -1381,7 +1381,7 @@ async def test_global_signal_trailing_entry_requires_confirmation_or_skips(
         assert second["status"] == "filled", second
         assert executed["signal"] is Signal.LONG
         assert executed["signal_price"] == "1.1002"
-        assert executed["candle_time"] == "2026-10-13T12:00:00Z"
+        assert executed["candle_time"] == "2026-10-13T11:41:00Z"
     else:
         assert second["status"] == "entry_tracking", second
         assert not executed
@@ -1413,8 +1413,9 @@ async def test_global_signal_replaces_strategy_entry_signal_with_daily_ema7_filt
 ) -> None:
     client = FakeOandaClient(_global_signal_candles(
         "long",
+        start=datetime(2026, 10, 3, 13, 0, tzinfo=UTC),
         candles_before=15,
-        candles_after=5,
+        candles_after=3,
     ))
     client.daily_candles = [
         replace(
@@ -1499,12 +1500,114 @@ async def test_global_signal_replaces_strategy_entry_signal_with_daily_ema7_filt
 
 
 @pytest.mark.parametrize(
+    ("direction", "recent_closes", "entry_expected"),
+    [
+        ("long", ["1.0", "1.01", "1.02", "1.03"], True),
+        ("short", ["1.1", "1.09", "1.08", "1.07"], True),
+        ("long", ["1.0", "1.03", "1.02", "1.01"], False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_global_signal_momentum_filter_only_gates_new_entries(
+    monkeypatch,
+    direction,
+    recent_closes,
+    entry_expected,
+) -> None:
+    client = FakeOandaClient(_global_signal_candles(
+        direction,
+        start=datetime(2026, 10, 3, 13, 0, tzinfo=UTC),
+        candles_before=15,
+        candles_after=3,
+    ))
+    client.candles[-4:] = [
+        replace(
+            candle,
+            open=Decimal(close),
+            high=Decimal(close),
+            low=Decimal(close),
+            close=Decimal(close),
+        )
+        for candle, close in zip(
+            client.candles[-4:],
+            recent_closes,
+            strict=True,
+        )
+    ]
+    executor = _executor(client)
+    executor.inverse_trailing_entry_enabled = False
+    executor.risk_configs["EUR/USD"].update({
+        "side": "BOTH",
+        "globalSignalEnabled": True,
+        "globalSignalEma7FilterEnabled": False,
+        "globalSignalEntryMomentumFilterEnabled": True,
+        "globalSignalPrimaryTimeframe": "M15",
+        "globalSignalExtremaOrder": 10,
+        "globalSignalExitMode": "normal",
+        "globalSignalEntryMode": "immediate",
+    })
+
+    class StrategyAdapter:
+        def signal(self, candles):
+            del candles
+            raise AssertionError("Global Signal must not evaluate strategy entries")
+
+    async def strategy_adapter(instrument, pair, timeframe, revision, candles):
+        del instrument, pair, timeframe, revision, candles
+        return StrategyAdapter()
+
+    executed: list[Signal] = []
+
+    async def execute_signal(
+        pair,
+        timeframe,
+        instrument,
+        candle_time,
+        signal,
+        side,
+        risk,
+        account,
+        price,
+        *,
+        signal_price,
+        signal_source,
+    ):
+        del pair, timeframe, instrument, candle_time, side, risk, account, price
+        del signal_price, signal_source
+        executed.append(signal)
+        return {"status": "filled"}
+
+    monkeypatch.setattr(executor, "_strategy_adapter", strategy_adapter)
+    monkeypatch.setattr(executor, "_execute_signal_entry", execute_signal)
+
+    result = await executor._run_pair(
+        "EUR_USD",
+        "EUR/USD",
+        "M5",
+        {"hyperopt": {}},
+        SimpleNamespace(),
+        [],
+        [],
+    )
+
+    if entry_expected:
+        assert result["status"] == "filled"
+        assert executed == [
+            Signal.LONG if direction == "long" else Signal.SHORT
+        ]
+    else:
+        assert result["status"] == "no_entry"
+        assert "three completed primary-timeframe closes" in result["reason"]
+        assert executed == []
+
+
+@pytest.mark.parametrize(
     ("exit_mode", "unrealized_pl", "expected_status"),
     [
         ("signal", "-5", "no_entry"),
         ("signal", "5", "closed"),
         ("signal", "NaN", "invalid"),
-        ("signal_trailing", "-5", "trailing_exit_requested"),
+        ("signal_trailing", "-5", "loss_exit_suppressed"),
         ("signal_trailing", "5", "trailing_exit_requested"),
     ],
 )
@@ -1526,6 +1629,7 @@ async def test_global_signal_exit_modes_close_or_trail_without_confusing_the_act
     executor.risk_configs["EUR/USD"].update({
         "side": "BOTH",
         "globalSignalEnabled": True,
+        "globalSignalEntryMomentumFilterEnabled": True,
         "globalSignalPrimaryTimeframe": "M15",
         "globalSignalExtremaOrder": 10,
         "globalSignalExitMode": exit_mode,
@@ -1600,13 +1704,17 @@ async def test_global_signal_exit_modes_close_or_trail_without_confusing_the_act
         ["global-signal-position"] if expected_status == "closed" else []
     )
     if exit_mode == "signal_trailing":
-        assert trailing_trade_states["global-signal-position"][
-            "globalSignalExitTrailing"
-        ] is True
-        assert trailing_trade_states["global-signal-position"][
-            "globalSignalExitSignalSide"
-        ] == "LONG"
-        assert persisted_trailing_states == [True]
+        if expected_status == "trailing_exit_requested":
+            assert trailing_trade_states["global-signal-position"][
+                "globalSignalExitTrailing"
+            ] is True
+            assert trailing_trade_states["global-signal-position"][
+                "globalSignalExitSignalSide"
+            ] == "LONG"
+            assert persisted_trailing_states == [True]
+        else:
+            assert trailing_trade_states == {}
+            assert persisted_trailing_states == []
 
 
 @pytest.mark.asyncio

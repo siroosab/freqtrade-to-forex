@@ -67,6 +67,7 @@ from freqtrade.forex.email_notifications import (
 from freqtrade.forex.global_signal import (
     GLOBAL_SIGNAL_DEFAULTS,
     GLOBAL_SIGNAL_HISTORY_CANDLES,
+    global_signal_active_transition,
     global_signal_ema7_allows_side,
     global_signal_ema7_position,
     global_signal_ema_band_series,
@@ -163,6 +164,8 @@ SYSTEMD_SERVICE_NAME = "freqtrade-forex"
 STRATEGY_EXECUTION_PENDING_CHECK_INTERVAL = 15
 EMAIL_TRADE_CLOSE_MONITOR_INTERVAL_SECONDS = 15
 OPEN_TRADE_TRAILING_INTERVAL_SECONDS = 15
+GLOBAL_SIGNAL_LOSS_TRAILING_RETRY_SECONDS = 30
+GLOBAL_SIGNAL_LOSS_TRAILING_MAX_ATTEMPTS = 3
 AVERAGE_ORDER_CLEANUP_INTERVAL_SECONDS = 5
 FAST_TRADE_INTERVAL_SECONDS = 15
 CORRELATED_ORDER_GUARD_INTERVAL_SECONDS = 2
@@ -1610,6 +1613,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                         "globalSignalEma7FilterEnabled": saved_global_signal[
                             "ema7_filter_enabled"
                         ],
+                        "globalSignalEntryMomentumFilterEnabled": (
+                            saved_global_signal["entry_momentum_filter_enabled"]
+                        ),
+                        "globalSignalLossTrailingEnabled": (
+                            saved_global_signal["loss_trailing_enabled"]
+                        ),
                         "globalSignalPrimaryTimeframe": saved_global_signal["primary_timeframe"],
                         "globalSignalExtremaOrder": saved_global_signal["extrema_order"],
                         "globalSignalExitMode": saved_global_signal["exit_mode"],
@@ -1675,6 +1684,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "globalSignalEma7FilterEnabled": global_signal[
                 "ema7_filter_enabled"
             ],
+            "globalSignalEntryMomentumFilterEnabled": (
+                global_signal["entry_momentum_filter_enabled"]
+            ),
+            "globalSignalLossTrailingEnabled": (
+                global_signal["loss_trailing_enabled"]
+            ),
             "globalSignalPrimaryTimeframe": global_signal["primary_timeframe"],
             "globalSignalExtremaOrder": global_signal["extrema_order"],
             "globalSignalExitMode": global_signal["exit_mode"],
@@ -5378,6 +5393,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "supertrendTimeframe",
             "globalSignalEnabled",
             "globalSignalEma7FilterEnabled",
+            "globalSignalEntryMomentumFilterEnabled",
+            "globalSignalLossTrailingEnabled",
             "globalSignalPrimaryTimeframe",
             "globalSignalExtremaOrder",
             "globalSignalExitMode",
@@ -5425,6 +5442,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "globalSignalEma7FilterEnabled": global_signal[
                 "ema7_filter_enabled"
             ],
+            "globalSignalEntryMomentumFilterEnabled": (
+                global_signal["entry_momentum_filter_enabled"]
+            ),
+            "globalSignalLossTrailingEnabled": (
+                global_signal["loss_trailing_enabled"]
+            ),
             "globalSignalPrimaryTimeframe": global_signal["primary_timeframe"],
             "globalSignalExtremaOrder": global_signal["extrema_order"],
             "globalSignalExitMode": global_signal["exit_mode"],
@@ -5531,6 +5554,12 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             global_signal_input["globalSignalEma7FilterEnabled"] = payload[
                 "globalSignalEma7FilterEnabled"
             ]
+        for optional_field in (
+            "globalSignalEntryMomentumFilterEnabled",
+            "globalSignalLossTrailingEnabled",
+        ):
+            if optional_field in payload:
+                global_signal_input[optional_field] = payload[optional_field]
         try:
             validated_global_signal = validate_global_signal_settings({
                 **GLOBAL_SIGNAL_DEFAULTS,
@@ -5549,6 +5578,17 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
             "globalSignalExtremaOrder": validated_global_signal["extrema_order"],
             "globalSignalExitMode": validated_global_signal["exit_mode"],
         }
+        for optional_field, setting_name in (
+            (
+                "globalSignalEntryMomentumFilterEnabled",
+                "entry_momentum_filter_enabled",
+            ),
+            ("globalSignalLossTrailingEnabled", "loss_trailing_enabled"),
+        ):
+            if optional_field in payload:
+                settings_to_apply[optional_field] = validated_global_signal[
+                    setting_name
+                ]
 
         risk_config_for_pair(source_pair)
         setup = load_forex_config(
@@ -12917,10 +12957,30 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                 ),
                 None,
             )
+            active_transition = global_signal_active_transition(
+                analysis["points"],
+                1,
+            )
+            transition_point = (
+                analysis["points"][active_transition["index"]]
+                if active_transition is not None
+                else None
+            )
             return {
                 "approvedSide": analysis["currentSide"],
                 "isNeutral": analysis["currentSide"] == "NEUTRAL",
                 "enabled": True,
+                "lossTrailingEnabled": global_signal["loss_trailing_enabled"],
+                "transitionSide": (
+                    active_transition["side"]
+                    if active_transition is not None
+                    else None
+                ),
+                "transitionTime": (
+                    transition_point["endTime"]
+                    if transition_point is not None
+                    else None
+                ),
                 "pivotTime": latest_extremum["pivotTime"] if latest_extremum else None,
                 "confirmedAt": (
                     latest_extremum["confirmedAt"] if latest_extremum else None
@@ -13508,10 +13568,67 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                 current_loss = (
                                     unrealized_pl is not None and unrealized_pl < 0
                                 )
+                                global_signal_loss_pending = (
+                                    trade_state.get(
+                                        "globalSignalLossTrailingPending"
+                                    ) is True
+                                )
+                                if (
+                                    global_signal_loss_pending
+                                    and trade_state.get(
+                                        "globalSignalLossTrailingRequestAccepted"
+                                    ) is True
+                                    and isinstance(trailing_order, dict)
+                                ):
+                                    try:
+                                        requested_distance = Decimal(
+                                            str(
+                                                trade_state.get(
+                                                    "globalSignalLossTrailingRequestedDistance"
+                                                )
+                                            )
+                                        )
+                                        readback_distance = Decimal(
+                                            str(trailing_order.get("distance"))
+                                        )
+                                        readback_stop_price = Decimal(
+                                            str(trailing_order.get("trailingStopValue"))
+                                        )
+                                    except (InvalidOperation, TypeError, ValueError):
+                                        requested_distance = Decimal(0)
+                                        readback_distance = Decimal(-1)
+                                        readback_stop_price = Decimal(0)
+                                    if (
+                                        requested_distance.is_finite()
+                                        and requested_distance > 0
+                                        and readback_stop_price.is_finite()
+                                        and readback_stop_price > 0
+                                        and readback_distance == requested_distance
+                                    ):
+                                        trade_state.update({
+                                            "globalSignalLossTrailing": True,
+                                            "globalSignalLossTrailingPending": False,
+                                            "globalSignalLossTrailingStatus": "active",
+                                            "globalSignalLossTrailingConfirmedAt": (
+                                                now.isoformat()
+                                            ),
+                                            "phase": "trailing",
+                                        })
+                                        persist_trailing_direction_state()
                                 global_signal_exit_trailing = (
                                     trade_state.get("globalSignalExitTrailing") is True
                                     and not current_loss
                                 )
+                                global_signal_loss_trailing = (
+                                    trade_state.get("globalSignalLossTrailing") is True
+                                )
+                                global_signal_loss_pending = (
+                                    trade_state.get(
+                                        "globalSignalLossTrailingPending"
+                                    ) is True
+                                )
+                                global_signal_loss_attempt_ready = False
+                                global_signal_loss_signal_side: str | None = None
                                 if (
                                     current_loss
                                     and trade_state.get("globalSignalExitTrailing") is True
@@ -13637,22 +13754,93 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                                 emergency_price,
                                                 f".{instrument.display_precision}f",
                                             )
-                                            await client.modify_trade_orders(
-                                                trade_id,
-                                                stop_loss_price=emergency_value,
+                                            candidate_stop = Decimal(emergency_value)
+                                            existing_protection_prices = []
+                                            fixed_stop_order = trade.get("stopLossOrder")
+                                            if (
+                                                isinstance(fixed_stop_order, dict)
+                                                and fixed_stop_order.get("price") is not None
+                                            ):
+                                                existing_protection_prices.append(
+                                                    Decimal(str(fixed_stop_order["price"]))
+                                                )
+                                            existing_trailing_order = trade.get(
+                                                "trailingStopLossOrder"
                                             )
-                                            trade["stopLossOrder"] = {
-                                                "price": emergency_value
-                                            }
-                                            trade.pop("trailingStopLossOrder", None)
-                                            trade_state.update({
-                                                "brokerEmergencyStopPrice": emergency_value,
-                                                "brokerStopPolicySignature": policy_signature,
-                                                "virtualStopActivated": False,
-                                                "phase": "waiting",
-                                                "emaLossTrailActive": False,
-                                                "globalSignalExitTrailing": False,
-                                            })
+                                            if (
+                                                isinstance(existing_trailing_order, dict)
+                                                and existing_trailing_order.get(
+                                                    "trailingStopValue"
+                                                ) is not None
+                                            ):
+                                                existing_protection_prices.append(
+                                                    Decimal(
+                                                        str(
+                                                            existing_trailing_order[
+                                                                "trailingStopValue"
+                                                            ]
+                                                        )
+                                                    )
+                                                )
+                                            if any(
+                                                not existing_price.is_finite()
+                                                or existing_price <= 0
+                                                for existing_price in existing_protection_prices
+                                            ):
+                                                raise ValueError(
+                                                    "Broker protection price is invalid"
+                                                )
+                                            existing_protection_is_tighter = any(
+                                                existing_price >= candidate_stop
+                                                if units > 0
+                                                else existing_price <= candidate_stop
+                                                for existing_price in existing_protection_prices
+                                            )
+                                            if existing_protection_is_tighter:
+                                                retained_price = (
+                                                    fixed_stop_order.get("price")
+                                                    if isinstance(fixed_stop_order, dict)
+                                                    else None
+                                                )
+                                                if (
+                                                    retained_price is None
+                                                    and isinstance(
+                                                        existing_trailing_order,
+                                                        dict,
+                                                    )
+                                                ):
+                                                    retained_price = (
+                                                        existing_trailing_order.get(
+                                                            "trailingStopValue"
+                                                        )
+                                                    )
+                                                trade_state.update({
+                                                    "brokerEmergencyStopPrice": (
+                                                        str(retained_price)
+                                                        if retained_price is not None
+                                                        else None
+                                                    ),
+                                                    "brokerStopPolicySignature": (
+                                                        policy_signature
+                                                    ),
+                                                })
+                                            else:
+                                                await client.modify_trade_orders(
+                                                    trade_id,
+                                                    stop_loss_price=emergency_value,
+                                                )
+                                                trade["stopLossOrder"] = {
+                                                    "price": emergency_value
+                                                }
+                                                trade.pop("trailingStopLossOrder", None)
+                                                trade_state.update({
+                                                    "brokerEmergencyStopPrice": emergency_value,
+                                                    "brokerStopPolicySignature": policy_signature,
+                                                    "virtualStopActivated": False,
+                                                    "phase": "waiting",
+                                                    "emaLossTrailActive": False,
+                                                    "globalSignalExitTrailing": False,
+                                                })
                                     persist_trailing_direction_state()
 
                                 virtual_stop_activated = (
@@ -13868,6 +14056,159 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                             and not profit_trailing_active
                                         ):
                                             action = "pause"
+                                if (
+                                    current_loss
+                                    and not virtual_stop_activated
+                                    and not global_signal_exit_trailing
+                                    and not global_signal_loss_trailing
+                                    and not global_signal_loss_pending
+                                    and phase in {"waiting", "pending"}
+                                    and opened_at_known
+                                    and isinstance(filter_state, dict)
+                                    and filter_state.get("lossTrailingEnabled") is True
+                                    and filter_state.get("transitionSide")
+                                    == ("SHORT" if trade_side == "LONG" else "LONG")
+                                    and isinstance(filter_state.get("transitionTime"), str)
+                                ):
+                                    try:
+                                        loss_signal_time = datetime.fromisoformat(
+                                            str(filter_state["transitionTime"])
+                                        )
+                                    except ValueError:
+                                        loss_signal_time = None
+                                    if loss_signal_time is not None:
+                                        if loss_signal_time.tzinfo is None:
+                                            loss_signal_time = loss_signal_time.replace(
+                                                tzinfo=UTC
+                                            )
+                                        if opened_at.tzinfo is None:
+                                            opened_at = opened_at.replace(tzinfo=UTC)
+                                        if (
+                                            opened_at < loss_signal_time <= now
+                                            and trailing_direction_action(
+                                                trade_side,
+                                                str(previous_direction)
+                                                if previous_direction
+                                                else None,
+                                                str(filter_state["transitionSide"]),
+                                                phase,
+                                                profit_pips,
+                                            )
+                                            == "activate"
+                                        ):
+                                            global_signal_loss_signal_side = str(
+                                                filter_state["transitionSide"]
+                                            )
+                                            trade_state.update({
+                                                "globalSignalLossTrailing": False,
+                                                "globalSignalLossTrailingPending": True,
+                                                "globalSignalLossTrailingStatus": (
+                                                    "awaiting_safe_tightening"
+                                                ),
+                                                "globalSignalLossTrailingSignalSide": (
+                                                    global_signal_loss_signal_side
+                                                ),
+                                                "globalSignalLossTrailingSignalTime": (
+                                                    loss_signal_time.isoformat()
+                                                ),
+                                                "globalSignalLossTrailingAttemptCount": 0,
+                                                "globalSignalLossTrailingRequestAccepted": (
+                                                    False
+                                                ),
+                                                "globalSignalLossTrailingRetryAfter": None,
+                                                "globalSignalLossTrailingRequestedDistance": (
+                                                    None
+                                                ),
+                                            })
+                                            global_signal_loss_pending = True
+                                            persist_trailing_direction_state()
+                                loss_trailing_attempt_count = trade_state.get(
+                                    "globalSignalLossTrailingAttemptCount",
+                                    0,
+                                )
+                                if (
+                                    isinstance(loss_trailing_attempt_count, bool)
+                                    or not isinstance(loss_trailing_attempt_count, int)
+                                    or loss_trailing_attempt_count < 0
+                                ):
+                                    loss_trailing_attempt_count = 0
+                                retry_after = None
+                                retry_after_value = trade_state.get(
+                                    "globalSignalLossTrailingRetryAfter"
+                                )
+                                if isinstance(retry_after_value, str):
+                                    try:
+                                        retry_after = datetime.fromisoformat(
+                                            retry_after_value
+                                        )
+                                    except ValueError:
+                                        retry_after = None
+                                    if retry_after is not None and retry_after.tzinfo is None:
+                                        retry_after = retry_after.replace(tzinfo=UTC)
+                                request_accepted = (
+                                    trade_state.get(
+                                        "globalSignalLossTrailingRequestAccepted"
+                                    ) is True
+                                )
+                                if global_signal_loss_pending:
+                                    if (
+                                        not current_loss
+                                        and not request_accepted
+                                    ):
+                                        trade_state.update({
+                                            "globalSignalLossTrailingPending": False,
+                                            "globalSignalLossTrailingStatus": (
+                                                "cancelled_loss_recovered"
+                                            ),
+                                        })
+                                        global_signal_loss_pending = False
+                                    elif (
+                                        virtual_stop_activated
+                                        and not request_accepted
+                                    ):
+                                        trade_state.update({
+                                            "globalSignalLossTrailingPending": False,
+                                            "globalSignalLossTrailingStatus": (
+                                                "superseded_by_virtual_stop"
+                                            ),
+                                        })
+                                        global_signal_loss_pending = False
+                                    elif (
+                                        current_loss
+                                        and profit_pips <= Decimal(-50)
+                                    ):
+                                        trade_state.update({
+                                            "globalSignalLossTrailingPending": False,
+                                            "globalSignalLossTrailingStatus": (
+                                                "loss_limit_exceeded"
+                                            ),
+                                        })
+                                        global_signal_loss_pending = False
+                                    elif loss_trailing_attempt_count >= (
+                                        GLOBAL_SIGNAL_LOSS_TRAILING_MAX_ATTEMPTS
+                                    ):
+                                        trade_state[
+                                            "globalSignalLossTrailingStatus"
+                                        ] = (
+                                            "readback_timeout"
+                                            if request_accepted
+                                            else "retry_limit_reached"
+                                        )
+                                    elif (
+                                        current_loss
+                                        and not virtual_stop_activated
+                                        and phase in {"waiting", "pending"}
+                                        and (
+                                            retry_after is None
+                                            or retry_after <= now
+                                        )
+                                    ):
+                                        global_signal_loss_attempt_ready = True
+                                    if global_signal_loss_attempt_ready:
+                                        action = "activate"
+                                    elif global_signal_loss_pending:
+                                        action = None
+                                    persist_trailing_direction_state()
                                 if global_signal_exit_trailing:
                                     action = None
                                 global_signal_exit_notification_changed = False
@@ -13881,6 +14222,8 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     and current_direction == trade_side
                                     and not virtual_stop_activated
                                     and not global_signal_exit_trailing
+                                    and not global_signal_loss_trailing
+                                    and not global_signal_loss_pending
                                 ):
                                     trade_state["phase"] = "waiting"
                                     phase = "waiting"
@@ -14013,6 +14356,11 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
 
                                 should_trail = (
                                     global_signal_exit_trailing
+                                    or global_signal_loss_trailing
+                                    or (
+                                        global_signal_loss_pending
+                                        and global_signal_loss_attempt_ready
+                                    )
                                     or virtual_stop_activated
                                     or (
                                         current_loss
@@ -14102,44 +14450,169 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         raise RuntimeError(
                                             "Trailing activation returned fixed protection"
                                         )
-                                    await client.modify_trade_orders(
-                                        trade_id,
-                                        trailing_stop_loss_distance=update.value,
-                                        instrument=instrument_name,
-                                    )
-                                    trade_state["phase"] = "trailing"
-                                    if current_loss and not virtual_stop_activated:
-                                        trade_state["emaLossTrailActive"] = (
-                                            loss_ema_trailing_active
+                                    if (
+                                        global_signal_loss_pending
+                                        and global_signal_loss_attempt_ready
+                                    ):
+                                        try:
+                                            await client.modify_trade_orders(
+                                                trade_id,
+                                                trailing_stop_loss_distance=update.value,
+                                                instrument=instrument_name,
+                                            )
+                                        except OandaAPIError as exc:
+                                            loss_trailing_attempt_count += 1
+                                            trade_state.update({
+                                                "globalSignalLossTrailingAttemptCount": (
+                                                    loss_trailing_attempt_count
+                                                ),
+                                                "globalSignalLossTrailingRetryAfter": (
+                                                    (
+                                                        now
+                                                        + timedelta(
+                                                            seconds=(
+                                                                GLOBAL_SIGNAL_LOSS_TRAILING_RETRY_SECONDS
+                                                            )
+                                                        )
+                                                    ).isoformat()
+                                                ),
+                                                "globalSignalLossTrailingStatus": (
+                                                    "retry_wait"
+                                                    if loss_trailing_attempt_count
+                                                    < GLOBAL_SIGNAL_LOSS_TRAILING_MAX_ATTEMPTS
+                                                    else (
+                                                        "readback_timeout"
+                                                        if request_accepted
+                                                        else "retry_limit_reached"
+                                                    )
+                                                ),
+                                                "globalSignalLossTrailingLastError": (
+                                                    str(exc)
+                                                ),
+                                                "phase": "pending",
+                                            })
+                                            action_title = (
+                                                "Global Signal loss trailing update rejected"
+                                            )
+                                            action_status = (
+                                                "Broker rejected this retry; an earlier "
+                                                "accepted modification remains unconfirmed. "
+                                                "Verify broker orders; retry is delayed."
+                                                if request_accepted
+                                                else "Broker rejected the update; "
+                                                "last-observed protection is retained. "
+                                                "Retry is delayed."
+                                            )
+                                        else:
+                                            loss_trailing_attempt_count += 1
+                                            trade_state.update({
+                                                "globalSignalLossTrailingAttemptCount": (
+                                                    loss_trailing_attempt_count
+                                                ),
+                                                "globalSignalLossTrailingRequestAccepted": (
+                                                    True
+                                                ),
+                                                "globalSignalLossTrailingRequestedDistance": (
+                                                    update.value
+                                                ),
+                                                "globalSignalLossTrailingRequestAt": (
+                                                    now.isoformat()
+                                                ),
+                                                "globalSignalLossTrailingRetryAfter": (
+                                                    (
+                                                        now
+                                                        + timedelta(
+                                                            seconds=(
+                                                                GLOBAL_SIGNAL_LOSS_TRAILING_RETRY_SECONDS
+                                                            )
+                                                        )
+                                                    ).isoformat()
+                                                ),
+                                                "globalSignalLossTrailingStatus": (
+                                                    "request_pending_readback"
+                                                ),
+                                                "globalSignalLossTrailingLastError": None,
+                                                "phase": "pending",
+                                            })
+                                            action_title = (
+                                                "Global Signal loss trailing update requested"
+                                            )
+                                            action_status = (
+                                                "Broker accepted the request; awaiting open-trade "
+                                                "readback. Broker protection state is unconfirmed; "
+                                                "verify broker orders before assuming the fixed "
+                                                "stop remains. Trailing is not confirmed active."
+                                            )
+                                        global_signal_loss_attempt_ready = False
+                                        persist_trailing_direction_state()
+                                    else:
+                                        await client.modify_trade_orders(
+                                            trade_id,
+                                            trailing_stop_loss_distance=update.value,
+                                            instrument=instrument_name,
                                         )
-                                    action_title = (
-                                        "EMA Close loss trailing activated"
-                                        if current_loss
-                                        and loss_ema_trailing_active
-                                        and not virtual_stop_activated
-                                        else "Profit trailing stop activated"
-                                        if profit_trailing_active and action is None
-                                        else
-                                        "Trailing stop resumed after adverse reversal"
-                                        if action == "resume"
-                                        else "Trailing stop activated after adverse reversal"
-                                        if action == "activate"
-                                        else ""
-                                    )
-                                    action_status = "Active"
+                                        trade_state["phase"] = "trailing"
+                                        if current_loss and not virtual_stop_activated:
+                                            trade_state["emaLossTrailActive"] = (
+                                                loss_ema_trailing_active
+                                            )
+                                        action_title = (
+                                            "EMA Close loss trailing activated"
+                                            if current_loss
+                                            and loss_ema_trailing_active
+                                            and not virtual_stop_activated
+                                            else "Profit trailing stop activated"
+                                            if profit_trailing_active and action is None
+                                            else
+                                            "Trailing stop resumed after adverse reversal"
+                                            if action == "resume"
+                                            else "Trailing stop activated after adverse reversal"
+                                            if action == "activate"
+                                            else ""
+                                        )
+                                        action_status = "Active"
                                 elif should_trail and action in {"activate", "resume"}:
                                     trade_state["phase"] = "pending"
+                                    if global_signal_loss_pending:
+                                        if (
+                                            not trade_state.get(
+                                                "globalSignalLossTrailingRequestAccepted"
+                                            )
+                                        ):
+                                            trade_state[
+                                                "globalSignalLossTrailingStatus"
+                                            ] = "awaiting_safe_tightening"
+                                        action_status = (
+                                            "No safe candidate is available; no new broker "
+                                            "modification was sent. Last-observed protection "
+                                            "is unchanged."
+                                            if not trade_state.get(
+                                                "globalSignalLossTrailingRequestAccepted"
+                                            )
+                                            else "No safe candidate is available this cycle; "
+                                            "an earlier accepted modification remains "
+                                            "unconfirmed. Verify broker orders."
+                                        )
+                                        persist_trailing_direction_state()
                                     if current_loss and loss_ema_trailing_active:
                                         trade_state["emaLossTrailActive"] = True
                                     action_title = (
-                                        "EMA Close loss trailing waiting for safe activation"
+                                        "Global Signal loss trailing waiting for safe tightening"
+                                        if global_signal_loss_pending
+                                        else "EMA Close loss trailing waiting for safe activation"
                                         if current_loss and loss_ema_trailing_active
                                         else "Trailing activation waiting for protected level"
                                         if phase != "pending"
                                         else ""
                                     )
                                     action_status = (
-                                        "Adverse direction detected; existing fixed stop retained"
+                                        "Waiting for a safely tighter stop; "
+                                        "existing protection remains in place"
+                                        if global_signal_loss_pending
+                                        else (
+                                            "Adverse direction detected; existing fixed stop "
+                                            "retained"
+                                        )
                                     )
                                 else:
                                     update = position_protection_update(
@@ -14167,6 +14640,10 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     should_trail
                                     and update is not None
                                     and update.kind == "trailing"
+                                    and not (
+                                        global_signal_loss_pending
+                                        and not isinstance(trailing_order, dict)
+                                    )
                                 )
                                 if global_signal_exit_trailing:
                                     if effective_trailing_active:
@@ -14197,6 +14674,65 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         action_status = (
                                             "Global Signal reversal received; waiting for "
                                             "trailing protection to activate safely"
+                                        )
+                                elif global_signal_loss_pending:
+                                    loss_pending_status = str(
+                                        trade_state.get(
+                                            "globalSignalLossTrailingStatus",
+                                            "awaiting_safe_tightening",
+                                        )
+                                    )
+                                    if loss_pending_status in {
+                                        "readback_timeout",
+                                        "retry_limit_reached",
+                                    }:
+                                        action_title = (
+                                            "Global Signal loss trailing needs review"
+                                        )
+                                        action_status = (
+                                            "Retries ended without confirming open-trade "
+                                            "readback; broker protection state is unconfirmed. "
+                                            "Verify broker orders; trailing is not confirmed."
+                                            if trade_state.get(
+                                                "globalSignalLossTrailingRequestAccepted"
+                                            )
+                                            else "Retries ended after broker rejections; "
+                                            "last-observed protection is retained and trailing "
+                                            "is not confirmed."
+                                        )
+                                    elif loss_pending_status == "request_pending_readback":
+                                        action_title = (
+                                            "Global Signal loss trailing request pending"
+                                        )
+                                        action_status = (
+                                            "Awaiting open-trade readback; broker protection "
+                                            "state is unconfirmed. Verify broker orders; trailing "
+                                            "is not confirmed active."
+                                        )
+                                    elif loss_pending_status == "retry_wait":
+                                        action_title = (
+                                            "Global Signal loss trailing retry delayed"
+                                        )
+                                        action_status = (
+                                            "Broker rejected this retry; an earlier accepted "
+                                            "modification remains unconfirmed. Verify broker "
+                                            "orders; retry is delayed."
+                                            if trade_state.get(
+                                                "globalSignalLossTrailingRequestAccepted"
+                                            )
+                                            else "Broker rejected the update; last-observed "
+                                            "protection is retained during the bounded retry "
+                                            "delay."
+                                        )
+                                    else:
+                                        action_title = (
+                                            "Global Signal loss trailing waiting for safe "
+                                            "tightening"
+                                        )
+                                        action_status = (
+                                            "No safe candidate yet; no broker modification "
+                                            "was sent. Last-observed protection is unchanged "
+                                            "and will be rechecked."
                                         )
                                 if virtual_stop_just_activated:
                                     action_title = (
@@ -14233,6 +14769,19 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                         if effective_trailing_active
                                         else "global_signal_reversal_trailing_pending"
                                     )
+                                elif global_signal_loss_pending:
+                                    reason_code = (
+                                        "global_signal_loss_trailing_error"
+                                        if trade_state.get(
+                                            "globalSignalLossTrailingStatus"
+                                        ) in {
+                                            "readback_timeout",
+                                            "retry_limit_reached",
+                                        }
+                                        else "global_signal_loss_trailing_pending"
+                                    )
+                                elif global_signal_loss_trailing:
+                                    reason_code = "global_signal_loss_trailing_active"
                                 elif (
                                     current_loss
                                     and not profit_trailing_active
@@ -14371,6 +14920,45 @@ def create_app(ledger_path: Path = Path("user_data/oanda/paper.sqlite")) -> Fast
                                     ),
                                     "globalSignalExitSignalTime": trade_state.get(
                                         "globalSignalExitSignalTime"
+                                    ),
+                                    "globalSignalLossTrailing": (
+                                        global_signal_loss_trailing
+                                    ),
+                                    "globalSignalLossTrailingPending": (
+                                        global_signal_loss_pending
+                                    ),
+                                    "globalSignalLossTrailingStatus": (
+                                        trade_state.get(
+                                            "globalSignalLossTrailingStatus"
+                                        )
+                                    ),
+                                    "globalSignalLossTrailingProtectionState": (
+                                        "confirmed"
+                                        if global_signal_loss_trailing
+                                        else "unconfirmed"
+                                        if global_signal_loss_pending
+                                        and trade_state.get(
+                                            "globalSignalLossTrailingRequestAccepted"
+                                        ) is True
+                                        else "last_observed_retained"
+                                        if global_signal_loss_pending
+                                        else None
+                                    ),
+                                    "globalSignalLossTrailingAttemptCount": (
+                                        loss_trailing_attempt_count
+                                    ),
+                                    "globalSignalLossTrailingConfirmedAt": (
+                                        trade_state.get(
+                                            "globalSignalLossTrailingConfirmedAt"
+                                        )
+                                    ),
+                                    "globalSignalLossSignalSide": trade_state.get(
+                                        "globalSignalLossTrailingSignalSide",
+                                        trade_state.get("globalSignalLossSignalSide"),
+                                    ),
+                                    "globalSignalLossSignalTime": trade_state.get(
+                                        "globalSignalLossTrailingSignalTime",
+                                        trade_state.get("globalSignalLossSignalTime"),
                                     ),
                                     "emergencyStopPrice": trade_state.get(
                                         "brokerEmergencyStopPrice"

@@ -406,6 +406,10 @@ export function RiskPage() {
     pairConfig.globalSignalEnabled !== form.globalSignalEnabled
     || pairConfig.globalSignalEma7FilterEnabled
       !== form.globalSignalEma7FilterEnabled
+    || pairConfig.globalSignalEntryMomentumFilterEnabled
+      !== form.globalSignalEntryMomentumFilterEnabled
+    || pairConfig.globalSignalLossTrailingEnabled
+      !== form.globalSignalLossTrailingEnabled
     || pairConfig.globalSignalPrimaryTimeframe !== form.globalSignalPrimaryTimeframe
     || pairConfig.globalSignalExtremaOrder !== form.globalSignalExtremaOrder
     || pairConfig.globalSignalExitMode !== form.globalSignalExitMode
@@ -677,6 +681,9 @@ export function RiskPage() {
       pair: selectedPair,
       globalSignalEnabled: form.globalSignalEnabled,
       globalSignalEma7FilterEnabled: form.globalSignalEma7FilterEnabled,
+      globalSignalEntryMomentumFilterEnabled:
+        form.globalSignalEntryMomentumFilterEnabled,
+      globalSignalLossTrailingEnabled: form.globalSignalLossTrailingEnabled,
       globalSignalPrimaryTimeframe: form.globalSignalPrimaryTimeframe,
       globalSignalExtremaOrder: form.globalSignalExtremaOrder,
       globalSignalExitMode: form.globalSignalExitMode,
@@ -1454,6 +1461,48 @@ export function RiskPage() {
                   are unaffected.
                 </small>
               </div>
+              <div className="global-signal-filter-setting">
+                <label className={`global-signal-toggle${form.globalSignalEntryMomentumFilterEnabled ? ' is-enabled' : ''}`}>
+                  <input
+                    type="checkbox"
+                    checked={form.globalSignalEntryMomentumFilterEnabled}
+                    aria-describedby="global-signal-entry-momentum-help"
+                    onChange={(event) => update(
+                      'globalSignalEntryMomentumFilterEnabled',
+                      event.target.checked,
+                    )}
+                  />
+                  <span>
+                    Primary-timeframe momentum {form.globalSignalEntryMomentumFilterEnabled ? 'On' : 'Off'}
+                  </span>
+                </label>
+                <small id="global-signal-entry-momentum-help">
+                  Optional entry-only filter: the latest three completed primary-timeframe
+                  closes must advance in the proposed direction. Off by default pending replay.
+                  Reversal exits are unaffected.
+                </small>
+              </div>
+              <div className="global-signal-filter-setting">
+                <label className={`global-signal-toggle${form.globalSignalLossTrailingEnabled ? ' is-enabled' : ''}`}>
+                  <input
+                    type="checkbox"
+                    checked={form.globalSignalLossTrailingEnabled}
+                    aria-describedby="global-signal-loss-trailing-help"
+                    onChange={(event) => update(
+                      'globalSignalLossTrailingEnabled',
+                      event.target.checked,
+                    )}
+                  />
+                  <span>
+                    Loss-side reversal trailing {form.globalSignalLossTrailingEnabled ? 'On' : 'Off'}
+                  </span>
+                </label>
+                <small id="global-signal-loss-trailing-help">
+                  Optional per-pair protection: a completed adverse Global Signal reversal
+                  may request a safely tighter trailing stop for a losing trade; it never
+                  closes the position. Off by default.
+                </small>
+              </div>
               <label className="field-block">
                 <span>Exit method</span>
                 <select
@@ -1472,11 +1521,11 @@ export function RiskPage() {
               </label>
             </div>
             <p className="global-signal-rule">
-              A strict local close minimum creates LONG and a strict local maximum creates SHORT. The configured order counts completed candles before the pivot; one quarter that many (rounded up) must complete after it to confirm. Entry and exit decisions use the confirmation time, not the historical pivot price. When EMA7 BLOCK is enabled, new LONG entries require the confirmation candle close above Daily EMA(7), and SHORT entries below; equality blocks both. Green/orange markers show the pivot; the yellow diamond and dashed connector show the later confirmation candle. Reversal exits and protective trailing are unaffected by the filter.
+              A strict local close minimum creates LONG and a strict local maximum creates SHORT. The configured order counts completed candles before the pivot; one quarter that many (rounded up) must complete after it to confirm. Entry and exit decisions use the confirmation time, not the historical pivot price. When EMA7 BLOCK is enabled, new LONG entries require the confirmation candle close above Daily EMA(7), and SHORT entries below; equality blocks both. Green/orange markers show the pivot; the yellow diamond and dashed connector show the later confirmation candle. These Global Signal chart markers show signals, not broker fills. The optional momentum filter applies only to new Global Signal entries; protective exits are unaffected.
               {form.globalSignalExitMode === 'signal'
                 ? ' An opposite confirmed extremum closes only profitable positions; losing positions remain under the fixed broker stop. '
                 : form.globalSignalExitMode === 'signal_trailing'
-                  ? ' An opposite confirmed extremum requests account-wide trailing protection; the position remains open until that trailing stop is reached. '
+                  ? ' An opposite confirmed extremum requests account-wide trailing protection for non-losing positions; losing positions remain under their existing stop. '
                   : ' Normal strategy and ROI exits remain in control. '}
               {' '}Entry confirmation is controlled account-wide in Portfolio risk. When enabled, a completed 1-minute Supertrend direction must agree with the signal before an order is submitted.
             </p>
@@ -1511,7 +1560,7 @@ export function RiskPage() {
             </p>
           )}
           <small className="global-signal-save-note">
-            🌐 Copies only these Global Signal settings to configured pairs. Pair exposure, volume usage, and other risk settings stay unchanged.
+            🌐 Copies these per-pair Global Signal settings to configured pairs. Pair exposure, volume usage, and other risk settings stay unchanged.
           </small>
           <div className="risk-action-row global-signal-action-row">
             <button
@@ -1672,7 +1721,7 @@ export function RiskPage() {
                 </div>
               </fieldset>
             </div>
-            <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. Allowed side and account exposure limits apply before an automatic order; AUTO no longer adds a Supertrend direction gate. Profit trailing uses the account-wide activation and gap settings. With Global Signal enabled, loss-side trailing starts on an opposite confirmed close extremum while the existing broker stop remains in place. The plotted Supertrend is visual only; inverse entry confirmation still uses its separate account-wide 1-minute setting.</p>
+            <p className="risk-helper">ℹ️ Position sizing uses the risk fraction already configured in Setup. Allowed side and account exposure limits apply before an automatic order; AUTO no longer adds a Supertrend direction gate. Profit trailing uses the account-wide activation and gap settings. Loss-side Global Signal trailing is a separate optional per-pair control above, default Off; when enabled, it may request a tighter broker trailing stop after an adverse confirmed reversal, but does not close a losing trade. The plotted Supertrend and counter-trend markers are display-only; inverse entry confirmation still uses its separate account-wide 1-minute setting.</p>
             <section className="risk-margin-panel" aria-label="OANDA margin usage">
               <div className="risk-margin-heading">
                 <div><span>Account margin</span><small>Live OANDA account · {quote?.accountCurrency ?? '—'}</small></div>

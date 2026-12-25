@@ -21,6 +21,8 @@ export type RiskConfig = {
   supertrendTimeframe: 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'H12' | 'D' | 'W' | 'M'
   globalSignalEnabled: boolean
   globalSignalEma7FilterEnabled: boolean
+  globalSignalEntryMomentumFilterEnabled: boolean
+  globalSignalLossTrailingEnabled: boolean
   globalSignalPrimaryTimeframe: RiskConfig['supertrendTimeframe']
   globalSignalExtremaOrder: number
   globalSignalExitMode: 'normal' | 'signal' | 'signal_trailing'
@@ -43,6 +45,8 @@ export type RiskConfig = {
 export type GlobalSignalApplyInput = Pick<RiskConfig,
   | 'globalSignalEnabled'
   | 'globalSignalEma7FilterEnabled'
+  | 'globalSignalEntryMomentumFilterEnabled'
+  | 'globalSignalLossTrailingEnabled'
   | 'globalSignalPrimaryTimeframe'
   | 'globalSignalExtremaOrder'
   | 'globalSignalExitMode'
@@ -181,6 +185,9 @@ export type TrailingManagementStatus = {
     | 'peak_profit_waiting_cycle'
     | 'global_signal_reversal_trailing_active'
     | 'global_signal_reversal_trailing_pending'
+    | 'global_signal_loss_trailing_active'
+    | 'global_signal_loss_trailing_pending'
+    | 'global_signal_loss_trailing_error'
     | 'market_unavailable'
     | 'market_data_unavailable'
     | 'monitor_pending'
@@ -206,6 +213,16 @@ export type TrailingManagementStatus = {
   brokerGapPips?: string | null
   timeMultiplier?: string
   maximumLossPips?: string
+  globalSignalLossTrailing?: boolean
+  globalSignalLossTrailingPending?: boolean
+  globalSignalLossTrailingStatus?: string | null
+  globalSignalLossTrailingProtectionState?:
+    | 'confirmed'
+    | 'unconfirmed'
+    | 'last_observed_retained'
+    | null
+  globalSignalLossTrailingAttemptCount?: number
+  globalSignalLossTrailingConfirmedAt?: string | null
   trailingActive?: boolean
   stopLossPrice?: string | null
   virtualStopPrice?: string | null

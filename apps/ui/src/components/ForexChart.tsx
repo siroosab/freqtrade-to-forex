@@ -918,7 +918,7 @@ export function ForexChart({
           <div className="supertrend-chart-heading">
             <strong>Supertrend chart overlay</strong>
             <small>{data.signalMode === 'global'
-              ? 'Global Signal markers are confirmed close extrema. Markers are placed at confirmation time; the pivot time is shown in the tooltip. The plotted Supertrend and counter-trend display toggle do not filter orders. Account-wide inverse entry confirmation still uses its separate 1-minute Supertrend setting.'
+              ? 'Global Signal markers are confirmed close signals, not broker fills. Markers are placed at confirmation time; the pivot time is shown in the tooltip. The plotted Supertrend and counter-trend display toggle do not filter orders. Account-wide inverse entry confirmation still uses its separate 1-minute Supertrend setting.'
               : 'Standard Supertrend (ATR 10, multiplier 3) is shown as a visual reference only; it does not filter AUTO entries or activate loss-side trailing. Hide counter-trend entries changes displayed markers only.'}</small>
           </div>
           <label className="field-block">
